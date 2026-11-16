@@ -224,3 +224,42 @@ func TestReadTolerantAbsenceMatchesReadAll(t *testing.T) {
 		})
 	}
 }
+
+// TestPathTrulyAbsent: the exported wrapper decides as logTrulyAbsent does, for a
+// path that is not a log: nothing there under a real directory is absence; a
+// dangling symlink at the path, a dangling symlink or a file above it, and an
+// error that is not "not found" are not.
+func TestPathTrulyAbsent(t *testing.T) {
+	skipIfNoSymlinks(t)
+	dir := t.TempDir()
+	stat := func(p string) error { _, err := os.Stat(p); return err }
+
+	missing := filepath.Join(dir, "no", "such", "file")
+	if !PathTrulyAbsent(missing, stat(missing)) {
+		t.Error("nothing there, under real directories (or none at all), is absence")
+	}
+
+	if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]string{
+		"a dangling symlink at the path":    filepath.Join(dir, "dangling"),
+		"a dangling symlink above the path": filepath.Join(dir, "dangling", "inner", "file"),
+	} {
+		if PathTrulyAbsent(p, stat(p)) {
+			t.Errorf("%s is a broken surface, not absence", name)
+		}
+	}
+
+	file := filepath.Join(dir, "a-file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	under := filepath.Join(file, "inner")
+	if PathTrulyAbsent(under, stat(under)) {
+		t.Error("a path under a regular file is a broken surface, not absence")
+	}
+	if PathTrulyAbsent(missing, errors.New("permission denied")) {
+		t.Error("an error that is not a plain not-found is never absence")
+	}
+}

@@ -38,6 +38,16 @@ func (s *Store) ReadTolerant() (TolerantRead, error) {
 	return readTolerant(f, s.Path())
 }
 
+// PathTrulyAbsent reports whether err, the error of opening or statting path,
+// means nothing is there, by the store's own rule (logTrulyAbsent): the path
+// itself must be nothing, and the nearest ancestor that exists must be a real
+// directory, so a dangling symlink at the path or above it, an ancestor that is a
+// file, or an error that is not a plain "not found" is a broken surface and not an
+// absence. It is exported so that a diagnostic making the same decision about a
+// path next to the log (the health log, the sessions directory, an installed
+// copy) decides it the same way, without a second implementation.
+func PathTrulyAbsent(path string, err error) bool { return logTrulyAbsent(path, err) }
+
 // readTolerant is the loop of ReadTolerant over r, split out so a test can feed
 // it a reader that fails. path only names the log in the error.
 func readTolerant(r io.Reader, path string) (TolerantRead, error) {

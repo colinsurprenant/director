@@ -211,6 +211,18 @@ func TestDoctorBinariesVersionForms(t *testing.T) {
 		{"director v1.24.0-rc..1\n", true, levelWarn, dev("director v1.24.0-rc..1\n")},
 		{"director v1.24.0-rc_1\n", true, levelWarn, dev("director v1.24.0-rc_1\n")},
 		{"director v1.24.0 extra\n", true, levelWarn, dev("director v1.24.0 extra\n")},
+		// No leading zeros in the core numbers or in numeric prerelease identifiers
+		// (the SemVer rule golang.org/x/mod/semver documents).
+		{"director v01.24.0\n", true, levelWarn, dev("director v01.24.0\n")},
+		{"director v1.01.0\n", true, levelWarn, dev("director v1.01.0\n")},
+		{"director v1.24.00\n", true, levelWarn, dev("director v1.24.00\n")},
+		{"director v1.24.0-01\n", true, levelWarn, dev("director v1.24.0-01\n")},
+		{"director v1.24.0-rc.01\n", true, levelWarn, dev("director v1.24.0-rc.01\n")},
+		{"director v1.24.0-0\n", true, 0, nil}, // a lone zero is a valid numeric identifier
+		{"director v1.24.0-rc.0\n", true, 0, nil},
+		{"director v1.24.0-0a\n", true, 0, nil},                                                   // not all numeric: leading zero allowed
+		{"director v1.24.0+01\n", true, levelWarn, dev("director v1.24.0+01\n")},                  // build identifiers may lead with zeros; build metadata still marks a dev build
+		{"director v0.0.1\n", true, levelFail, func(p string) string { return old(p, "v0.0.1") }}, // zeros alone are fine
 	}
 	for _, tc := range cases {
 		in := checkInputs(t)
@@ -619,9 +631,11 @@ func deny(t *testing.T, path string, mode os.FileMode, restore os.FileMode) {
 
 // TestDoctorWalkFailuresAreReportedNotReadAsEmpty: a projects/ directory that
 // cannot be listed, or a project that cannot be statted, must never read as an
-// empty hub (which would downgrade an old binary from fail to warn); each is a
-// warn row saying the schema checks are incomplete. A hub with no projects/ yet is
-// fresh, and says nothing.
+// empty hub without saying so; each is a warn row saying the schema checks are
+// incomplete. That row is the whole signal: the other checks work from what was
+// seen, so an old binary is still judged on the schema-2 events that were seen
+// (none, here), and gets the "once they are written" warning and not the failure.
+// A hub with no projects/ yet is fresh, and says nothing.
 func TestDoctorWalkFailuresAreReportedNotReadAsEmpty(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	skipWithoutPermissionBits(t)
@@ -629,11 +643,22 @@ func TestDoctorWalkFailuresAreReportedNotReadAsEmpty(t *testing.T) {
 	t.Run("projects cannot be listed", func(t *testing.T) {
 		in := checkInputs(t)
 		writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+		dir, bin := fakeBinary(t)
+		in.pathDirs = []string{dir}
+		in = in.withVersions(map[string]string{bin: "director v1.23.0\n"})
 		projects := filepath.Join(in.hub, "projects")
 		deny(t, projects, 0o000, 0o755)
-		got := titled(deepChecks(in), "log lines")
+		checks := deepChecks(in)
+		got := titled(checks, "log lines")
 		if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot list "+projects+" (") || !strings.HasSuffix(got[0].detail, "): the schema checks here are incomplete") {
 			t.Errorf("log lines = %+v", got)
+		}
+		// The binaries check works from what the scan saw: the schema-2 event in the
+		// unlistable directory is unseen, so the old binary is a warning. The
+		// incomplete-scan row above is what tells a reader not to trust that.
+		bins := titled(checks, "binaries")
+		if len(bins) != 1 || bins[0].level != levelWarn || !strings.Contains(bins[0].detail, "it will misread schema-2 events once they are written") {
+			t.Errorf("binaries = %+v, want the no-schema-2-seen warning", bins)
 		}
 	})
 	t.Run("a project cannot be statted", func(t *testing.T) {
@@ -1015,6 +1040,162 @@ func TestDoctorUnreadablePluginIsReported(t *testing.T) {
 	oc := titled(rep.checks, "opencode hooks")
 	if len(oc) != 1 || oc[0].level != levelWarn || !strings.HasPrefix(oc[0].detail, "cannot read "+in.opencodePlugin+" (") || !strings.Contains(oc[0].detail, "Director cannot tell whether its OpenCode plugin is installed there") {
 		t.Errorf("opencode hooks = %+v", oc)
+	}
+}
+
+// TestDoctorAbsenceUsesTheStoresRule: wherever doctor decides that nothing is
+// there, it decides it as the store does (event.PathTrulyAbsent): a symlink whose
+// target is gone, at the path or above it, is a broken surface and is reported,
+// not read as absence. Dangling health dir, hub, commands dir and plugin dir.
+func TestDoctorAbsenceUsesTheStoresRule(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	dangling := func(t *testing.T, at string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("health dir", func(t *testing.T) {
+		in := checkInputs(t)
+		dangling(t, filepath.Join(in.hub, "health"))
+		c, ok := mutesOf(t, in)
+		logPath := hook.HealthLogPath(in.hub)
+		if !ok || c.level != levelWarn || !strings.HasPrefix(c.detail, "cannot read "+logPath+" (") {
+			t.Errorf("mutes = %+v ok=%v, want a cannot-read warning for the log under a dangling health/", c, ok)
+		}
+	})
+	t.Run("sessions dir", func(t *testing.T) {
+		in := checkInputs(t)
+		dangling(t, filepath.Join(in.hub, "sessions"))
+		c, ok := mutesOf(t, in)
+		if !ok || c.level != levelWarn || !strings.Contains(c.detail, "cannot list "+filepath.Join(in.hub, "sessions")+" (") {
+			t.Errorf("mutes = %+v ok=%v", c, ok)
+		}
+	})
+	t.Run("hub", func(t *testing.T) {
+		in := checkInputs(t)
+		hub := filepath.Join(t.TempDir(), "hub")
+		dangling(t, hub)
+		in.hub = hub
+		checks := deepChecks(in)
+		if got := titled(checks, "log lines"); len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot list "+filepath.Join(hub, "projects")+" (") {
+			t.Errorf("log lines = %+v, want the projects listing under a dangling hub reported", got)
+		}
+		if c, ok := mutesOf(t, in); !ok || c.level != levelWarn || !strings.Contains(c.detail, "cannot read ") || !strings.Contains(c.detail, "cannot list ") {
+			t.Errorf("mutes = %+v ok=%v, want both the log and the sessions dir reported", c, ok)
+		}
+	})
+	t.Run("commands dir", func(t *testing.T) {
+		in, _ := installAllInto(t)
+		if err := os.RemoveAll(in.commandsDir); err != nil {
+			t.Fatal(err)
+		}
+		dangling(t, in.commandsDir)
+		cmds, _ := install.CommandFiles(in.commandsDir)
+		got := titled(deepChecks(in), "copies")
+		if len(got) != len(cmds) {
+			t.Fatalf("copies = %+v, want one cannot-read row per command under the dangling dir (%d)", got, len(cmds))
+		}
+		for _, c := range got {
+			if c.level != levelWarn || !strings.HasPrefix(c.detail, "cannot read "+in.commandsDir+"/") {
+				t.Errorf("row = %+v", c)
+			}
+		}
+	})
+	t.Run("plugin dir", func(t *testing.T) {
+		in, _ := installAllInto(t)
+		pluginDir := filepath.Dir(in.opencodePlugin)
+		if err := os.RemoveAll(pluginDir); err != nil {
+			t.Fatal(err)
+		}
+		dangling(t, pluginDir)
+		rep := diagnose(in)
+		if got := titled(rep.checks, "copies"); len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot read "+in.opencodePlugin+": ") {
+			t.Errorf("copies = %+v", got)
+		}
+		if got := titled(rep.checks, "opencode hooks"); len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read "+in.opencodePlugin+" (") {
+			t.Errorf("opencode hooks = %+v", got)
+		}
+	})
+}
+
+// TestDoctorCopiesAreReadOnlyIfRegularAndNoFurtherThanNeeded: something that is
+// not a regular file (a directory here; the check is on the mode, so a named pipe
+// is refused the same way, unread) is reported, and a regular file much longer
+// than the expected copy is just a different copy.
+func TestDoctorCopiesAreReadOnlyIfRegularAndNoFurtherThanNeeded(t *testing.T) {
+	in, _ := installAllInto(t)
+	cmds, _ := install.CommandFiles(in.commandsDir)
+
+	// A directory where a copy belongs.
+	if err := os.Remove(cmds[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cmds[0].Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A copy that is the expected bytes followed by a great deal more.
+	long, err := os.OpenFile(cmds[1].Path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := long.Write(bytes.Repeat([]byte("x"), 4<<20)); err != nil {
+		t.Fatal(err)
+	}
+	long.Close()
+	got := titled(deepChecks(in), "copies")
+	if len(got) != 2 {
+		t.Fatalf("copies = %+v, want one row each for the directory and the long file", got)
+	}
+	want := map[string]string{
+		cmds[0].Path: "is not a regular file (d",
+		cmds[1].Path: "stale copy: " + cmds[1].Path + " differs from what this binary installs",
+	}
+	for _, c := range got {
+		matched := false
+		for path, frag := range want {
+			if strings.Contains(c.detail, path) && strings.Contains(c.detail, frag) {
+				matched = true
+			}
+		}
+		if !matched || c.level != levelWarn {
+			t.Errorf("unexpected row %+v", c)
+		}
+	}
+}
+
+// TestRunDirectorVersionCapsWhatItKeeps: the probe keeps the first 64 KiB of a
+// binary's stdout and discards the rest without blocking it, so a binary that
+// prints without end cannot grow doctor.
+func TestRunDirectorVersionCapsWhatItKeeps(t *testing.T) {
+	var w cappedWriter
+	w.max = 10
+	for _, chunk := range []string{"abcd", "efgh", "ijkl", "mnop"} {
+		if n, err := w.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v: every write must report complete", chunk, n, err)
+		}
+	}
+	if got := w.buf.String(); got != "abcdefghij" {
+		t.Errorf("kept %q, want the first 10 bytes", got)
+	}
+
+	skipUnixOnlyDoctor(t)
+	dir := t.TempDir()
+	loud := filepath.Join(dir, "loud")
+	script := "#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\0' x\necho 'director v1.2.3'\n"
+	if err := os.WriteFile(loud, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := versionProbeTimeout
+	versionProbeTimeout = 20 * time.Second
+	t.Cleanup(func() { versionProbeTimeout = orig })
+	got := runDirectorVersion(loud)
+	if len(got) != maxProbeOutput || strings.Contains(got, "director") || strings.Trim(got, "x") != "" {
+		t.Errorf("a binary printing 200 KB: kept %d bytes (want %d, all x, the later version line discarded)", len(got), maxProbeOutput)
 	}
 }
 

@@ -40,7 +40,11 @@ func TestUlidMillisAgreesWithInternalID(t *testing.T) {
 			t.Errorf("internal/id disagrees on %s: %v %v", s, viaID, err)
 		}
 	}
-	for _, bad := range []string{"", "not-a-ulid", "0000000000000000000000000!", "8ZZZZZZZZZZZZZZZZZZZZZZZZZ", "01ARZ3NDEKTSV4RRFFQ69G5FAVX", "01ARZ3NDEKTSV4RRFFQ69G5FA", "01ARZ3NDEKTSV4RRFFQ69G5FAI"} {
+	// A long s (U+017F) is two bytes and upper-cases to one: 26 bytes before the fold,
+	// 25 after. It, a Kelvin sign (K, U+212A) and a byte of 0x80 or more must be
+	// refused, not panic.
+	for _, bad := range []string{"", "not-a-ulid", "0000000000000000000000000!", "8ZZZZZZZZZZZZZZZZZZZZZZZZZ", "01ARZ3NDEKTSV4RRFFQ69G5FAVX", "01ARZ3NDEKTSV4RRFFQ69G5FA", "01ARZ3NDEKTSV4RRFFQ69G5FAI",
+		"ſ" + strings.Repeat("0", 24), "\u212a" + strings.Repeat("0", 23), "0" + string([]byte{0xff}) + strings.Repeat("0", 24)} {
 		if _, ok := ulidMillis(bad); ok {
 			t.Errorf("ulidMillis(%q) accepted", bad)
 		}

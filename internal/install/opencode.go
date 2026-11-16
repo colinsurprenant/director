@@ -20,10 +20,13 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/colinsurprenant/director/internal/event"
 )
 
 // opencodeFS embeds the Director OpenCode plugin, the same self-contained
@@ -195,22 +198,38 @@ func opencodeInstallPresent() bool {
 // OpenCodePluginPresent reports whether path holds a Director-managed plugin
 // file (exists AND carries the managed marker) — the shared probe behind
 // opencodeInstallPresent and `director doctor`. A path with nothing at it is
-// (false, nil). A file that exists but cannot be read is (false, err): without
-// reading it nothing can be said of it, and a caller that reports on the install
-// (doctor) must not let it vanish. A symlink whose target is gone counts as
-// existing, so it is an error too.
+// (false, nil), by the store's rule for absence (event.PathTrulyAbsent): a
+// symlink at the path or above it whose target is gone, or an ancestor that is a
+// file, is not absence. A file that exists but cannot be read, or is not a
+// regular file, is (false, err): without reading it nothing can be said of it,
+// and a caller that reports on the install (doctor) must not let it vanish. Only
+// the first maxPluginBytes are read, far more than the plugin's real size.
 func OpenCodePluginPresent(path string) (bool, error) {
-	data, err := os.ReadFile(path)
+	fi, err := os.Stat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			if _, lerr := os.Lstat(path); os.IsNotExist(lerr) {
-				return false, nil
-			}
+		if event.PathTrulyAbsent(path, err) {
+			return false, nil
 		}
+		return false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular file (%s)", path, fi.Mode())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxPluginBytes))
+	if err != nil {
 		return false, err
 	}
 	return bytes.Contains(data, []byte(opencodeManagedMarker)), nil
 }
+
+// maxPluginBytes bounds how much of a plugin file OpenCodePluginPresent reads:
+// the embedded plugin is about 45 KB, and its marker sits near the top.
+const maxPluginBytes = 1 << 20
 
 // writeOpenCodePlugin materializes the embedded plugin at pluginPath with the
 // fallback-binary placeholder templated to this install's symlink path. The

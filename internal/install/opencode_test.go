@@ -470,6 +470,23 @@ func TestOpenCodePluginPresentReportsWhatItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("dangling symlink", dangling, false, true)
+	// A symlink above the path whose target is gone is a broken surface too, as
+	// the store reads it, not an absent plugin.
+	danglingDir := filepath.Join(dir, "dangling-dir")
+	if err := os.Symlink(filepath.Join(dir, "gone-dir"), danglingDir); err != nil {
+		t.Fatal(err)
+	}
+	check("dangling plugin dir", filepath.Join(danglingDir, "director.js"), false, true)
+	// An ancestor that is a file is not an absence either.
+	check("ancestor is a file", filepath.Join(write("a-file", "x"), "director.js"), false, true)
+	// Not a regular file: refused without a read.
+	if err := os.Mkdir(filepath.Join(dir, "a-dir.js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("directory", filepath.Join(dir, "a-dir.js"), false, true)
+	// Only the first maxPluginBytes are read: a managed plugin that is far larger
+	// than the real one is still found by its marker at the top.
+	check("large managed", write("large.js", "// "+opencodeManagedMarker+"\n"+strings.Repeat("x", 2*maxPluginBytes)), true, false)
 	if os.Geteuid() != 0 {
 		unreadable := write("unreadable.js", "// "+opencodeManagedMarker+"\n")
 		if err := os.Chmod(unreadable, 0o000); err != nil {

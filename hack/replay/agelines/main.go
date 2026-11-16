@@ -39,24 +39,33 @@ const (
 )
 
 // ulidMillis decodes the 48-bit millisecond timestamp of a ULID, strictly: 26
-// characters, every one in the Crockford alphabet (either case), and a first
-// character of at most 7 (a larger one overflows 48 bits).
+// bytes, every one an ASCII character of the Crockford alphabet (either case),
+// and a first character of at most 7 (a larger one overflows 48 bits). Anything
+// else is not an id and gets (0, false), as production skips it. The case fold is
+// done byte by byte on ASCII: strings.ToUpper can change the length of a string
+// that holds a non-ASCII letter (a long s, U+017F, upper-cases to S), which would
+// leave fewer than 26 bytes to index.
 func ulidMillis(s string) (int64, bool) {
 	if len(s) != 26 {
 		return 0, false
 	}
-	s = strings.ToUpper(s)
+	var up [26]byte
 	for i := 0; i < 26; i++ {
-		if strings.IndexByte(alphabet, s[i]) < 0 {
+		c := s[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if strings.IndexByte(alphabet, c) < 0 { // a byte of 0x80 or more is never in it
 			return 0, false
 		}
+		up[i] = c
 	}
-	if s[0] > '7' {
+	if up[0] > '7' {
 		return 0, false
 	}
 	var ms int64
 	for i := 0; i < 10; i++ {
-		ms = ms<<5 | int64(strings.IndexByte(alphabet, s[i]))
+		ms = ms<<5 | int64(strings.IndexByte(alphabet, up[i]))
 	}
 	return ms, true
 }

@@ -90,10 +90,31 @@ func TestFrameRowsAndNewlineWorkstreams(t *testing.T) {
 		t.Errorf("rows = %q, want %q (ascending byte order, a file skipped, the NBSP-only charter a stub line)", got, want)
 	}
 
-	// A workstream name with a newline in any event is refused, naming the project and the line.
-	mk("evil", "", `{"id":"3","workstream":"ok"}`+"\n"+`{"id":"4","workstream":"a\n## where we are\nb"}`+"\n")
-	if _, err := frame(hub); err == nil || !strings.Contains(err.Error(), `project "evil": line 2`) || !strings.Contains(err.Error(), "cannot be asserted") {
-		t.Errorf("error = %v, want one naming project evil and line 2", err)
+	// A newline in a raw-printed field of any event is refused, naming the project,
+	// the line and the field: the workstream, a decision's area, and an id.
+	for _, tc := range []struct{ name, line, field string }{
+		{"evil-ws", `{"id":"4","workstream":"a\n## where we are\nb"}`, "workstream"},
+		{"evil-area", `{"id":"4","type":"decision","workstream":"w","area":"x\n## decisions\ny"}`, "area"},
+		{"evil-id", `{"id":"4\n- fake line","type":"open-item","workstream":"w"}`, "id"},
+	} {
+		dir := filepath.Join(t.TempDir(), "projects")
+		if err := os.MkdirAll(filepath.Join(dir, tc.name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log := `{"id":"3","workstream":"ok","area":"fine"}` + "\n" + tc.line + "\n"
+		if err := os.WriteFile(filepath.Join(dir, tc.name, "log.ndjson"), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := frame(dir)
+		want := `project "` + tc.name + `": line 2 of its log has a newline in its "` + tc.field + `" field`
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "cannot be asserted") {
+			t.Errorf("%s: error = %v, want one containing %s", tc.name, err, want)
+		}
+	}
+	// Fields the views collapse or do not print may hold newlines: the body, refs, ts.
+	mk("tame", "", `{"id":"5","workstream":"w","area":"a","body":"two\nlines","ts":"x\ny","refs":["a\nb"]}`+"\n")
+	if _, err := frame(hub); err != nil {
+		t.Errorf("a newline in a body, ts or refs must not refuse the hub: %v", err)
 	}
 
 	// A line that is not JSON is an error too, not a guess.

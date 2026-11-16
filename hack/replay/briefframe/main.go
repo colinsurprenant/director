@@ -15,11 +15,23 @@
 // the count against the real brief.
 //
 // It also refuses a hub it cannot give a trustworthy frame for: if any event of a
-// project's log has a workstream name containing a newline (schema 1 allows one),
-// that name is printed raw inside a "[ws]" tag of the digest and the brief and can
-// forge the lines the replay walks, so the permitted deltas cannot be asserted for
-// that project. It prints the project and the line to stderr and exits 1, before
-// anything is rewritten.
+// project's log has a newline in a field that the digest or the brief prints raw,
+// that value can forge the lines the replay walks, so the permitted deltas cannot
+// be asserted for that project. It prints the project, the line and the field to
+// stderr and exits 1, before anything is rewritten. The fields guarded are the
+// three render.go and brief.go print without collapsing them:
+//
+//   - id: the ULID that leads every open-item, handoff and decision line of the
+//     digest (a reused or hand-made id need not be a ULID);
+//   - workstream: the "[ws]" of a handoff line, in the digest and the brief, and
+//     the names of the brief's age line;
+//   - area: the "[area]" tag of a decision line of the digest.
+//
+// Everything else an event prints is safe: the body goes through oneLine (which
+// turns CR, LF and CRLF into spaces) and headline, the date through dateTag (which
+// keeps only a validated YYYY-MM-DD), the risk is compared with a constant, and
+// the remaining fields (refs, status, type, addressed_to, promoted_to) are not
+// printed by either view.
 package main
 
 import (
@@ -48,17 +60,19 @@ func outlookLines(path string) int {
 	return strings.Count(text, "\n") + 1
 }
 
-// newlineWorkstream returns the 1-based number of the first line of the log at
-// path whose event has a workstream containing a newline, or 0. A log that does
-// not exist has none. A line that is not JSON is an error: the replay has already
-// refused such logs, and guessing here would hide a real problem.
-func newlineWorkstream(path string) (int, error) {
+// newlineField returns the 1-based number of the first line of the log at path
+// whose event has a newline in one of the raw-printed fields (see the package
+// comment), and the field's name; 0 and "" when none has. A log that does not
+// exist has none (the old binary the replay runs first fails loudly on a broken
+// one). A line that is not JSON is an error: the replay has already refused such
+// logs, and guessing here would hide a real problem.
+func newlineField(path string) (int, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return 0, nil
+			return 0, "", nil
 		}
-		return 0, err
+		return 0, "", err
 	}
 	defer f.Close()
 	r := bufio.NewReader(f)
@@ -66,20 +80,24 @@ func newlineWorkstream(path string) (int, error) {
 		raw, rerr := r.ReadBytes('\n')
 		if raw = bytes.TrimSpace(raw); len(raw) > 0 {
 			var ev struct {
+				ID         string `json:"id"`
 				Workstream string `json:"workstream"`
+				Area       string `json:"area"`
 			}
 			if err := json.Unmarshal(raw, &ev); err != nil {
-				return 0, fmt.Errorf("line %d is not JSON: %w", lineNo, err)
+				return 0, "", fmt.Errorf("line %d is not JSON: %w", lineNo, err)
 			}
-			if strings.Contains(ev.Workstream, "\n") {
-				return lineNo, nil
+			for _, field := range []struct{ name, value string }{{"id", ev.ID}, {"workstream", ev.Workstream}, {"area", ev.Area}} {
+				if strings.Contains(field.value, "\n") {
+					return lineNo, field.name, nil
+				}
 			}
 		}
 		if rerr == io.EOF {
-			return 0, nil
+			return 0, "", nil
 		}
 		if rerr != nil {
-			return 0, rerr
+			return 0, "", rerr
 		}
 	}
 }
@@ -99,12 +117,12 @@ func frame(dir string) ([]string, error) {
 	sort.Strings(keys)
 	rows := make([]string, 0, len(keys))
 	for _, key := range keys {
-		line, err := newlineWorkstream(filepath.Join(dir, key, "log.ndjson"))
+		line, field, err := newlineField(filepath.Join(dir, key, "log.ndjson"))
 		if err != nil {
 			return nil, fmt.Errorf("project %q: %w", key, err)
 		}
 		if line != 0 {
-			return nil, fmt.Errorf("project %q: line %d of its log has a workstream name containing a newline, which is printed raw in the digest and the brief and can forge the lines the replay walks; the permitted deltas cannot be asserted for this project", key, line)
+			return nil, fmt.Errorf("project %q: line %d of its log has a newline in its %q field, which the digest and the brief print raw and which can forge the lines the replay walks; the permitted deltas cannot be asserted for this project", key, line, field)
 		}
 		rows = append(rows, fmt.Sprintf("%s\t%d", key, outlookLines(filepath.Join(dir, key, "CHARTER.md"))))
 	}

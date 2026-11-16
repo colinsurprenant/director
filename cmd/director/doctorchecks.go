@@ -68,20 +68,39 @@ var (
 	doctorCodexExecpolicy execpolicyRunner = runCodexExecpolicyCheck
 )
 
-// runDirectorVersion returns stdout of `<path> version`, or "" when the binary
-// fails or outlives versionProbeTimeout. WaitDelay makes the timeout hold even
-// when a child keeps the stdout pipe open past the kill.
+// maxProbeOutput caps what the version probe keeps of a binary's stdout.
+const maxProbeOutput = 64 << 10
+
+// cappedWriter keeps the first max bytes written to it and discards the rest. It
+// reports every write as complete, so the process writing to it is neither
+// blocked nor broken by a closed pipe.
+type cappedWriter struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if room := w.max - w.buf.Len(); room > 0 {
+		w.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// runDirectorVersion returns stdout of `<path> version` (at most maxProbeOutput
+// bytes of it), or "" when the binary fails or outlives versionProbeTimeout.
+// WaitDelay makes the timeout hold even when a child keeps the stdout pipe open
+// past the kill.
 func runDirectorVersion(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "version")
 	cmd.WaitDelay = time.Second
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := &cappedWriter{max: maxProbeOutput}
+	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil {
 		return ""
 	}
-	return stdout.String()
+	return stdout.buf.String()
 }
 
 // clock is the doctor's wall clock. Doctor may read it: it is a diagnostic, not a
@@ -109,18 +128,6 @@ func deepChecks(in doctorInputs) []check {
 	return out
 }
 
-// absent reports whether err, from opening path, means nothing is there: a
-// hub with no projects directory or no health log yet is fresh, not broken. A
-// "not found" that Lstat contradicts (a symlink whose target is gone) is not
-// absence, and neither is any other error.
-func absent(path string, err error) bool {
-	if !os.IsNotExist(err) {
-		return false
-	}
-	_, lerr := os.Lstat(path)
-	return os.IsNotExist(lerr)
-}
-
 // projectSchema summarizes what one project log says about schema versions.
 type projectSchema struct {
 	key      string
@@ -141,13 +148,14 @@ type projectSchema struct {
 // diagnostic, so one truncated append must not hide the schema-2 or schema-3
 // events around it. A walk that fails (the projects directory cannot be listed, a
 // project cannot be statted) never reads as an empty hub: it comes back as an
-// entry with walkMsg set, so the checks say they are incomplete instead of
-// downgrading what they cannot see.
+// entry with walkMsg set, which the log-lines row reports as an incomplete scan.
+// The other checks still work from what was seen (a hub that could not be listed
+// holds no schema-2 event as far as they know), so that row is the signal.
 func scanHubSchemas(hub string, now time.Time) []projectSchema {
 	projects := filepath.Join(hub, "projects")
 	entries, err := os.ReadDir(projects)
 	var out []projectSchema
-	if err != nil && !absent(projects, err) {
+	if err != nil && !event.PathTrulyAbsent(projects, err) {
 		out = append(out, projectSchema{walkMsg: fmt.Sprintf("cannot list %s (%v)", projects, err)})
 	}
 	for _, e := range entries {
@@ -241,12 +249,19 @@ var (
 	pseudoNext = regexp.MustCompile(`^0\.\d{14}-[0-9a-f]{12}$`)
 )
 
+// noLeadingZero reports whether the decimal number s has no extra leading zero
+// ("0" is fine, "01" is not), the SemVer rule for the core numbers and for numeric
+// prerelease identifiers (golang.org/x/mod/semver documents the same grammar).
+func noLeadingZero(s string) bool { return s == "0" || s[0] != '0' }
+
 // parseDirectorVersion reads the output of `director version` and decides
 // whether it names a release whose schema support can be judged from its number.
 // ok is false for everything that cannot:
 //
 //   - "director dev", and anything that is not `director vX.Y.Z` with an optional
-//     `-<prerelease>` and `+<build>` (`v1.24.0garbage` is not a version);
+//     `-<prerelease>` and `+<build>` (`v1.24.0garbage` is not a version, and
+//     neither is `v01.24.0`, `v1.24.00` or `v1.24.0-01`: no leading zeros in the
+//     numbers or in numeric prerelease identifiers);
 //   - a dev build: one of Go's three pseudo-version forms, or any build carrying
 //     `+` build metadata (`+dirty` and the like). A plain `go build` in a git
 //     checkout reports such a version, some commit near a tag, and its number
@@ -266,12 +281,19 @@ func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 	}
 	for i := 0; i < 3; i++ {
 		n, err := strconv.Atoi(m[i+1])
-		if err != nil {
+		if err != nil || !noLeadingZero(m[i+1]) {
 			return "", nums, false
 		}
 		nums[i] = n
 	}
 	pre, build := m[4], m[5]
+	// A numeric prerelease identifier has no leading zero either (build
+	// identifiers may).
+	for _, ident := range strings.Split(pre, ".") {
+		if ident != "" && strings.Trim(ident, "0123456789") == "" && !noLeadingZero(ident) {
+			return "", nums, false
+		}
+	}
 	if build != "" || pseudoPre.MatchString(pre) || pseudoNext.MatchString(pre) ||
 		(nums[1] == 0 && nums[2] == 0 && pseudoBare.MatchString(pre)) {
 		return "", nums, false
@@ -517,13 +539,24 @@ func copiesChecks(in doctorInputs) []check {
 		}
 	}
 	for _, f := range want {
-		// Absent means nothing at the path: a symlink whose target is gone is a
-		// copy that exists and cannot be read, which ReadFile alone reports as
-		// not-exist.
-		if _, lerr := os.Lstat(f.Path); os.IsNotExist(lerr) {
+		fi, err := os.Stat(f.Path)
+		if err != nil {
+			// Nothing at the path, by the store's rule, is a copy never installed (the
+			// wiring checks own missing shims). A dangling symlink at the path or
+			// above it, an ancestor that is a file, or an error that is not "not
+			// found" is a copy that exists and cannot be read.
+			if !event.PathTrulyAbsent(f.Path, err) {
+				out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", f.Path, err)})
+			}
 			continue
 		}
-		have, err := os.ReadFile(f.Path)
+		if !fi.Mode().IsRegular() {
+			out = append(out, check{"copies", levelWarn, fmt.Sprintf("%s is not a regular file (%s): remove it and run director install --all", f.Path, fi.Mode())})
+			continue
+		}
+		// At most one byte more than the expected copy, so a longer file is read
+		// no further than it takes to show that it differs.
+		have, err := readAtMost(f.Path, int64(len(f.Data))+1)
 		switch {
 		case err != nil:
 			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", f.Path, err)})
@@ -535,6 +568,17 @@ func copiesChecks(in doctorInputs) []check {
 	return out
 }
 
+// readAtMost returns the first n bytes of the file at path (fewer if it is
+// shorter).
+func readAtMost(path string, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, n))
+}
+
 // --- mutes ------------------------------------------------------------------
 
 // mutesCheck reports how often Director stayed out of a session recently, from
@@ -543,7 +587,8 @@ func copiesChecks(in doctorInputs) []check {
 // of the log and counts from the later of mutesWindow ago and the oldest line it
 // read, and it names that date, so a tail shorter than the window does not claim
 // the whole week. It is informational (OK) and silent when there is nothing to
-// say.
+// say, except that a count it could not make (the health log cannot be read, the
+// sessions directory cannot be listed) is a warning that says so, not a zero.
 func mutesCheck(in doctorInputs) (check, bool) {
 	now := in.clock()
 	logPath, sessions := hook.HealthLogPath(in.hub), filepath.Join(in.hub, "sessions")
@@ -613,7 +658,7 @@ func mutesCheck(in doctorInputs) (check, bool) {
 func countMutes(path string, now time.Time) (since time.Time, byReason map[string]int, total int, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		if absent(path, err) {
+		if event.PathTrulyAbsent(path, err) {
 			return time.Time{}, nil, 0, nil
 		}
 		return time.Time{}, nil, 0, err
@@ -690,7 +735,7 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 // be listed is an error.
 func countMuteMarkers(dir string) (int, error) {
 	entries, err := os.ReadDir(dir)
-	if err != nil && !absent(dir, err) {
+	if err != nil && !event.PathTrulyAbsent(dir, err) {
 		return 0, err
 	}
 	n := 0
