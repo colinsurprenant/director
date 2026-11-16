@@ -90,6 +90,14 @@ func TestC32OpenItemsFlagRules(t *testing.T) {
 		{"--workstream", "a", "--all", "--closeout", "b"},
 		{"--workstream", "", "--all"},
 		{"--closeout", "", "--all"},
+		// A flag supplied with its default value is still supplied: presence, not
+		// value, makes a conflict.
+		{"--all=false", "--closeout", "b"},
+		{"--all=false", "--workstream", "a"},
+		{"--workstream", "a", "--all=false"},
+		{"--all=false", "--workstream", "a", "--closeout", "b"},
+		{"--all=false", "--closeout", ""},
+		{"--all=true", "--closeout", "b"},
 	}
 	for _, args := range combos {
 		out, errOut, code := runCLI(t, append([]string{"open-items"}, args...)...)
@@ -119,9 +127,12 @@ func TestC32OpenItemsFlagRules(t *testing.T) {
 	if _, errOut, code := runCLI(t, "open-items", "--all", "stray"); code != 2 || !strings.Contains(errOut, "usage: director open-items") {
 		t.Errorf("a positional after the flags: exit %d stderr %q, want exit 2 and the usage line", code, errOut)
 	}
-	// The bare form and --all=false keep their meaning.
-	if out, _, code := runCLI(t, "open-items"); code != 0 || !strings.Contains(out, "an item on the default") {
-		t.Errorf("bare open-items: exit %d stdout %q", code, out)
+	// The bare form keeps its meaning, and so does --all=false on its own: it is
+	// the default scope, not a mode.
+	for _, args := range [][]string{{"open-items"}, {"open-items", "--all=false"}} {
+		if out, errOut, code := runCLI(t, args...); code != 0 || errOut != "" || !strings.Contains(out, "an item on the default") {
+			t.Errorf("%v: exit %d stdout %q stderr %q, want the default scope's listing", args, code, out, errOut)
+		}
 	}
 }
 

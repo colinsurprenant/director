@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -101,6 +103,7 @@ func deepChecks(in doctorInputs) []check {
 	out = append(out, lateWriteChecks(scan)...)
 	out = append(out, copiesChecks(in)...)
 	out = append(out, newerSchemaChecks(scan)...)
+	out = append(out, logReadChecks(scan)...)
 	if c, ok := mutesCheck(in); ok {
 		out = append(out, c)
 	}
@@ -109,35 +112,90 @@ func deepChecks(in doctorInputs) []check {
 
 // projectSchema summarizes what one project log says about schema versions.
 type projectSchema struct {
-	key     string
-	hasV2   bool     // some event is stamped schema 2 or newer
-	newer   int      // events stamped with a version this build does not know
-	lateV1  []string // ids of schema-1 events above the first schema-2 event, within lateWriteWindow, ascending
-	unknown bool     // the log could not be read
+	key      string
+	hasV2    bool     // some event is stamped schema 2 or newer
+	newer    int      // events stamped with a version this build does not know
+	lateV1   []string // ids of schema-1 events above the first schema-2 event, within lateWriteWindow, ascending
+	badLines int      // lines that do not parse as events
+	firstBad int      // the number of the first of them (1-based), 0 when there is none
+	readErr  error    // the log could not be read at all
 }
 
-// scanHubSchemas reads every project log under hub once. A log that cannot be
-// read is skipped (marked unknown): these checks add findings on positive
-// evidence only.
+// scanHubSchemas reads every project log under hub once. A project is a
+// directory under projects/, a symlink to one included (the store follows a
+// symlinked project dir, and so must this). A log is read line by line and keeps
+// the evidence of every line that parses: doctor is a diagnostic, so one
+// truncated append must not hide the schema-2 or schema-3 events around it. The
+// lines that do not parse are counted and the first is named, and a log that
+// cannot be read at all is reported as such (readErr).
 func scanHubSchemas(hub string, now time.Time) []projectSchema {
-	entries, err := os.ReadDir(filepath.Join(hub, "projects"))
+	projects := filepath.Join(hub, "projects")
+	entries, err := os.ReadDir(projects)
 	if err != nil {
 		return nil
 	}
 	var out []projectSchema
 	for _, e := range entries {
-		if !e.IsDir() {
+		if fi, err := os.Stat(filepath.Join(projects, e.Name())); err != nil || !fi.IsDir() {
 			continue
 		}
-		events, err := event.NewStore(hub, e.Name()).ReadAll()
+		events, bad, firstBad, err := readEventsTolerant(event.NewStore(hub, e.Name()).Path())
 		if err != nil {
-			out = append(out, projectSchema{key: e.Name(), unknown: true})
+			out = append(out, projectSchema{key: e.Name(), readErr: err})
 			continue
 		}
-		out = append(out, summarizeSchemas(e.Name(), events, now))
+		s := summarizeSchemas(e.Name(), events, now)
+		s.badLines, s.firstBad = bad, firstBad
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
+}
+
+// maxLogLine is the store's limit on one log line (internal/event/store.go,
+// maxLineBytes): a longer line makes every verb that reads the log fail, so it
+// counts as a line that does not parse.
+const maxLogLine = 1 << 20
+
+// readEventsTolerant returns the events of the log at path that parse, how many
+// lines do not (a blank line is skipped, as the store skips it) and the 1-based
+// number of the first that does not. A log that does not exist is an empty log,
+// as for the store; one that cannot be opened or read is an error.
+func readEventsTolerant(path string) (events []event.Event, bad, firstBad int, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		// Not-exist is only a precondition: a dangling symlink at the log path
+		// also opens as not-exist, and that is a broken surface, not an empty log.
+		if os.IsNotExist(err) {
+			if _, lerr := os.Lstat(path); os.IsNotExist(lerr) {
+				return nil, 0, 0, nil
+			}
+		}
+		return nil, 0, 0, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64*1024)
+	for lineNo := 1; ; lineNo++ {
+		raw, rerr := r.ReadBytes('\n')
+		raw = bytes.TrimRight(raw, "\r\n")
+		if len(raw) > 0 {
+			ev, perr := event.Unmarshal(raw)
+			if len(raw) > maxLogLine || perr != nil {
+				bad++
+				if firstBad == 0 {
+					firstBad = lineNo
+				}
+			} else {
+				events = append(events, ev)
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return events, bad, firstBad, nil
+			}
+			return nil, 0, 0, rerr
+		}
+	}
 }
 
 func summarizeSchemas(key string, events []event.Event, now time.Time) projectSchema {
@@ -172,9 +230,12 @@ func summarizeSchemas(key string, events []event.Event, now time.Time) projectSc
 		if err != nil {
 			continue // an id that does not parse has no age to bound
 		}
-		if now.Sub(at) <= lateWriteWindow {
-			s.lateV1 = append(s.lateV1, ev.ID)
+		// The window is [now-14d, now]: a write dated in the future is not "in
+		// the last 14 days" (a skewed clock cannot make it recent).
+		if at.After(now) || now.Sub(at) > lateWriteWindow {
+			continue
 		}
+		s.lateV1 = append(s.lateV1, ev.ID)
 	}
 	sort.Strings(s.lateV1)
 	return s
@@ -193,11 +254,27 @@ func hubHoldsSchemaV2(scan []projectSchema) bool {
 
 // --- binaries ---------------------------------------------------------------
 
-var directorVersionLine = regexp.MustCompile(`^director v(\d+)\.(\d+)\.(\d+)(\S*)$`)
+var (
+	directorVersionLine = regexp.MustCompile(`^director v(\d+)\.(\d+)\.(\d+)(\S*)$`)
+	// pseudoVersionStamp is the tail every Go pseudo-version carries: a 14-digit
+	// UTC commit time and a 12-hex-digit commit hash.
+	pseudoVersionStamp = regexp.MustCompile(`\d{14}-[0-9a-f]{12}`)
+)
 
-// parseDirectorVersion reads `director vX.Y.Z[suffix]` (a pseudo-version or a
-// +dirty build keeps its suffix in version, and compares by its X.Y.Z). ok is
-// false for "director dev" and for anything else.
+// parseDirectorVersion reads the output of `director version` and decides
+// whether it names a release whose schema support can be judged from its number.
+// ok is false for everything that cannot:
+//
+//   - "director dev", and anything else that is not `director vX.Y.Z[suffix]`;
+//   - a dev build: a Go pseudo-version (`vX.Y.Z-0.<timestamp>-<hash>`, any `-0.`
+//     form, or one ending in a timestamp and hash) and any build carrying `+`
+//     build metadata (`+dirty` and the like), which is what a plain `go build`
+//     in a git checkout reports. Such a build is some commit near a tag, and its
+//     number says nothing about whether it reads schema 2.
+//
+// A plain vX.Y.Z is a release, and an explicit prerelease (`v1.24.0-rc.1`)
+// compares by its X.Y.Z, so a release candidate of the first schema-2 release
+// counts as current. version is the text after "director ".
 func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 	line := strings.TrimSpace(out)
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
@@ -207,6 +284,10 @@ func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 	if m == nil {
 		return "", nums, false
 	}
+	suffix := m[4]
+	if strings.Contains(suffix, "+") || strings.Contains(suffix, "-0.") || pseudoVersionStamp.MatchString(suffix) {
+		return "", nums, false
+	}
 	for i := 0; i < 3; i++ {
 		n, err := strconv.Atoi(m[i+1])
 		if err != nil {
@@ -214,7 +295,7 @@ func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 		}
 		nums[i] = n
 	}
-	return "v" + m[1] + "." + m[2] + "." + m[3] + m[4], nums, true
+	return "v" + m[1] + "." + m[2] + "." + m[3] + suffix, nums, true
 }
 
 func versionLess(a, b [3]int) bool {
@@ -226,76 +307,107 @@ func versionLess(a, b [3]int) bool {
 	return false
 }
 
+// binaryCandidate is one director executable a session could run, and how doctor
+// found it.
+type binaryCandidate struct {
+	path string
+	// via says how a candidate named relative to a directory was reached, as the
+	// phrase the row quotes (`the relative PATH entry "."`); "" for an absolute one.
+	via string
+}
+
 // binaryCandidates lists the director executables a session could run: the
 // DIRECTOR_BIN of the environment and the one pinned in settings.json, every
-// `director` on a PATH directory, and the shim fallback. A path is listed once
-// (by its resolved file), under the spelling that came first.
-func binaryCandidates(in doctorInputs) []string {
-	var paths []string
+// `director` on a PATH directory, and the shim fallback. A relative PATH entry,
+// the empty one and "." included, and a relative DIRECTOR_BIN path name the
+// working directory of whatever process looks `director` up, so they are
+// resolved against doctor's own (in.workdir) and flagged on the candidate: a
+// hook resolves them against its own directory, but they are what a shell
+// started where doctor runs would run. Without a working directory they are
+// skipped, not guessed. A path is listed once (by its resolved file), under the
+// spelling that came first.
+func binaryCandidates(in doctorInputs) []binaryCandidate {
+	var cands []binaryCandidate
 	for _, v := range []string{in.directorBin, in.settingsDirectorBin} {
 		if v == "" {
 			continue
 		}
 		if strings.ContainsRune(v, filepath.Separator) || strings.Contains(v, "/") {
-			paths = append(paths, v)
+			switch {
+			case filepath.IsAbs(v):
+				cands = append(cands, binaryCandidate{path: v})
+			case in.workdir != "":
+				cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, v), via: fmt.Sprintf("the relative DIRECTOR_BIN value %q", v)})
+			}
 		} else if p, err := exec.LookPath(v); err == nil {
-			paths = append(paths, p)
+			cands = append(cands, binaryCandidate{path: p})
 		}
 	}
 	for _, dir := range in.pathDirs {
-		// A relative entry (including the empty one) names the hook's working
-		// directory, which doctor cannot know: binResolves skips it for the same
-		// reason.
 		if filepath.IsAbs(dir) {
-			paths = append(paths, filepath.Join(dir, "director"))
+			cands = append(cands, binaryCandidate{path: filepath.Join(dir, "director")})
+			continue
+		}
+		if in.workdir != "" {
+			cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, dir, "director"), via: fmt.Sprintf("the relative PATH entry %q", dir)})
 		}
 	}
 	if in.binPath != "" {
-		paths = append(paths, in.binPath)
+		cands = append(cands, binaryCandidate{path: in.binPath})
 	}
 	seen := map[string]bool{}
-	var out []string
-	for _, p := range paths {
-		if !isExecutable(p) {
+	var out []binaryCandidate
+	for _, c := range cands {
+		if !isExecutable(c.path) {
 			continue // a dead DIRECTOR_BIN or fallback is the binary check's finding
 		}
-		real := p
-		if r, err := filepath.EvalSymlinks(p); err == nil {
+		real := c.path
+		if r, err := filepath.EvalSymlinks(c.path); err == nil {
 			real = r
 		}
 		if seen[real] {
 			continue
 		}
 		seen[real] = true
-		out = append(out, p)
+		out = append(out, c)
 	}
 	return out
 }
 
 // binariesChecks probes each candidate with `<bin> version` and reports the ones
-// that cannot be trusted with a log that may hold schema-2 events. Nothing is
-// reported for a binary at or past firstSchemaV2Release. A nil probe skips the
-// check.
+// that cannot be trusted with a log that may hold schema-2 events: a build whose
+// number cannot be judged (a warning, see parseDirectorVersion) and a release
+// older than firstSchemaV2Release (a failure when the hub already holds a
+// schema-2 event, a warning before). Nothing is reported for a release at or past
+// firstSchemaV2Release. A nil probe skips the check.
 func binariesChecks(in doctorInputs, hubHasV2 bool) []check {
 	if in.directorVersion == nil {
 		return nil
 	}
 	first, firstNums, _ := parseDirectorVersion("director " + firstSchemaV2Release)
 	var out []check
-	for _, path := range binaryCandidates(in) {
-		raw := in.directorVersion(path)
+	for _, c := range binaryCandidates(in) {
+		raw := in.directorVersion(c.path)
 		version, nums, ok := parseDirectorVersion(raw)
+		var msg string
+		var level checkLevel
 		switch {
 		case !ok:
-			out = append(out, check{"binaries", levelWarn, fmt.Sprintf(
-				"%s reports %q: compatibility unverified (dev build, unparseable, or no answer in 2 s)", path, abbreviate(raw))})
+			level = levelWarn
+			msg = fmt.Sprintf("%s reports %q: compatibility unverified (dev build, unparseable, or no answer in 2 s)", c.path, abbreviate(raw))
 		case versionLess(nums, firstNums) && hubHasV2:
-			out = append(out, check{"binaries", levelFail, fmt.Sprintf(
-				"%s is %s, older than %s, and this hub holds schema-2 events: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it", path, version, first)})
+			level = levelFail
+			msg = fmt.Sprintf("%s is %s, older than %s, and this hub holds schema-2 events: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it", c.path, version, first)
 		case versionLess(nums, firstNums):
-			out = append(out, check{"binaries", levelWarn, fmt.Sprintf(
-				"%s is %s, older than %s, and it will misread schema-2 events once they are written; upgrade it", path, version, first)})
+			level = levelWarn
+			msg = fmt.Sprintf("%s is %s, older than %s, and it will misread schema-2 events once they are written; upgrade it", c.path, version, first)
+		default:
+			continue
 		}
+		if c.via != "" {
+			msg += fmt.Sprintf(" (reached through %s, resolved against doctor's working directory %s)", c.via, in.workdir)
+		}
+		out = append(out, check{"binaries", level, msg})
 	}
 	return out
 }
@@ -332,6 +444,27 @@ func lateWriteChecks(scan []projectSchema) []check {
 		out = append(out, check{"late schema-1 writes", levelWarn, fmt.Sprintf(
 			"late schema-1 write(s) in %s in the last 14 days: %s: a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and run director install --all",
 			p.key, listIDs(p.lateV1))})
+	}
+	return out
+}
+
+// logReadChecks reports the logs the checks above could not read whole: a log
+// that cannot be read at all, and one with lines that do not parse (a truncated
+// append, a hand edit). Doctor reads such a log line by line and uses the lines
+// that parse, but the verbs that fold it (render, brief, show, the SessionStart
+// digest) refuse it, which is worth a line of its own.
+func logReadChecks(scan []projectSchema) []check {
+	var out []check
+	for _, p := range scan {
+		switch {
+		case p.readErr != nil:
+			out = append(out, check{"log lines", levelWarn, fmt.Sprintf(
+				"cannot read the log of %s (%v): its events are not in the schema checks here", p.key, p.readErr)})
+		case p.badLines > 0:
+			out = append(out, check{"log lines", levelWarn, fmt.Sprintf(
+				"%s has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief and show cannot read this log until the bad line is repaired or removed",
+				p.key, p.badLines, p.firstBad)})
+		}
 	}
 	return out
 }
@@ -464,7 +597,12 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 	}
 	truncated := info.Size() > mutesTailBytes
 	if truncated {
-		if _, err := f.Seek(info.Size()-mutesTailBytes, io.SeekStart); err != nil {
+		// Start one byte before the cut. Dropping through the first newline then
+		// does the right thing both ways: when the byte before the cut is a newline
+		// the cut is a record boundary and only that newline goes, so the first
+		// record of the tail stays; otherwise the cut is inside a record, and the
+		// partial one goes with its newline.
+		if _, err := f.Seek(info.Size()-mutesTailBytes-1, io.SeekStart); err != nil {
 			return time.Time{}, nil, 0
 		}
 	}
@@ -473,12 +611,11 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 		return time.Time{}, nil, 0
 	}
 	if truncated {
-		// The cut can fall mid-line: drop through the first newline.
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			data = data[i+1:]
-		} else {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
 			return time.Time{}, nil, 0
 		}
+		data = data[i+1:]
 	}
 
 	type muted struct {

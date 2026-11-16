@@ -101,6 +101,7 @@ type doctorInputs struct {
 	// a test states only what it exercises.
 	settingsDirectorBin string                   // DIRECTOR_BIN pinned in settings.json's env block, whether or not the shell's value shadows it
 	pathDirs            []string                 // the directories of PATH, in order
+	workdir             string                   // doctor's working directory, which a relative PATH entry is resolved against ("" skips such entries)
 	directorVersion     func(path string) string // stdout of `<path> version`, "" when it fails or times out; nil skips the binaries check
 	commandsDir         string                   // ~/.claude/commands/director: the installed Claude Code commands
 	codexSkillsDir      string                   // ~/.agents/skills: the installed Codex and Copilot skills
@@ -210,6 +211,7 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 	// The binaries check wants the settings.json pin even when the shell's
 	// DIRECTOR_BIN shadows it: both are candidates a session could run.
 	settingsBin, _ := install.SettingsDirectorBin(settingsPath)
+	workdir, _ := os.Getwd() // "" when it cannot be read: relative PATH entries are then skipped
 	// DIRECTOR_DISABLE is read from both places like DIRECTOR_BIN, but disableCheck
 	// reports the settings.json pin first: Claude Code injects that env into the
 	// session, so a doctor run inside one sees the pin in its own environment too.
@@ -237,6 +239,7 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		hubAllowWrite:           install.HubAllowWriteValue(),
 		settingsDirectorBin:     settingsBin,
 		pathDirs:                doctorPathDirs(),
+		workdir:                 workdir,
 		directorVersion:         doctorDirectorVersion,
 		commandsDir:             commandsDir,
 		codexSkillsDir:          codexSkillsDir,

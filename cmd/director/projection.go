@@ -173,14 +173,16 @@ func runOpenItems(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: director open-items [--workstream <ws> | --all | --closeout <ws>]")
 		return 2
 	}
-	// An empty value is told apart from an absent flag by visiting the flags that
-	// were set: an unset shell variable (`--closeout "$WS"`) must not silently
-	// fall back to a different scope.
+	// What was supplied is told apart from what was left out by visiting the flags
+	// that were set, not by their values: an unset shell variable
+	// (`--closeout "$WS"`) must not silently fall back to a different scope, and
+	// any two flags in one command line, `--all=false` included, are a conflict.
+	// (`--all=false` on its own is just the default scope.)
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	modes := 0
-	for _, set := range []bool{given["workstream"], all, given["closeout"]} {
-		if set {
+	for _, name := range []string{"workstream", "all", "closeout"} {
+		if given[name] {
 			modes++
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -131,7 +132,9 @@ func TestDoctorBinariesCurrentReleasesRaiseNothing(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	for _, out := range []string{
 		"director v1.24.0\n", "director v1.24.1\n", "director v2.0.0\n",
-		"director v1.24.0-0.20261101000000-abcdef123456+dirty\n", // a pseudo-version compares by its X.Y.Z
+		// An explicit prerelease compares by its X.Y.Z: a release candidate of the
+		// first schema-2 release is current.
+		"director v1.24.0-rc.1\n", "director v1.25.0-beta\n",
 	} {
 		in := checkInputs(t)
 		dir, bin := fakeBinary(t)
@@ -140,6 +143,77 @@ func TestDoctorBinariesCurrentReleasesRaiseNothing(t *testing.T) {
 		in = in.withVersions(map[string]string{bin: out})
 		if got := titled(deepChecks(in), "binaries"); len(got) != 0 {
 			t.Errorf("%q: binaries = %+v, want nothing", out, got)
+		}
+	}
+}
+
+// TestDoctorBinariesVersionForms pins how each form of `director version` is
+// judged, on a hub that holds a schema-2 event and on one that does not. A dev
+// build (dev, a Go pseudo-version in any form, or anything with build metadata
+// such as +dirty, which is what a plain `go build` in a git checkout reports) is
+// never failed: its number says nothing about what it reads, so it warns that
+// compatibility is unverified. A plain release compares numerically and an
+// explicit prerelease by its X.Y.Z.
+func TestDoctorBinariesVersionForms(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	const unverified = "compatibility unverified (dev build, unparseable, or no answer in 2 s)"
+	old := func(path, v string) string {
+		return path + " is " + v + ", older than v1.24.0, and this hub holds schema-2 events: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it"
+	}
+	oldNoV2 := func(path, v string) string {
+		return path + " is " + v + ", older than v1.24.0, and it will misread schema-2 events once they are written; upgrade it"
+	}
+	dev := func(out string) func(string) string {
+		return func(p string) string {
+			return p + " reports " + fmt.Sprintf("%q", strings.TrimSpace(out)) + ": " + unverified
+		}
+	}
+	cases := []struct {
+		out       string
+		v2        bool
+		wantLevel checkLevel
+		want      func(path string) string // nil: no finding
+	}{
+		// Plain releases: numeric comparison.
+		{"director v1.23.0\n", true, levelFail, func(p string) string { return old(p, "v1.23.0") }},
+		{"director v1.23.0\n", false, levelWarn, func(p string) string { return oldNoV2(p, "v1.23.0") }},
+		{"director v1.9.0\n", true, levelFail, func(p string) string { return old(p, "v1.9.0") }}, // 9 < 24 numerically, not as text
+		{"director v1.24.0\n", true, 0, nil},
+		{"director v1.100.0\n", true, 0, nil},
+		// Explicit prereleases compare by X.Y.Z.
+		{"director v1.24.0-rc.1\n", true, 0, nil},
+		{"director v1.23.9-rc.1\n", true, levelFail, func(p string) string { return old(p, "v1.23.9-rc.1") }},
+		{"director v1.23.9-rc.1\n", false, levelWarn, func(p string) string { return oldNoV2(p, "v1.23.9-rc.1") }},
+		// Dev builds are unverified, never a failure, whatever number they carry.
+		{"director dev\n", true, levelWarn, dev("director dev\n")},
+		{"director v1.23.0+dirty\n", true, levelWarn, dev("director v1.23.0+dirty\n")}, // a plain branch build in a git checkout
+		{"director v1.23.0+dirty\n", false, levelWarn, dev("director v1.23.0+dirty\n")},
+		{"director v1.24.0+dirty\n", true, levelWarn, dev("director v1.24.0+dirty\n")},
+		{"director v1.23.1-0.20261030123456-abcdef123456\n", true, levelWarn, dev("director v1.23.1-0.20261030123456-abcdef123456\n")},
+		{"director v1.23.1-0.20261030123456-abcdef123456+dirty\n", true, levelWarn, dev("director v1.23.1-0.20261030123456-abcdef123456+dirty\n")},
+		{"director v1.0.0-20261030123456-abcdef123456\n", true, levelWarn, dev("director v1.0.0-20261030123456-abcdef123456\n")},
+		{"director v1.24.0-rc.1.0.20261030123456-abcdef123456\n", true, levelWarn, dev("director v1.24.0-rc.1.0.20261030123456-abcdef123456\n")},
+		{"director v1.30.0-0.dev\n", true, levelWarn, dev("director v1.30.0-0.dev\n")},
+	}
+	for _, tc := range cases {
+		in := checkInputs(t)
+		dir, bin := fakeBinary(t)
+		in.pathDirs = []string{dir}
+		ev := event.SchemaV1
+		if tc.v2 {
+			ev = event.SchemaV2
+		}
+		writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), ev, "ws"))
+		in = in.withVersions(map[string]string{bin: tc.out})
+		got := titled(deepChecks(in), "binaries")
+		if tc.want == nil {
+			if len(got) != 0 {
+				t.Errorf("%q (schema-2 hub: %v): %+v, want nothing", tc.out, tc.v2, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].level != tc.wantLevel || got[0].detail != tc.want(bin) {
+			t.Errorf("%q (schema-2 hub: %v): %+v\nwant one %v row: %s", tc.out, tc.v2, got, tc.wantLevel, tc.want(bin))
 		}
 	}
 }
@@ -163,16 +237,32 @@ func TestDoctorBinariesUnverifiable(t *testing.T) {
 
 // TestDoctorBinariesCandidates: every `director` on each PATH dir, the shim
 // fallback, and DIRECTOR_BIN from the environment and from settings.json are
-// probed, each real file once; a relative PATH entry and a candidate that is not
-// executable are not; and a nil probe skips the check altogether.
+// probed, each real file once; a candidate that is not executable is not; a
+// relative PATH entry (the empty one and "." included) or relative DIRECTOR_BIN
+// is resolved against doctor's working directory and probed, and its row says it
+// was reached that way; and a nil probe skips the check altogether.
 func TestDoctorBinariesCandidates(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	in := checkInputs(t)
 	d1, b1 := fakeBinary(t)
 	d2, b2 := fakeBinary(t)
 	_, envBin := fakeBinary(t)
-	_, pinned := fakeBinary(t)
 	_, fallback := fakeBinary(t)
+	// Doctor's working directory holds a director of its own, and so does one of
+	// its subdirectories.
+	wd, wdBin := fakeBinary(t)
+	subDir := filepath.Join(wd, "relative", "dir")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subBin := filepath.Join(subDir, "director")
+	if err := os.WriteFile(subBin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pinBin := filepath.Join(wd, "pinned-director")
+	if err := os.WriteFile(pinBin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	notExec := filepath.Join(t.TempDir(), "director")
 	if err := os.WriteFile(notExec, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -181,25 +271,62 @@ func TestDoctorBinariesCandidates(t *testing.T) {
 	if err := os.Symlink(b2, link); err != nil { // the shim fallback pointing at a PATH binary
 		t.Fatal(err)
 	}
-	in.directorBin, in.settingsDirectorBin = envBin, pinned
-	in.pathDirs = []string{d1, "", ".", "relative/dir", filepath.Dir(notExec), d2, t.TempDir() /* no director in it */}
+	// The settings.json pin is written relative to the working directory.
+	in.directorBin, in.settingsDirectorBin = envBin, "./pinned-director"
+	in.workdir = wd
+	in.pathDirs = []string{d1, "", ".", "relative/dir", "no/such/dir", filepath.Dir(notExec), d2, t.TempDir() /* no director in it */}
 	in.binPath = link
 
 	var asked []string
 	in.directorVersion = func(path string) string {
 		asked = append(asked, path)
-		return "director v1.30.0\n"
+		return "director v1.2.3\n" // old: every probed candidate gets a row
 	}
-	deepChecks(in)
-	want := []string{envBin, pinned, b1, b2}
+	rows := titled(deepChecks(in), "binaries")
+	want := []string{envBin, pinBin, b1, wdBin, subBin, b2}
 	if fmt.Sprint(asked) != fmt.Sprint(want) {
-		t.Errorf("probed %v\nwant %v (env and pinned DIRECTOR_BIN, then PATH in order; the relative entries, the non-executable file and the symlink to an already probed binary are skipped)", asked, want)
+		t.Errorf("probed %v\nwant %v (env and pinned DIRECTOR_BIN, then PATH in order, the relative ones resolved against the working directory; the non-executable file, the missing dir and the symlink to an already probed binary are skipped; \"\" and \".\" name one file)", asked, want)
+	}
+	// A relative candidate's row says how it was reached (the first spelling that
+	// found the file); an absolute one carries no such note.
+	note := func(via string) string {
+		return ` (reached through ` + via + `, resolved against doctor's working directory ` + wd + `)`
+	}
+	for _, row := range rows {
+		switch {
+		case strings.HasPrefix(row.detail, pinBin+" "):
+			if !strings.HasSuffix(row.detail, note(`the relative DIRECTOR_BIN value "./pinned-director"`)) {
+				t.Errorf("a relative DIRECTOR_BIN must be marked: %s", row.detail)
+			}
+		case strings.HasPrefix(row.detail, wdBin+" "):
+			if !strings.HasSuffix(row.detail, note(`the relative PATH entry ""`)) {
+				t.Errorf("the working directory's own director must be marked as reached through the empty PATH entry: %s", row.detail)
+			}
+		case strings.HasPrefix(row.detail, subBin+" "):
+			if !strings.HasSuffix(row.detail, note(`the relative PATH entry "relative/dir"`)) {
+				t.Errorf("a subdirectory's director must be marked with its relative entry: %s", row.detail)
+			}
+		case strings.Contains(row.detail, "reached through"):
+			t.Errorf("an absolute candidate must carry no relative note: %s", row.detail)
+		}
+	}
+	if len(rows) != len(want) {
+		t.Errorf("rows = %d, want one per probed candidate (%d): %+v", len(rows), len(want), rows)
 	}
 
+	// With no working directory the relative candidates are skipped, not guessed.
+	in.workdir = ""
+	asked = nil
+	deepChecks(in)
+	if want := []string{envBin, b1, b2}; fmt.Sprint(asked) != fmt.Sprint(want) {
+		t.Errorf("without a working directory probed %v, want %v", asked, want)
+	}
+
+	in.workdir = wd
 	in.binPath = fallback
 	asked = nil
 	deepChecks(in)
-	if want := []string{envBin, pinned, b1, b2, fallback}; fmt.Sprint(asked) != fmt.Sprint(want) {
+	if want := []string{envBin, pinBin, b1, wdBin, subBin, b2, fallback}; fmt.Sprint(asked) != fmt.Sprint(want) {
 		t.Errorf("probed %v\nwant %v (the shim fallback is a candidate of its own)", asked, want)
 	}
 
@@ -316,6 +443,187 @@ func TestDoctorLateSchema1WritesIgnoresAnUnparseableSchema2Id(t *testing.T) {
 	}, checkNow)
 	if len(only.lateV1) != 0 || !only.hasV2 {
 		t.Errorf("only an unparseable schema-2 id: lateV1 = %v hasV2 = %v, want none and true", only.lateV1, only.hasV2)
+	}
+}
+
+// TestDoctorLateSchema1WritesWindowIsTheLast14Days: the window is
+// [now-14d, now]. A write dated in the future is not "in the last 14 days" (a
+// skewed clock must not make a write recent), and one 15 days old is outside it.
+func TestDoctorLateSchema1WritesWindowIsTheLast14Days(t *testing.T) {
+	in := checkInputs(t)
+	first := idAgo(t, 40*dayDur)
+	inside1 := idAgo(t, 14*dayDur-time.Hour)
+	atNow := idAgo(t, 0) // exactly now: the end of the window counts
+	events := []event.Event{
+		schemaEvent(first, event.SchemaV2, "ws"),
+		schemaEvent(idAgo(t, 15*dayDur), event.SchemaV1, "ws"), // 15 days old: outside
+		schemaEvent(inside1, event.SchemaV1, "ws"),
+		schemaEvent(atNow, event.SchemaV1, "ws"),
+		schemaEvent(idAgo(t, -time.Millisecond), event.SchemaV1, "ws"), // one millisecond in the future
+		schemaEvent(idAgo(t, -time.Hour), event.SchemaV1, "ws"),
+		schemaEvent(idAgo(t, -30*dayDur), event.SchemaV1, "ws"),
+	}
+	writeRawLog(t, in.hub, "widget", events...)
+	got := titled(deepChecks(in), "late schema-1 writes")
+	want := "late schema-1 write(s) in widget in the last 14 days: " + inside1 + ", " + atNow +
+		": a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and run director install --all"
+	if len(got) != 1 || got[0].detail != want {
+		t.Fatalf("late writes = %+v\nwant one warn: %s", got, want)
+	}
+
+	// Only future-dated writes: nothing is late.
+	only := checkInputs(t)
+	writeRawLog(t, only.hub, "widget",
+		schemaEvent(first, event.SchemaV2, "ws"),
+		schemaEvent(idAgo(t, -time.Hour), event.SchemaV1, "ws"))
+	if got := titled(deepChecks(only), "late schema-1 writes"); len(got) != 0 {
+		t.Errorf("a future-dated write must not warn, got %+v", got)
+	}
+}
+
+// --- the schema scan: which projects and which lines it reads ---
+
+// TestDoctorSchemaScanFollowsSymlinkedProjectDirs: the store accepts a project
+// directory that is a symlink, so the scan must read it too; a symlink that does
+// not lead to a directory is skipped quietly.
+func TestDoctorSchemaScanFollowsSymlinkedProjectDirs(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	in := checkInputs(t)
+	elsewhere := t.TempDir()
+	writeRawLog(t, elsewhere, "real", // writes <elsewhere>/projects/real/log.ndjson
+		schemaEvent(idAgo(t, 20*dayDur), event.SchemaV2, "ws"),
+		schemaEvent(idAgo(t, 3*dayDur), event.SchemaV1, "ws"), // a late schema-1 write
+		schemaEvent(idAgo(t, 2*dayDur), 3, "ws"))
+	projects := filepath.Join(in.hub, "projects")
+	if err := os.MkdirAll(projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, "projects", "real"), filepath.Join(projects, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	notDir := filepath.Join(elsewhere, "a-file")
+	if err := os.WriteFile(notDir, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(notDir, filepath.Join(projects, "to-a-file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, "nowhere"), filepath.Join(projects, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+
+	checks := deepChecks(in)
+	if got := titled(checks, "newer schema"); len(got) != 1 || got[0].detail != "linked holds 1 event(s) from a newer director (schema ≥3): upgrade director" {
+		t.Errorf("newer schema through a symlinked project dir = %+v", got)
+	}
+	if got := titled(checks, "late schema-1 writes"); len(got) != 1 || !strings.Contains(got[0].detail, "write(s) in linked in the last 14 days") {
+		t.Errorf("late writes through a symlinked project dir = %+v", got)
+	}
+	scan := scanHubSchemas(in.hub, checkNow)
+	if len(scan) != 1 || scan[0].key != "linked" || !hubHoldsSchemaV2(scan) {
+		t.Errorf("scan = %+v, want exactly the linked project, and a hub that holds schema 2", scan)
+	}
+	if got := titled(checks, "log lines"); len(got) != 0 {
+		t.Errorf("a symlink that is not a project must be skipped quietly, got %+v", got)
+	}
+}
+
+// writeLogText writes text verbatim as the project's log.
+func writeLogText(t *testing.T, hub, project, text string) {
+	t.Helper()
+	path := event.NewStore(hub, project).Path()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func eventLine(t *testing.T, ev event.Event) string {
+	t.Helper()
+	b, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b) + "\n"
+}
+
+// TestDoctorMalformedLineKeepsTheRestOfTheEvidence: one truncated or garbled line
+// must not hide the schema evidence on either side of it. The lines that parse
+// are used, the ones that do not are counted and the first is named, in both
+// orders.
+func TestDoctorMalformedLineKeepsTheRestOfTheEvidence(t *testing.T) {
+	v3 := func() string { return eventLine(t, schemaEvent(idAgo(t, 3*dayDur), 3, "ws")) }
+	v2first := eventLine(t, schemaEvent(idAgo(t, 20*dayDur), event.SchemaV2, "ws"))
+	late := idAgo(t, dayDur)
+	lateLine := eventLine(t, schemaEvent(late, event.SchemaV1, "ws"))
+	const bad = "{\"id\":\"01KZ3QX\n"
+	rowFor := func(n, first int) string {
+		return fmt.Sprintf("widget has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief and show cannot read this log until the bad line is repaired or removed", n, first)
+	}
+	cases := []struct {
+		name  string
+		text  string
+		bad   int
+		first int
+	}{
+		{"schema-3 line before the bad line", v2first + v3() + bad + lateLine, 1, 3},
+		{"schema-3 line after the bad line", v2first + bad + v3() + lateLine, 1, 2},
+		{"bad line first", bad + v2first + v3() + lateLine, 1, 1},
+		{"two bad lines, a blank one between", v2first + "\n" + bad + "not json at all\n" + v3() + lateLine, 2, 3},
+		{"a truncated final append with no newline", v2first + v3() + lateLine + `{"id":"01KZ3QXFG027H6P3AMKDQG6STT","sche`, 1, 4},
+		{"a line over the store's limit", v2first + v3() + `{"id":"x","body":"` + strings.Repeat("a", 1<<20) + `"}` + "\n" + lateLine, 1, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := checkInputs(t)
+			writeLogText(t, in.hub, "widget", tc.text)
+			checks := deepChecks(in)
+			if got := titled(checks, "newer schema"); len(got) != 1 || got[0].detail != "widget holds 1 event(s) from a newer director (schema ≥3): upgrade director" {
+				t.Errorf("the schema-3 line must still be counted: %+v", got)
+			}
+			if got := titled(checks, "late schema-1 writes"); len(got) != 1 || !strings.Contains(got[0].detail, ": "+late+": a stale director binary") {
+				t.Errorf("the late write after the first schema-2 line must still be found: %+v", got)
+			}
+			if got := titled(checks, "log lines"); len(got) != 1 || got[0].level != levelWarn || got[0].detail != rowFor(tc.bad, tc.first) {
+				t.Errorf("log lines = %+v\nwant one warn: %s", got, rowFor(tc.bad, tc.first))
+			}
+			if !hubHoldsSchemaV2(scanHubSchemas(in.hub, checkNow)) {
+				t.Error("a bad line must not stop the hub from counting as holding schema 2")
+			}
+		})
+	}
+
+	// A clean log has no such row.
+	clean := checkInputs(t)
+	writeLogText(t, clean.hub, "widget", v2first+v3())
+	if got := titled(deepChecks(clean), "log lines"); len(got) != 0 {
+		t.Errorf("a clean log: %+v", got)
+	}
+}
+
+// TestDoctorUnreadableLogIsReported: a log that cannot be read at all (here the
+// log path is a directory) gets a row of its own instead of vanishing from the
+// schema checks.
+func TestDoctorUnreadableLogIsReported(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	in := checkInputs(t)
+	path := event.NewStore(in.hub, "widget").Path()
+	if err := os.MkdirAll(path, 0o755); err != nil { // log.ndjson is a directory
+		t.Fatal(err)
+	}
+	got := titled(deepChecks(in), "log lines")
+	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read the log of widget (") || !strings.HasSuffix(got[0].detail, "): its events are not in the schema checks here") {
+		t.Errorf("log lines = %+v", got)
+	}
+	// A project that simply has no log yet is an empty log, not a problem.
+	empty := checkInputs(t)
+	if err := os.MkdirAll(filepath.Join(empty.hub, "projects", "fresh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := titled(deepChecks(empty), "log lines"); len(got) != 0 {
+		t.Errorf("a project with no log: %+v", got)
 	}
 }
 
@@ -624,6 +932,59 @@ func TestDoctorMutesShortTailNamesItsOwnStart(t *testing.T) {
 	want = "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex exec 1)" + mutesTail
 	if !ok || c.detail != want {
 		t.Fatalf("big log: mutes = %+v ok=%v\nwant: %s", c, ok, want)
+	}
+}
+
+// TestDoctorMutesCutOnARecordBoundary: when the 4 MiB cut lands exactly on a
+// record boundary the first record of the tail is whole and counts; it is
+// dropped only when the cut falls inside it.
+func TestDoctorMutesCutOnARecordBoundary(t *testing.T) {
+	const recLen = 256 // divides the tail size, so a log of N records can be cut exactly between two
+	// A record of exactly recLen bytes: the padding goes in the session field, so
+	// the detail (the reason) stays exact.
+	record := func(at time.Time, event, detail string) string {
+		fixed := len(fmt.Sprintf("%s\t%s\tok=true\tsession=\t%s\n", at.UTC().Format(time.RFC3339Nano), event, detail))
+		if fixed > recLen {
+			t.Fatal("record template longer than the fixed record length")
+		}
+		line := fmt.Sprintf("%s\t%s\tok=true\tsession=%s\t%s\n", at.UTC().Format(time.RFC3339Nano), event, strings.Repeat("s", recLen-fixed), detail)
+		if len(line) != recLen {
+			t.Fatalf("record is %d bytes, want %d", len(line), recLen)
+		}
+		return line
+	}
+	filler := record(checkNow.Add(-2*dayDur), "posttooluse", "")
+	const outside = 10 // records before the cut
+	build := func() []string {
+		var lines []string
+		for n := 0; n < outside-1; n++ {
+			lines = append(lines, filler)
+		}
+		lines = append(lines, record(checkNow.Add(-6*dayDur), "sessionstart", hook.MutedPrefix+"codex exec")) // the record just before the cut
+		lines = append(lines, record(checkNow.Add(-3*dayDur), "sessionstart", hook.MutedPrefix+"subagent"))   // the first record of the tail
+		for n := 0; n < mutesTailBytes/recLen-1; n++ {
+			lines = append(lines, filler)
+		}
+		return lines
+	}
+
+	aligned := checkInputs(t)
+	writeHealthLog(t, aligned.hub, build()...)
+	if info, err := os.Stat(hook.HealthLogPath(aligned.hub)); err != nil || info.Size()-mutesTailBytes != outside*recLen {
+		t.Fatalf("setup: the cut must fall after exactly %d records (size %v, err %v)", outside, info.Size(), err)
+	}
+	c, ok := mutesOf(t, aligned)
+	want := "since " + checkNow.Add(-3*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (subagent 1)" + mutesTail
+	if !ok || c.detail != want {
+		t.Fatalf("a cut on a record boundary must keep the first record of the tail: mutes = %+v ok=%v\nwant: %s", c, ok, want)
+	}
+
+	// One byte more at the END moves the cut one byte into that record: it is
+	// partial and dropped, so the first whole record is a filler and nothing counts.
+	shifted := checkInputs(t)
+	writeHealthLog(t, shifted.hub, append(build(), "\n")...)
+	if c, ok := mutesOf(t, shifted); ok {
+		t.Errorf("a cut inside a record must drop the partial record: mutes = %+v", c)
 	}
 }
 

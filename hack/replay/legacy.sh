@@ -90,6 +90,12 @@
 #     from the OLD pass's `render --json` (the surviving positions) and its
 #     manifest (the newest id), by hack/replay/agelines, which decodes ULID times
 #     by hand and shares no code with the brief it checks.
+# Each rewrite is confined to the lines the binary generates: the digest's marker
+# only inside "## handoffs", and in a brief only inside a project's "where we are"
+# section. A project's CHARTER text sits between "## outlook" and "## where we
+# are" and is verbatim user text (it may hold headings and marker-shaped lines);
+# the script counts its lines from the hub copy's CHARTER.md, the way brief.go
+# writes it, and passes exactly that many lines through untouched.
 # Every other file (render --json, show --json, the manifests, every stderr, exit
 # code and command line) must stay byte-identical. An old file transformed by the
 # rules above must equal the new file; if it does not, the first differing lines
@@ -459,15 +465,19 @@ new_marker_suffix=" parallel positions on this workstream)"
 old_brief_header="# director brief — fleet"
 new_brief_header="# director brief — all projects"
 
-# expect_marker <old file> <expected file> <indent> — the old file with every
-# stack-marker line rewritten to its new text, nothing else touched. The number of
-# lines rewritten is written to <expected file>.n.
+# expect_marker <old file> <expected file> <indent> — the old digest with every
+# stack-marker line rewritten to its new text, nothing else touched. The rewrite
+# is confined to the "## handoffs" section, the only place the digest writes the
+# marker (every other line of the digest is a section heading or begins "- ").
+# The number of lines rewritten is written to <expected file>.n.
 expect_marker() {
 	LC_ALL=C awk -v indent="$3" -v oldsfx="$old_marker_suffix" -v newsfx="$new_marker_suffix" -v countfile="$2.n" '
-		BEGIN { n = 0; pre = indent "(" }
+		BEGIN { n = 0; pre = indent "("; handoffs = 0 }
 		{
 			line = $0
-			if (index(line, pre) == 1 && length(line) > length(pre) + length(oldsfx) &&
+			if (line == "## handoffs") handoffs = 1
+			else if (line == "") handoffs = 0
+			else if (handoffs && index(line, pre) == 1 && length(line) > length(pre) + length(oldsfx) &&
 			    substr(line, length(line) - length(oldsfx) + 1) == oldsfx) {
 				num = substr(line, length(pre) + 1, length(line) - length(pre) - length(oldsfx))
 				if (num ~ /^[0-9]+$/) {
@@ -481,34 +491,78 @@ expect_marker() {
 	' "$1" >"$2"
 }
 
+# charter_line_count <key> — how many lines the outlook block of a project's brief
+# holds, worked out from the project's CHARTER.md in the hub copy the way brief.go
+# writes it: the file read whole, trailing newlines trimmed, and one stub line when
+# what is left is blank or the file cannot be read.
+charter_line_count() {
+	local f="$hub/projects/$1/CHARTER.md" text
+	if text=$(cat -- "$f" 2>/dev/null) && [ -n "${text//[[:space:]]/}" ]; then
+		printf '%s\n' "$text" | wc -l | tr -d ' '
+	else
+		echo 1
+	fi
+}
+
 # expect_brief <old file> <expected file> <1 for the hub-wide brief> <age lines
-# file: "<key><TAB><line>" per project that must carry one> — the old brief with
-# the marker lines rewritten, the header rewritten (hub-wide brief only), and each
-# listed project's age line inserted at the end of its "where we are" section.
-# Writes the counts "<markers> <header> <age lines>" to <expected file>.n.
+# file: "<key><TAB><line>" per project that must carry one> <charter lines file:
+# "<key><TAB><n>" per project> — the old brief with the marker lines rewritten, the
+# header rewritten (hub-wide brief only), and each listed project's age line
+# inserted at the end of its "where we are" section. Writes the counts
+# "<markers> <header> <age lines>" to <expected file>.n.
+#
+# Only what brief.go generates is rewritten. A project's section is, in order:
+#   "# project: <key>", "", "## outlook", the CHARTER text (n lines, verbatim and
+#   free to hold anything, headings and marker-shaped lines included), "",
+#   "## where we are", the positions, "", "## carried forward", ...
+# The awk below walks that frame, skips exactly n lines of CHARTER text without
+# applying any rule to them, rewrites markers and inserts the age line only inside
+# "## where we are", and exits 3 naming the line when the frame is not what
+# brief.go writes (a wrong n, a changed layout) instead of guessing.
 expect_brief() {
 	LC_ALL=C awk -F '\t' -v oldsfx="$old_marker_suffix" -v newsfx="$new_marker_suffix" \
 		-v oldhdr="$old_brief_header" -v newhdr="$new_brief_header" -v hub="$3" -v countfile="$2.n" '
+		function frame_error(want) {
+			print "legacy replay: brief frame not as brief.go writes it at line " FNR " of the old output (" want "): " $0 > "/dev/stderr"
+			bad = 1
+			exit 3
+		}
 		FILENAME == agefile { key = $1; age[key] = substr($0, length(key) + 2); next }
-		BEGIN { markers = 0; header = 0; ages = 0; project = ""; where = 0; pre = "(" }
+		FILENAME == cfile { nl[$1] = $2 + 0; next }
+		BEGIN { markers = 0; header = 0; ages = 0; project = ""; st = "top"; pre = "(" }
 		{
 			line = $0
-			if (hub == 1 && FNR == 1 && line == oldhdr) { line = newhdr; header++ }
-			if (index(line, pre) == 1 && length(line) > length(pre) + length(oldsfx) &&
-			    substr(line, length(line) - length(oldsfx) + 1) == oldsfx) {
-				num = substr(line, length(pre) + 1, length(line) - length(pre) - length(oldsfx))
-				if (num ~ /^[0-9]+$/) { line = pre num newsfx; markers++ }
+			if (FNR == 1 && hub == 1 && line == oldhdr) {
+				header++
+				print newhdr
+				next
 			}
-			if (index(line, "# project: ") == 1) { project = substr(line, 12); where = 0 }
-			if (where && line == "") {
-				if (project in age) { print age[project]; ages++ }
-				where = 0
+			if ((st == "top" || st == "gen") && index(line, "# project: ") == 1) {
+				project = substr(line, 12)
+				if (!(project in nl)) frame_error("no CHARTER line count for project " project)
+				st = "blank1"
+				print line
+				next
 			}
-			if (line == "## where we are") where = 1
+			if (st == "blank1") { if (line != "") frame_error("blank line after the project heading"); st = "outlook"; print line; next }
+			if (st == "outlook") { if (line != "## outlook") frame_error("## outlook"); st = "charter"; skip = nl[project]; print line; next }
+			if (st == "charter") { print line; skip--; if (skip == 0) st = "blank2"; next }
+			if (st == "blank2") { if (line != "") frame_error("blank line after the CHARTER text"); st = "wherehdr"; print line; next }
+			if (st == "wherehdr") { if (line != "## where we are") frame_error("## where we are"); st = "where"; print line; next }
+			if (st == "where") {
+				if (line == "") {
+					if (project in age) { print age[project]; ages++ }
+					st = "gen"
+				} else if (index(line, pre) == 1 && length(line) > length(pre) + length(oldsfx) &&
+				    substr(line, length(line) - length(oldsfx) + 1) == oldsfx) {
+					num = substr(line, length(pre) + 1, length(line) - length(pre) - length(oldsfx))
+					if (num ~ /^[0-9]+$/) { line = pre num newsfx; markers++ }
+				}
+			}
 			print line
 		}
-		END { print markers, header, ages > countfile }
-	' agefile="$4" "$4" "$1" >"$2"
+		END { if (bad) exit 3; print markers, header, ages > countfile }
+	' agefile="$4" cfile="$5" "$4" "$5" "$1" >"$2"
 }
 
 # show_diff <expected> <actual> — the first lines on which they differ.
@@ -530,6 +584,15 @@ verdict_wo2() {
 			printf '%s\t%s\n' "$key" "$line" >>"$age_file"
 			age_projects=$((age_projects + 1))
 		fi
+	done
+
+	# The number of CHARTER lines in each project's brief, from the hub copy (see
+	# charter_line_count), so the brief's frame can be walked without reading
+	# CHARTER text as structure.
+	local charter_file="$work/charterlines.tsv"
+	: >"$charter_file"
+	for key in "${keys[@]}"; do
+		printf '%s\t%s\n' "$key" "$(charter_line_count "$key")" >>"$charter_file"
 	done
 
 	# Both passes must hold the same relative paths. (File names are built from
@@ -554,7 +617,10 @@ verdict_wo2() {
 			;;
 		p/*/brief.out | hub/brief.out)
 			if [ "$f" = hub/brief.out ]; then is_hub=1; else is_hub=0; fi
-			expect_brief "$out/old/$f" "$work/expected" "$is_hub" "$age_file"
+			expect_brief "$out/old/$f" "$work/expected" "$is_hub" "$age_file" "$charter_file" || {
+				echo "legacy replay: cannot build the expected $f from the old pass" >&2
+				exit 1
+			}
 			read -r a b c <"$work/expected.n"
 			brief_markers=$((brief_markers + a))
 			headers=$((headers + b))
