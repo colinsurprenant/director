@@ -31,7 +31,8 @@ type Projection struct {
 	Notes          []event.Event // every note, ULID-ascending
 
 	// ConcludedHandoffs lists the handoff ids explicitly concluded by a note's
-	// Refs, ULID-ascending. It feeds the manifest (§9) so the one fold rule
+	// Refs (a note of either era), ULID-ascending. The schema-1 high-water mark
+	// retires more than it lists. It feeds the manifest (§9) so the one fold rule
 	// that removes digest content stays observable — which handoffs were
 	// retired, each one `director show`-able to find the concluding note.
 	ConcludedHandoffs []string
@@ -39,12 +40,13 @@ type Projection struct {
 	// SupersededHandoffs lists the handoff ids EXPLICITLY consumed by a later
 	// same-workstream handoff's Refs, ULID-ascending — the positions those
 	// handoffs named, and no others (the rule retires by set membership).
-	// It is one of the three removal paths, not the whole of what left the
-	// resume stack: a position can also (or instead) be retired by the implicit
-	// mark or by a conclusion. Same manifest rationale as ConcludedHandoffs —
-	// explicit supersession stays observable, each id one `director show` from
-	// the handoff that superseded it; the implicit mark's removals need no list
-	// because they are legible from the surviving stack itself.
+	// It is one of the removal paths, not the whole of what left the resume
+	// stack: a position can also (or instead) be retired by a conclusion or, for
+	// a schema-1 handoff, by the implicit mark. Same manifest rationale as
+	// ConcludedHandoffs — explicit supersession stays observable, each id one
+	// `director show` from the handoff that superseded it; the implicit mark's
+	// removals need no list because they are legible from the surviving stack
+	// itself.
 	SupersededHandoffs []string
 
 	// Retired maps a retired event's id to what retired it and how: the close
@@ -56,6 +58,12 @@ type Projection struct {
 	// lifecycle beside the as-recorded status, which is why the reason is kept
 	// here rather than folded into the id lists above.
 	Retired map[string]Retirement
+
+	// NewerSchema counts the events stamped with a schema version newer than
+	// this build knows (event.Era == event.EraNewer). They fold by the era-2
+	// rules; the count is how a surface learns the projection may be missing a
+	// rule only a newer binary has. It is not part of the manifest.
+	NewerSchema int
 }
 
 // The lifecycle verbs: how an event left the active set.
@@ -63,7 +71,7 @@ const (
 	VerbClosed     = "closed"     // open-item, by a close-marker's Refs
 	VerbSuperseded = "superseded" // decision by a later decision; handoff by a later same-workstream handoff
 	VerbPromoted   = "promoted"   // decision by a promote-marker's Refs
-	VerbConcluded  = "concluded"  // handoff by a note's Refs, directly or by the workstream high-water mark
+	VerbConcluded  = "concluded"  // handoff by a note's Refs; a schema-1 note also by the workstream high-water mark
 )
 
 // Retirement names the event that retired another and the rule that did it.
@@ -102,10 +110,10 @@ type conclusion struct {
 	note    string
 }
 
-// concludedBy returns the lowest-ULID note that concludes the handoff at id:
-// one that named it directly, or one that named a position at or above it in
-// the same workstream (conclusion is a high-water mark). pairs may be in any
-// order; the minimum is not.
+// concludedBy returns the lowest-ULID schema-1 note that concludes the handoff
+// at id: one that named it directly, or one that named a position at or above
+// it in the same workstream (a schema-1 conclusion is a high-water mark). pairs
+// holds schema-1 conclusions only and may be in any order; the minimum is not.
 func concludedBy(pairs []conclusion, id string) string {
 	by := ""
 	for _, c := range pairs {
@@ -119,10 +127,10 @@ func concludedBy(pairs []conclusion, id string) string {
 	return by
 }
 
-// nextImplicit returns the lowest implicit handoff of a workstream strictly
-// above id — the first "everything older is mine" claim that retires it. ids is
-// ULID-ascending (Pass 1b appends in sorted order), so the search is a binary
-// one.
+// nextImplicit returns the lowest schema-1 implicit handoff of a workstream
+// strictly above id — the first "everything older is mine" claim that retires
+// it. ids is ULID-ascending (Pass 1b appends in sorted order), so the search is
+// a binary one.
 func nextImplicit(ids []string, id string) string {
 	// SearchStrings lands on the first element at or above id; an exact match
 	// is id itself, which never retires itself, so step past it.
@@ -145,7 +153,9 @@ func nextImplicit(ids []string, id string) string {
 // stable sort demotes the promise to input-order determinism — see the sort
 // below.
 //
-// Resolution rules:
+// Resolution rules (each event carries a schema era, event.Era: 1 when
+// schema_version is at most 1, 2 when it is 2; a newer version folds as era 2
+// and is counted in NewerSchema):
 //   - open-set: an original open-item (open-item, status != closed) is OPEN
 //     unless some close-marker (open-item + closed) names it in Refs (§17). The
 //     closed-id set is computed first so the rule never depends on whether the
@@ -158,50 +168,48 @@ func nextImplicit(ids []string, id string) string {
 //     itself stays active as the doc pointer — promotion IS supersession to the
 //     fold, which is also how pre-promote binaries degrade (identical active set).
 //   - resume stack: the handoffs of a workstream that survive retirement are
-//     its resume point(s) (§16), ULID-ascending. Each handoff first
-//     CLASSIFIES by its own Refs: EXPLICIT when they name at least one
-//     SAME-workstream handoff whose id is STRICTLY BELOW its own (the
-//     position(s) its author actually rehydrated from), IMPLICIT otherwise —
-//     refs naming notes, decisions, open-items, ANOTHER workstream's handoff,
-//     or a same-workstream handoff at or above its own id carry no
-//     supersession weight and are ignored entirely (a handoff consumes
-//     neither itself nor a position that did not yet exist when it was
-//     written). An explicit handoff retires EXACTLY the ids it named: SET
-//     MEMBERSHIP, not a high-water mark, so a parallel position nothing ever
-//     named is never swept by a mark whose author never saw it. An implicit
-//     handoff can only mean "everything older is mine too" — the
-//     pre-supersession (legacy) reading — so the workstream's IMPLICIT mark
-//     (the highest implicit handoff's own id) retires every strictly older
-//     position. A handoff survives iff its id is ABOVE the conclude mark, is
-//     in NO explicit handoff's retirement set, and is AT OR ABOVE the
-//     implicit mark.
-//     The consequences are the contract: a log whose handoffs are all
-//     implicit yields exactly the old single winner (the highest un-concluded
-//     handoff), so legacy logs fold byte-identically; two sessions of one
-//     workstream that hand off in parallel — each refs the position it truly
-//     read — STACK instead of erasing the position neither saw; a position no
-//     handoff ever named ALWAYS survives to stack, so a consolidating handoff
-//     that forgets one of its own prior refs leaves visible stack noise the
-//     next consolidation heals, rather than silently dropping a position
-//     (loud beats silent); and one ref-less handoff still retires everything
-//     older, so the legacy degradation stays legible. The meaning is
-//     reserved: a handoff whose Refs name same-workstream handoffs
-//     SUPERSEDES exactly those positions — nothing older, nothing newer (the
-//     /director:handoff ceremony emits that on every checkpoint), which is
-//     why SupersededHandoffs records that exact retirement set for the
-//     manifest.
-//   - concluded handoffs: a note whose Refs name a handoff CONCLUDES that
-//     workstream's trail up to and including it — a per-workstream high-water
-//     mark, so concluding the newest handoff can never resurface an even
-//     staler one as a resume point. Concluded handoffs stay in Handoffs
-//     (history) and in the log, but leave ResumeHandoffs and therefore the
-//     digest: the same shape as resolve for open-items. This is how
-//     /director:complete retires a dead workstream's phantom resume point
-//     (the LIE-TEST gap, 01KWZ6212N) — its completion note refs the target's
-//     last handoff. The meaning is reserved and distinct from supersession: a
-//     NOTE refs a handoff ONLY to conclude it, and conclusion is unchanged by
-//     the supersession rule above. A handoff emitted after the mark (a
-//     genuinely new position) surfaces normally.
+//     its resume point(s) (§16), ULID-ascending. Two rules retire a handoff in
+//     both eras, and two more exist for schema 1 only.
+//     SUPERSESSION, both eras: a handoff b retires r when b's Refs name r, r is
+//     a handoff of the SAME workstream, and r's id is STRICTLY BELOW b's own — a
+//     handoff replaces exactly the position(s) its author actually read and
+//     named (the /director:handoff ceremony emits that on every checkpoint).
+//     Refs naming notes, decisions, open-items, ANOTHER workstream's handoff, an
+//     id the log does not hold, or an id at or above the handoff's own carry no
+//     supersession weight (a handoff consumes neither itself nor a position that
+//     did not yet exist when it was written). The retirement is SET MEMBERSHIP,
+//     not a high-water mark, so a parallel position nothing ever named is never
+//     swept by an author who never saw it. A predecessor need not be live.
+//     CONCLUSION, both eras: a note whose Refs name a handoff retires that
+//     handoff, on any workstream (a note refs a handoff ONLY to conclude it; it
+//     cross-links notes, decisions and open-items by the same field).
+//     The IMPLICIT mark, schema 1 only: a schema-1 handoff with no qualifying
+//     ref means "everything older is mine too" — the pre-supersession (legacy)
+//     reading — so the workstream's implicit mark (the highest such handoff's
+//     own id) retires every strictly older schema-1 position. A log whose
+//     handoffs are all implicit yields exactly the old single winner.
+//     The HIGH-WATER mark, schema 1 only: a schema-1 note's conclusion also
+//     retires every schema-1 handoff of the workstream at or below the highest
+//     handoff it names (whatever that handoff's own era), so concluding the
+//     newest handoff can never resurface an even staler one (how
+//     /director:complete retired a dead workstream's phantom resume point, the
+//     LIE-TEST gap, 01KWZ6212N).
+//     Neither mark ever reaches a schema-2 position. A schema-2 handoff with no
+//     qualifying ref is a ROOT: it retires nothing, and nothing but an event
+//     that names it ever retires it.
+//     A schema-2 handoff survives iff no note of either era names it and it is
+//     in no supersession pair. A schema-1 handoff survives iff no schema-2 note
+//     names it, it is in no supersession pair, it is above its workstream's
+//     high-water mark and it is at or above its implicit mark: a schema-1 note
+//     reaches a schema-1 handoff only through the mark (the per-workstream test
+//     the schema-1 fold always applied, so a schema-1 log folds exactly as it
+//     did even where an id is reused across workstreams), a schema-2 note names
+//     it directly. A retired handoff stays in Handoffs (history)
+//     and in the log, but leaves ResumeHandoffs and therefore the digest: the
+//     same shape as resolve for open-items.
+//     A ref to an id the log does not hold retires nothing yet: the pairs are
+//     recomputed over the whole set, so an id that arrives later (a merged log)
+//     and qualifies is retired then, by the event that named it.
 //   - retirement trail: every id the rules above remove gets an entry in
 //     Retired naming the event that removed it and by which rule, the lowest
 //     ULID winning when more than one applies. It decides no resolved set; it
@@ -233,16 +241,27 @@ func Fold(events []event.Event) Projection {
 	}
 
 	// Pass 1: build the resolution sets — ids closed by a marker, ids
-	// superseded by a later decision, and handoff ids concluded by a note —
+	// superseded by a later decision, and the notes that name ids —
 	// independent of iteration order. Each set keeps WHICH event did the
 	// retiring rather than a bare flag, so Retired can name it; the scan is
 	// ULID-ascending, so the first writer is the lowest-ULID one and membership
 	// is unchanged.
+	//
+	// Notes go into TWO first-seen maps, one per era, because the two eras read
+	// a note's refs differently: noteRefsV1 keeps the lowest schema-1 note per
+	// ref (the high-water pairs), noteRefsV2 the lowest schema-2-or-newer note
+	// per ref (a direct conclusion). The lowest note of ANY era is the smaller of
+	// the two. One shared map would let a lower schema-2 note hide a higher
+	// schema-1 note's pair from the mark.
 	closedBy := make(map[string]string)         // ref → close-marker id
 	supersededBy := make(map[string]Retirement) // ref → the decision that consumed it
-	noteRefs := make(map[string]string)         // ref → note id
+	noteRefsV1 := make(map[string]string)       // ref → lowest schema-1 note id
+	noteRefsV2 := make(map[string]string)       // ref → lowest schema-2-or-newer note id
 	handoffWS := make(map[string]string)        // handoff id → its workstream
 	for _, ev := range sorted {
+		if event.Era(ev) == event.EraNewer {
+			proj.NewerSchema++
+		}
 		switch ev.Type {
 		case event.KindOpenItem:
 			if isCloseMarker(ev) {
@@ -267,49 +286,70 @@ func Fold(events []event.Event) Projection {
 		case event.KindHandoff:
 			handoffWS[ev.ID] = ev.Workstream
 		case event.KindNote:
+			byEra := noteRefsV2
+			if event.Era(ev) == 1 {
+				byEra = noteRefsV1
+			}
 			for _, ref := range ev.Refs {
-				if _, seen := noteRefs[ref]; !seen {
-					noteRefs[ref] = ev.ID
+				if _, seen := byEra[ref]; !seen {
+					byEra[ref] = ev.ID
 				}
 			}
 		}
 	}
 	// A note ref concludes only ids that ARE handoffs (notes ref open-items
 	// and decisions for ordinary cross-linking — those keep their meaning).
-	// The per-workstream high-water mark is the highest concluded ULID: every
-	// handoff at or below it is retired from the resume stack.
+	// concluded holds every handoff a note of either era names (the manifest's
+	// list). How a conclusion retires depends on the HANDOFF's era: a schema-2
+	// handoff goes when a note of either era names it, while a schema-1 handoff
+	// is reached by a schema-1 note only through the high-water mark below (the
+	// per-workstream test the schema-1 fold always used) and by a schema-2 note
+	// directly. Separately, the schema-1 high-water mark is the highest ULID a
+	// schema-1 note concludes in each workstream: every schema-1 handoff at or
+	// below it is retired from the resume stack. Schema-2 handoffs are never
+	// reached by the mark.
 	concluded := make(map[string]bool)
+	for _, notes := range []map[string]string{noteRefsV1, noteRefsV2} {
+		for ref := range notes {
+			if _, isHandoff := handoffWS[ref]; isHandoff {
+				concluded[ref] = true
+			}
+		}
+	}
 	maxConcluded := make(map[string]string)
 	// conclusions keeps the (handoff, note) pairs behind that mark so a
 	// high-water retirement can name the note. Map iteration leaves the slices
 	// in an arbitrary order; only order-free reductions read them.
 	conclusions := make(map[string][]conclusion)
-	for ref, note := range noteRefs {
+	for ref, note := range noteRefsV1 {
 		ws, isHandoff := handoffWS[ref]
 		if !isHandoff {
 			continue
 		}
-		concluded[ref] = true
 		if ref > maxConcluded[ws] {
 			maxConcluded[ws] = ref
 		}
 		conclusions[ws] = append(conclusions[ws], conclusion{handoff: ref, note: note})
 	}
 
-	// Pass 1b: classify handoffs and build the retirement set. It runs after
-	// handoffWS is complete because a ref is only a supersession when the id it
-	// names IS a handoff of the SAME workstream, BELOW the referrer's own id — a
-	// ref naming a note, an open-item, a sibling workstream's handoff, or a
-	// position that did not yet exist is ordinary cross-linking and leaves the
-	// handoff implicit (that shape exists in production logs).
+	// Pass 1b: build the supersession pairs and collect the schema-1 implicit
+	// handoffs. It runs after handoffWS is complete because a ref is only a
+	// supersession when the id it names IS a handoff of the SAME workstream,
+	// BELOW the referrer's own id — a ref naming a note, an open-item, a sibling
+	// workstream's handoff, or a position that did not yet exist is ordinary
+	// cross-linking and retires nothing (that shape exists in production logs).
 	//
 	// The retirement is exact set membership, deliberately NOT a high-water mark:
 	// a mark sweeps every position below it, including a parallel one its author
 	// never saw and never named (R < B1 < A1 < A2 with A2 refs A1 would bury B1),
 	// which is the very silence this rule exists to end.
+	//
+	// Only a schema-1 handoff with no such ref is IMPLICIT ("everything older is
+	// mine") and feeds the implicit mark. A schema-2 handoff with none is a root
+	// and retires nothing.
 	supersededHandoff := make(map[string]string) // handoff id → the handoff that named it
-	implicit := make(map[string][]string)        // ws → implicit handoff ids, ULID-ascending
-	maxImplicit := make(map[string]string)       // ws → highest implicit handoff id
+	implicit := make(map[string][]string)        // ws → schema-1 implicit handoff ids, ULID-ascending
+	maxImplicit := make(map[string]string)       // ws → highest schema-1 implicit handoff id
 	for _, ev := range sorted {
 		if ev.Type != event.KindHandoff {
 			continue
@@ -324,11 +364,12 @@ func Fold(events []event.Event) Projection {
 			}
 			explicit = true
 		}
-		if explicit {
+		if explicit || event.Era(ev) != 1 {
 			continue
 		}
 		// Implicit: no consumed position named, so the legacy rule applies —
-		// this handoff retires every strictly-older position of its workstream.
+		// this handoff retires every strictly-older schema-1 position of its
+		// workstream.
 		implicit[ev.Workstream] = append(implicit[ev.Workstream], ev.ID)
 		if ev.ID > maxImplicit[ev.Workstream] {
 			maxImplicit[ev.Workstream] = ev.ID
@@ -363,25 +404,51 @@ func Fold(events []event.Event) Projection {
 			if supersededHandoff[ev.ID] != "" {
 				proj.SupersededHandoffs = append(proj.SupersededHandoffs, ev.ID)
 			}
-			// The three retirements, applied together: strictly above the
-			// conclusion high-water mark, named by no explicit handoff (exact
-			// set membership), and at or above the implicit mark (an
-			// unqualified handoff claims everything older). Ascending order
-			// makes the appended stack ULID-ascending, and a workstream with
-			// no survivor never gets a key.
+			// The retirements, applied together. A schema-2 handoff survives iff
+			// no note of either era names it and no handoff's supersession pair
+			// names it. A schema-1 handoff survives iff no schema-2 note names it,
+			// no pair names it, it is strictly above the conclusion high-water
+			// mark and it is at or above the implicit mark (an unqualified
+			// handoff claims everything older): a schema-1 note reaches it only
+			// through the mark, which is the per-workstream test the schema-1
+			// fold applied, so a schema-1 log folds exactly as it always did even
+			// where an id is reused across workstreams. The direct terms are
+			// needed on their own: a schema-2 handoff that a note concluded sits
+			// below no mark and would otherwise stay live. Ascending order makes
+			// the appended stack ULID-ascending, and a workstream with no
+			// survivor never gets a key.
 			ws := ev.Workstream
-			if ev.ID > maxConcluded[ws] && supersededHandoff[ev.ID] == "" && ev.ID >= maxImplicit[ws] {
+			v1 := event.Era(ev) == 1
+			concludedBy2 := noteRefsV2[ev.ID] // lowest schema-2-or-newer note naming it
+			direct := concluded[ev.ID]
+			if v1 {
+				direct = concludedBy2 != ""
+			}
+			if !direct && supersededHandoff[ev.ID] == "" &&
+				(!v1 || (ev.ID > maxConcluded[ws] && ev.ID >= maxImplicit[ws])) {
 				proj.ResumeHandoffs[ws] = append(proj.ResumeHandoffs[ws], ev)
 			} else {
 				// Off the stack: record every retirement that applies and let
-				// retire keep the lowest-ULID one.
-				if ev.ID <= maxConcluded[ws] {
+				// retire keep the lowest-ULID one. The two marks apply to a
+				// schema-1 handoff only, and a schema-1 handoff is concluded
+				// directly by a schema-2 note only (a schema-1 note's reach is
+				// the mark).
+				if v1 {
+					retire(proj.Retired, ev.ID, Retirement{By: concludedBy2, Verb: VerbConcluded})
+				} else if concluded[ev.ID] {
+					by := noteRefsV1[ev.ID]
+					if by == "" || (concludedBy2 != "" && concludedBy2 < by) {
+						by = concludedBy2
+					}
+					retire(proj.Retired, ev.ID, Retirement{By: by, Verb: VerbConcluded})
+				}
+				if v1 && ev.ID <= maxConcluded[ws] {
 					retire(proj.Retired, ev.ID, Retirement{By: concludedBy(conclusions[ws], ev.ID), Verb: VerbConcluded})
 				}
 				if by := supersededHandoff[ev.ID]; by != "" {
 					retire(proj.Retired, ev.ID, Retirement{By: by, Verb: VerbSuperseded})
 				}
-				if ev.ID < maxImplicit[ws] {
+				if v1 && ev.ID < maxImplicit[ws] {
 					retire(proj.Retired, ev.ID, Retirement{By: nextImplicit(implicit[ws], ev.ID), Verb: VerbSuperseded})
 				}
 			}

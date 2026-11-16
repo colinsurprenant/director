@@ -25,7 +25,7 @@ func newEvent(t *testing.T, body string) Event {
 	t.Helper()
 	return Event{
 		ID:            mustID(t),
-		SchemaVersion: SchemaVersion,
+		SchemaVersion: SchemaV1,
 		Type:          KindNote,
 		Workstream:    "director-main-7f3a2b",
 		Area:          "event",
@@ -513,7 +513,7 @@ func TestAppendRejectsOversizedLine(t *testing.T) {
 		refs[i] = one
 	}
 	ev := Event{
-		ID: mustID(t), SchemaVersion: SchemaVersion, Type: KindDecision,
+		ID: mustID(t), SchemaVersion: SchemaV1, Type: KindDecision,
 		Workstream: "ws1", Refs: refs, Body: "oversized",
 	}
 	if err := ev.Validate(); err != nil {
@@ -542,7 +542,7 @@ func TestAppendLineLimitBoundary(t *testing.T) {
 		t.Helper()
 		ref := mustID(t)
 		ev := Event{
-			ID: mustID(t), SchemaVersion: SchemaVersion, Type: KindDecision,
+			ID: mustID(t), SchemaVersion: SchemaV1, Type: KindDecision,
 			Workstream: "ws1", Body: "",
 		}
 		// Grow via refs to within a body's reach of the target, then land the

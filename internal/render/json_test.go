@@ -91,19 +91,19 @@ func TestShowJSONLifecycle(t *testing.T) {
 	explicitSuccessor := mint(t)
 
 	events := []event.Event{
-		{ID: promoted, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws", Body: "promoted decision"},
-		{ID: promoteMarker, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Status: event.StatusPromoted, Workstream: "ws", Refs: []string{promoted}, PromotedTo: "docs/decision.md", Body: "promotion marker"},
-		{ID: superseded, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws", Body: "old decision"},
-		{ID: successor, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws", Refs: []string{superseded}, Body: "new decision"},
-		{ID: closed, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "ws", Body: "closed item"},
-		{ID: closeMarker, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "ws", Refs: []string{closed}, Body: "resolution"},
-		{ID: open, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "ws", Body: "open item"},
-		{ID: implicitlySuperseded, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws", Body: "old position"},
-		{ID: resumable, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws", Body: "current position"},
-		{ID: concluded, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws2", Body: "completed position"},
-		{ID: concludingNote, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws2", Refs: []string{concluded}, Body: "completed"},
-		{ID: explicitlySuperseded, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws3", Body: "position A"},
-		{ID: explicitSuccessor, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws3", Refs: []string{explicitlySuperseded}, Body: "position B"},
+		{ID: promoted, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws", Body: "promoted decision"},
+		{ID: promoteMarker, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Status: event.StatusPromoted, Workstream: "ws", Refs: []string{promoted}, PromotedTo: "docs/decision.md", Body: "promotion marker"},
+		{ID: superseded, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws", Body: "old decision"},
+		{ID: successor, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws", Refs: []string{superseded}, Body: "new decision"},
+		{ID: closed, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "ws", Body: "closed item"},
+		{ID: closeMarker, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "ws", Refs: []string{closed}, Body: "resolution"},
+		{ID: open, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "ws", Body: "open item"},
+		{ID: implicitlySuperseded, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws", Body: "old position"},
+		{ID: resumable, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws", Body: "current position"},
+		{ID: concluded, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws2", Body: "completed position"},
+		{ID: concludingNote, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws2", Refs: []string{concluded}, Body: "completed"},
+		{ID: explicitlySuperseded, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws3", Body: "position A"},
+		{ID: explicitSuccessor, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws3", Refs: []string{explicitlySuperseded}, Body: "position B"},
 	}
 	proj := Fold(events)
 
@@ -180,9 +180,9 @@ func TestShowJSONLifecycle(t *testing.T) {
 func TestShowJSONLifecycleResumableIsScopedToItsWorkstream(t *testing.T) {
 	reused, later := mint(t), mint(t)
 	events := []event.Event{
-		{ID: reused, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "w1", Body: "w1 position"},
-		{ID: reused, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "w2", Body: "w2 position"},
-		{ID: later, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "w1", Body: "w1 newer position"},
+		{ID: reused, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "w1", Body: "w1 position"},
+		{ID: reused, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "w2", Body: "w2 position"},
+		{ID: later, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "w1", Body: "w1 newer position"},
 	}
 	proj := Fold(events)
 	if !containsEvent(proj.ResumeHandoffs["w2"], reused) {
@@ -208,9 +208,9 @@ func TestShowJSONLifecycleResumableIsScopedToItsWorkstream(t *testing.T) {
 // A lifecycle the fold cannot account for is an error, never a default label:
 // an event the projection was not built from, and a type the fold ignores.
 func TestLifecycleOfRejectsWhatTheFoldCannotPlace(t *testing.T) {
-	stranger := event.Event{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w", Body: "not in the log"}
-	foreign := event.Event{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.Kind("blocker"), Workstream: "w", Body: "no such kind"}
-	proj := Fold([]event.Event{{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w"}, foreign})
+	stranger := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "not in the log"}
+	foreign := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.Kind("blocker"), Workstream: "w", Body: "no such kind"}
+	proj := Fold([]event.Event{{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w"}, foreign})
 
 	for _, ev := range []event.Event{stranger, foreign} {
 		lc, err := LifecycleOf(proj, ev)
@@ -240,12 +240,12 @@ func TestLifecycleOfRejectsWhatTheFoldCannotPlace(t *testing.T) {
 // still resolves.
 func TestLifecycleOfRejectsAVerbOutsideTheKindsVocabulary(t *testing.T) {
 	x, superseder, closer := mint(t), mint(t), mint(t)
-	item := event.Event{ID: x, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "w", Body: "item"}
-	decision := event.Event{ID: x, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w", Body: "decision"}
+	item := event.Event{ID: x, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "w", Body: "item"}
+	decision := event.Event{ID: x, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "decision"}
 	proj := Fold([]event.Event{
 		item, decision,
-		{ID: superseder, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w", Refs: []string{x}, Body: "supersedes"},
-		{ID: closer, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "w", Refs: []string{x}, Body: "closed"},
+		{ID: superseder, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Refs: []string{x}, Body: "supersedes"},
+		{ID: closer, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "w", Refs: []string{x}, Body: "closed"},
 	})
 	if got := proj.Retired[x]; got.Verb != VerbSuperseded || got.By != superseder {
 		t.Fatalf("fixture: Retired[x] = %+v, want superseded by the lower ULID", got)
@@ -263,8 +263,8 @@ func TestLifecycleOfRejectsAVerbOutsideTheKindsVocabulary(t *testing.T) {
 // durable record and keeps the event schema's optional-field rules: a ref-less
 // event has no refs key at all, one with refs carries them.
 func TestProjectionJSONNestedEventKeepsDurableOptionalFields(t *testing.T) {
-	bare := event.Event{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w", Body: "no refs"}
-	linked := event.Event{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w", Refs: []string{mint(t)}, Body: "has refs"}
+	bare := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "no refs"}
+	linked := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Refs: []string{mint(t)}, Body: "has refs"}
 	data, err := ProjectionJSON(Fold([]event.Event{bare, linked}), "widget")
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestProjectionJSONNestedEventKeepsDurableOptionalFields(t *testing.T) {
 // < > &, and a byte-level grep for a body finds it.
 func TestJSONDoesNotHTMLEscape(t *testing.T) {
 	body := `use <T> & "quotes" in a>b`
-	ev := event.Event{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "w", Body: body}
+	ev := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: body}
 	proj := Fold([]event.Event{ev})
 
 	list, err := ProjectionJSON(proj, "widget")

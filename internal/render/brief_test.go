@@ -140,9 +140,9 @@ func TestBriefFleetProjectsPathAsFileErrors(t *testing.T) {
 func TestBriefDates(t *testing.T) {
 	hub := t.TempDir()
 	seedProject(t, hub, "widget", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "dated position", TS: "2026-07-15T01:02:03Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "dated position", TS: "2026-07-15T01:02:03Z"},
 	})
 
 	out, err := BriefProject(hub, "widget")

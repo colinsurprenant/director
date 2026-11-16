@@ -7,13 +7,25 @@ package event
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/colinsurprenant/director/internal/id"
 )
 
-// SchemaVersion is stamped on every event from event #1 so a future migration
-// can branch on it without a flag day (§15.6).
-const SchemaVersion = 1
+// The event schema versions. An event carries one so a migration can branch on
+// it without a flag day (§15.6). Version 1 is the original retirement rules
+// (an unqualified handoff sweeps, a conclusion is a high-water mark); version 2
+// retires exactly what an event names. Era maps a stamped version to the rules
+// the fold applies, and Validate accepts both.
+const (
+	SchemaV1 = 1
+	SchemaV2 = 2
+)
+
+// SchemaVersion is the version the writer stamps on every event it appends. It
+// stays at SchemaV1 until the cutover that makes the writer produce the exact
+// retirement shape; the fold and Validate already understand SchemaV2.
+const SchemaVersion = SchemaV1
 
 // MaxBodyBytes caps the model-authored body so a single event's marshaled NDJSON
 // line can never exceed the read path's scanner limit (store.maxLineBytes, 1 MiB).
@@ -81,18 +93,50 @@ type Event struct {
 	Body          string   `json:"body,omitempty"`
 }
 
+// EraNewer is what Era reports for an event stamped with a schema version this
+// build does not know (3 or more).
+const EraNewer = 3
+
+// Era reports which retirement rules govern e, as a pure function of the one
+// event: 1 when schema_version is at most 1 (an absent field decodes to 0),
+// 2 when it is exactly 2, and EraNewer for 3 or more. Newer events fold by the
+// era-2 rules and are counted, so a log written by a future binary degrades to
+// the nearest rules this one knows instead of being misread as schema 1.
+func Era(e Event) int {
+	switch {
+	case e.SchemaVersion <= SchemaV1:
+		return 1
+	case e.SchemaVersion == SchemaV2:
+		return 2
+	default:
+		return EraNewer
+	}
+}
+
+// workstreamName is the charset a schema-2 workstream must use. v1 workstreams
+// are not checked: they are whatever the old writer derived.
+var workstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
 // Validate enforces the structural invariants of an event. It rejects unknown
 // kinds, tags applied to the wrong kind, and malformed ULIDs — the contract the
-// only-sanctioned writer (§4.1) upholds before any line reaches the log.
+// only-sanctioned writer (§4.1) upholds before any line reaches the log. Only
+// Append validates; reads never do, so a log may hold versions Validate refuses.
 func (e Event) Validate() error {
-	if e.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("event: unsupported schema_version %d (want %d)", e.SchemaVersion, SchemaVersion)
+	if e.SchemaVersion != SchemaV1 && e.SchemaVersion != SchemaV2 {
+		return fmt.Errorf("event: unsupported schema_version %d (want %d or %d)", e.SchemaVersion, SchemaV1, SchemaV2)
 	}
 	if _, err := id.Parse(e.ID); err != nil {
 		return fmt.Errorf("event: invalid id %q: %w", e.ID, err)
 	}
 	if e.Workstream == "" {
 		return fmt.Errorf("event: workstream is required")
+	}
+	// A schema-2 name is one path-safe token. There is no length bound: derived
+	// names are unbounded.
+	if e.SchemaVersion == SchemaV2 {
+		if !workstreamName.MatchString(e.Workstream) || e.Workstream == "." || e.Workstream == ".." {
+			return fmt.Errorf("event: invalid workstream %q (schema 2 allows letters, digits, '.', '_' and '-', and not '.' or '..')", e.Workstream)
+		}
 	}
 	if len(e.Body) > MaxBodyBytes {
 		return fmt.Errorf("event: body is %d bytes, exceeds the %d-byte cap", len(e.Body), MaxBodyBytes)

@@ -1276,7 +1276,7 @@ func TestRunEmitNoteRefsClassifyLikeTheFold(t *testing.T) {
 	store := event.NewStore(hub, ws.RepoKey)
 	// A later NOTE line reusing the handoff's id (a hand-edited log, or one
 	// written before Append's duplicate guard).
-	dup, err := event.Marshal(event.Event{ID: h, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: ws.ID, Area: "x", Body: "reuses the handoff's id"})
+	dup, err := event.Marshal(event.Event{ID: h, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: ws.ID, Area: "x", Body: "reuses the handoff's id"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -1298,7 +1298,7 @@ func TestRunEmitNoteRefsClassifyLikeTheFold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("id.New: %v", err)
 	}
-	folded := render.Fold(append(events, event.Event{ID: probe, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: ws.ID, Refs: []string{h}, Body: "probe"}))
+	folded := render.Fold(append(events, event.Event{ID: probe, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: ws.ID, Refs: []string{h}, Body: "probe"}))
 	if r := folded.Retired[h]; r.Verb != render.VerbConcluded {
 		t.Fatalf("premise: fold Retired[%s] = %+v, want concluded", h, r)
 	}

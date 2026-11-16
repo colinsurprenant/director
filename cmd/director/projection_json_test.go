@@ -15,7 +15,7 @@ func TestRunRenderJSONVerify(t *testing.T) {
 	store := event.NewStore(hub, "widget")
 	body := strings.Repeat("uncapped machine-readable rationale ", 40)
 	ev := event.Event{
-		ID: mintID(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision,
+		ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision,
 		Workstream: "widget-main", Refs: []string{}, TS: "2026-09-14T12:00:00Z", Body: body,
 	}
 	if err := store.Append(ev); err != nil {
@@ -59,7 +59,7 @@ func TestRunRenderRejectsPositionals(t *testing.T) {
 	hub := t.TempDir()
 	t.Setenv("DIRECTOR_HUB", hub)
 	ev := event.Event{
-		ID: mintID(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision,
+		ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision,
 		Workstream: "widget-main", Body: "a decision the digest would print",
 	}
 	if err := event.NewStore(hub, "widget").Append(ev); err != nil {

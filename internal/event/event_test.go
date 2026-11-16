@@ -24,7 +24,7 @@ func base(t *testing.T) Event {
 	t.Helper()
 	return Event{
 		ID:            mustID(t),
-		SchemaVersion: SchemaVersion,
+		SchemaVersion: SchemaV1,
 		Type:          KindNote,
 		Workstream:    "director-main-7f3a2b",
 		Area:          "event",
@@ -92,7 +92,8 @@ func TestSchemaValidate(t *testing.T) {
 		}, true},
 		{"malformed id", func(e *Event) { e.ID = "not-a-ulid" }, true},
 		{"empty workstream", func(e *Event) { e.Workstream = "" }, true},
-		{"wrong schema version", func(e *Event) { e.SchemaVersion = 2 }, true},
+		{"schema version 0", func(e *Event) { e.SchemaVersion = 0 }, true},
+		{"schema version 3 is newer than this build", func(e *Event) { e.SchemaVersion = 3 }, true},
 		{"body over cap", func(e *Event) { e.Body = strings.Repeat("x", MaxBodyBytes+1) }, true},
 	}
 	for _, tt := range tests {

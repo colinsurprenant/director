@@ -9,6 +9,9 @@ import (
 // fail-safe invariant that the hook path never returns non-zero (§5.4, §13 t5)
 // even before its real handlers exist.
 func TestDispatchExitCodes(t *testing.T) {
+	// `_hook sessionstart` resolves the hub and logs a health line there, so the
+	// hook cases must not see the real one.
+	t.Setenv("DIRECTOR_HUB", t.TempDir())
 	tests := []struct {
 		name string
 		args []string

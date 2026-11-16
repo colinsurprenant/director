@@ -8,13 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/colinsurprenant/director/internal/testenv"
 )
 
-// TestMain clears DIRECTOR_DISABLE so a shell that exports it (the sandbox case
-// it exists for) cannot turn every hook test into a no-op. The tests below set
-// it themselves with t.Setenv.
+// TestMain clears DIRECTOR_DISABLE and the other session-recognition variables
+// so a shell that exports them (the sandbox case it exists for) cannot turn every
+// hook test into a no-op or change what a session resolves to. The tests below
+// set what they need with t.Setenv.
 func TestMain(m *testing.M) {
-	os.Unsetenv(EnvDisable)
+	testenv.Clear()
 	os.Exit(m.Run())
 }
 

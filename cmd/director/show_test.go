@@ -31,7 +31,7 @@ func TestShowExitCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ev := event.Event{
-		ID: ulid, SchemaVersion: event.SchemaVersion, Type: event.KindDecision,
+		ID: ulid, SchemaVersion: event.SchemaV1, Type: event.KindDecision,
 		Workstream: "widget-main", Area: "hooks", Body: "full rationale body",
 	}
 	if err := store.Append(ev); err != nil {
@@ -65,11 +65,11 @@ func TestRunShowJSONIncludesFoldedLifecycle(t *testing.T) {
 	t.Setenv("DIRECTOR_HUB", hub)
 	store := event.NewStore(hub, "widget")
 	target := event.Event{
-		ID: mintID(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem,
+		ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem,
 		Status: event.StatusOpen, Workstream: "widget-main", Body: strings.Repeat("complete body ", 80),
 	}
 	marker := event.Event{
-		ID: mintID(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem,
+		ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem,
 		Status: event.StatusClosed, Workstream: "widget-main", Refs: []string{target.ID}, Body: "resolved",
 	}
 	for _, ev := range []event.Event{target, marker} {
@@ -253,7 +253,7 @@ func lifecycleLog(t *testing.T, hub string) lifecycleIDs {
 
 	store := event.NewStore(hub, "widget")
 	for _, ev := range events {
-		ev.SchemaVersion = event.SchemaVersion
+		ev.SchemaVersion = event.SchemaV1
 		ev.TS = lifecycleTS
 		if err := store.Append(ev); err != nil {
 			t.Fatalf("append %s: %v", ev.ID, err)
@@ -377,17 +377,17 @@ func TestShowTextUnchangedWhereJSONRejects(t *testing.T) {
 	t.Setenv("DIRECTOR_HUB", hub)
 
 	unprojected := event.Event{
-		ID: mintID(t), SchemaVersion: event.SchemaVersion, Type: event.Kind("blocker"),
+		ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.Kind("blocker"),
 		Workstream: "widget-main", Area: "hooks", TS: lifecycleTS, Body: "a kind this build does not know",
 	}
 	reused, superseder, closer := mintID(t), mintID(t), mintID(t)
-	item := event.Event{ID: reused, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "widget-main", TS: lifecycleTS, Body: "the open-item"}
+	item := event.Event{ID: reused, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "widget-main", TS: lifecycleTS, Body: "the open-item"}
 	events := []event.Event{
 		unprojected,
 		item,
-		{ID: reused, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "widget-main", TS: lifecycleTS, Body: "the decision"},
-		{ID: superseder, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "widget-main", Refs: []string{reused}, TS: lifecycleTS, Body: "supersedes"},
-		{ID: closer, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "widget-main", Refs: []string{reused}, TS: lifecycleTS, Body: "closed"},
+		{ID: reused, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "widget-main", TS: lifecycleTS, Body: "the decision"},
+		{ID: superseder, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "widget-main", Refs: []string{reused}, TS: lifecycleTS, Body: "supersedes"},
+		{ID: closer, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "widget-main", Refs: []string{reused}, TS: lifecycleTS, Body: "closed"},
 	}
 	writeRawLog(t, hub, "widget", events...)
 	retired := render.Fold(events).Retired
