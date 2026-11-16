@@ -17,12 +17,28 @@
 # Their HOME and DIRECTOR_HUB point into temp dirs; nothing here touches the
 # hub you name beyond reading projects/.
 #
-# Per project (every projects/<key>/ that holds a log.ndjson): `render`,
-# `render --json`, `show --json` on every handoff, `brief --project <key>`, and
-# the manifest `render` writes. Once per hub: `brief`. Exit code and stderr of
-# every command are compared too. The OLD binary is the oracle: if it exits
-# non-zero or prints nothing on any command, the replay fails and names that
-# command and its project, instead of comparing two identical failures.
+# Per project (EVERY directory under projects/, dot-prefixed ones and ones with
+# no log yet included): `render`, `render --json`, `show --json` on every
+# handoff, `brief --project <key>`, and the manifest `render` writes. Once per
+# hub: `brief`. Exit code and stderr of every command are compared too. The OLD
+# binary is the oracle: if it exits non-zero or prints nothing on any command,
+# the replay fails and names that command and its project, instead of comparing
+# two identical failures.
+#
+# The replay must never check less than it reports, so every input is discovered
+# by a method that cannot skip one, and every output is named so that no input
+# can alias another:
+#   - projects are the directories under projects/, found with find (a glob skips
+#     dot-prefixed names); after each pass the number of project directories that
+#     were compared must equal the number under projects/, and each must hold its
+#     three project commands;
+#   - handoffs come from a JSON parse of every log line (hack/replay/handoffids,
+#     built from source with the Go toolchain), not from a text match, so
+#     `"type": "handoff"`, reordered keys and the like are found; after each
+#     project, every log line that parses as a handoff must have a saved show,
+#     and no show may exist for an id the log does not hold;
+#   - outputs live under p/<key>/ for a project and hub/ for the hub-wide brief,
+#     so a project named like a hub-wide command (`fleet`) keeps its own files.
 #
 # `render` writes its manifest under <hub>/health/ and exits 0 even when that
 # write fails, so the script gives each pass an empty, writable health/ and moves
@@ -68,6 +84,19 @@ abs_file() {
 	printf '%s/%s\n' "$dir" "$base"
 }
 
+# The script's own directory, symlinks resolved, where the helper's source is.
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+	target=$(readlink -- "$self")
+	case $target in
+	/*) self=$target ;;
+	*) self=$(dirname -- "$self")/$target ;;
+	esac
+done
+script_dir=$(abs_dir "$(dirname -- "$self")") || die "cannot resolve the script's directory"
+[ -f "$script_dir/handoffids/main.go" ] || die "the helper source $script_dir/handoffids/main.go is missing"
+command -v go >/dev/null 2>&1 || die "the go toolchain is needed to build the JSON helper $script_dir/handoffids"
+
 hub_in=$(abs_dir "$1") || die "hub '$1' is not a directory"
 [ -d "$hub_in/projects" ] || die "hub '$hub_in' has no projects/ directory"
 old_bin=$(abs_file "$2") || die "old binary '$2' not found"
@@ -91,7 +120,11 @@ hub="$work/hub"
 out="$work/out"
 home="$work/home"
 cwd="$work/cwd"
-mkdir -- "$hub" "$out" "$home" "$cwd"
+mkdir -- "$hub" "$out" "$home" "$cwd" "$work/bin" "$work/ids"
+
+# Built once, here, from source: a parse of every log line, not a text match.
+(cd -- "$script_dir/handoffids" && go build -o "$work/bin/handoffids" .) ||
+	die "cannot build the JSON helper $script_dir/handoffids"
 
 # A dangling symlink has no identity to resolve and no content to replay: say so
 # instead of letting cp fail halfway or skip it.
@@ -103,103 +136,162 @@ dangling=$(find "$hub_in/projects" -type l ! -exec test -e {} \; -print 2>/dev/n
 cp -R -L -- "$hub_in/projects" "$hub/projects" || die "cannot copy $hub_in/projects"
 chmod -R -- a-w "$hub/projects"
 
+# Every directory under projects/ is a project, dot-prefixed names included (a
+# glob would skip them) and ones with no log.ndjson yet (a missing log is an empty
+# log to every verb, and the hub-wide brief lists the directory). find, not a glob;
+# NUL-delimited, so no name can split.
+find "$hub/projects" -mindepth 1 -maxdepth 1 -type d -print0 | LC_ALL=C sort -z >"$work/projects.0" ||
+	die "cannot list the project directories under $hub_in/projects"
 keys=()
-for d in "$hub/projects"/*/; do
-	d=${d%/}
-	[ -f "$d/log.ndjson" ] || continue
+while IFS= read -r -d '' d; do
 	keys+=("${d##*/}")
+done <"$work/projects.0"
+[ "${#keys[@]}" -gt 0 ] || die "no project directory under $hub_in/projects"
+for key in "${keys[@]}"; do
+	case $key in
+	-*) die "project key '$key' starts with '-'" ;;
+	esac
 done
-[ "${#keys[@]}" -gt 0 ] || die "no project under $hub_in/projects holds a log.ndjson"
+# Anything else in projects/ is not a project: say so rather than skip it unseen.
+find "$hub/projects" -mindepth 1 -maxdepth 1 ! -type d -print0 | while IFS= read -r -d '' skipped; do
+	echo "not a project directory, not compared: projects/${skipped##*/}"
+done
 
-# tree_sum fingerprints the copied tree (every path and every byte), so a binary
-# that altered an input is caught even where the read-only bit is not enforced
-# (running as root).
+# tree_sum fingerprints the copied tree (every path, directories included, and
+# every byte), so a binary that altered an input is caught even where the
+# read-only bit is not enforced (running as root).
 tree_sum() {
-	(cd -- "$hub/projects" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
-		cksum -- "$f"
+	(cd -- "$hub/projects" && find . -mindepth 1 -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' f; do
+		if [ -d "$f" ]; then
+			printf 'dir %s\n' "$f"
+		else
+			cksum -- "$f"
+		fi
 	done)
 }
 before_sum=$(tree_sum)
 
-# Handoff ids per project, computed once into $work/ids/<key>. The writer's field
-# order puts id first and type third; the strict pattern is cross-checked against
-# a loose count of handoff lines, so a hand-edited line the strict pattern misses
-# is an error rather than a silent gap in the replay.
-mkdir -- "$work/ids"
+# Handoff lines per project, from a JSON parse of every line of the log, into
+# $work/ids/<key>/lines (one "<line number><TAB><id>" per log line that parses as
+# a handoff) and, deduped, $work/ids/<key>/ids. The helper fails, naming the line,
+# on a line that is not JSON or a handoff `show` could never address; either ends
+# the replay. A project with no log has no lines.
+total_lines=0
 for key in "${keys[@]}"; do
+	mkdir -- "$work/ids/$key"
 	log="$hub/projects/$key/log.ndjson"
-	strict_lines=$(grep -c -E '^\{"id":"[0-9A-Za-z]{26}","schema_version":[0-9]+,"type":"handoff"' "$log" || true)
-	loose_lines=$(grep -c '"type":"handoff"' "$log" || true)
-	[ "$strict_lines" = "$loose_lines" ] ||
-		die "$log: $((loose_lines - strict_lines)) handoff line(s) lack the writer's field order; the replay would skip them"
-	sed -n -E 's/^\{"id":"([0-9A-Za-z]{26})","schema_version":[0-9]+,"type":"handoff".*/\1/p' "$log" |
-		LC_ALL=C sort -u >"$work/ids/$key"
+	if [ -e "$log" ] || [ -L "$log" ]; then
+		"$work/bin/handoffids" "$log" >"$work/ids/$key/lines" ||
+			die "project '$key': the handoff lines of its log cannot be listed (see above)"
+	else
+		: >"$work/ids/$key/lines"
+	fi
+	cut -f 2 -- "$work/ids/$key/lines" | LC_ALL=C sort -u >"$work/ids/$key/ids"
+	total_lines=$((total_lines + $(wc -l <"$work/ids/$key/lines")))
 done
 
-# run_cmd <pass-dir> <name> <binary> args... — one command, its stdout, stderr and
-# exit code saved under <name>. The environment is cleared down to what the read
-# verbs need, so nothing exported in the caller's shell reaches the binary.
+# run_cmd <pass> <dir> <name> <binary> args... — one command, its stdout, stderr,
+# exit code and command line saved as <dir>/<name>.{out,err,rc,cmd}. The
+# environment is cleared down to what the read verbs need, so nothing exported in
+# the caller's shell reaches the binary. In the old pass the command is checked
+# on the spot (oracle_check).
 run_cmd() {
-	local dir=$1 name=$2 bin=$3 rc=0
-	shift 3
+	local which=$1 dir=$2 name=$3 bin=$4 rc=0
+	shift 4
 	(cd -- "$cwd" && env -i PATH="$PATH" HOME="$home" DIRECTOR_HUB="$hub" TZ=UTC LC_ALL=C \
 		"$bin" "$@") >"$dir/$name.out" 2>"$dir/$name.err" || rc=$?
 	printf '%s\n' "$rc" >"$dir/$name.rc"
 	printf '%s\n' "$*" >"$dir/$name.cmd"
+	[ "$which" != old ] || oracle_check "$dir" "$name"
 }
 
-# oracle_check <pass-dir> — the OLD binary is the oracle, so it must succeed on
+# oracle_check <dir> <name> — the OLD binary is the oracle, so it must succeed on
 # every command and print something. Without this, two binaries that fail the same
 # command the same way (a wrapper, a broken build, a missing project) compare as
 # identical and the replay reports zero diffs over nothing. The failing command
 # and its project are named.
 oracle_check() {
-	local dir=$1 rcfile name rc cmd
-	for rcfile in "$dir"/*.rc; do
-		name=${rcfile##*/}
-		name=${name%.rc}
-		rc=$(cat -- "$rcfile")
-		cmd=$(cat -- "$dir/$name.cmd")
-		if [ "$rc" != 0 ]; then
-			die "old binary: \`director $cmd\` exited $rc (stderr: $(head -c 200 -- "$dir/$name.err" | tr '\n' ' '))"
-		fi
-		if [ ! -s "$dir/$name.out" ]; then
-			die "old binary: \`director $cmd\` printed empty stdout"
-		fi
-	done
+	local dir=$1 name=$2 rc cmd
+	rc=$(cat -- "$dir/$name.rc")
+	cmd=$(cat -- "$dir/$name.cmd")
+	if [ "$rc" != 0 ]; then
+		die "old binary: \`director $cmd\` exited $rc (stderr: $(head -c 200 -- "$dir/$name.err" | tr '\n' ' '))"
+	fi
+	if [ ! -s "$dir/$name.out" ]; then
+		die "old binary: \`director $cmd\` printed empty stdout"
+	fi
 }
+
+# Set by pass: what the last pass compared.
+pass_projects=0
+pass_handoffs=0
 
 pass() {
 	local which=$1 bin=$2
 	local dir="$out/$which"
-	mkdir -- "$dir"
+	# p/<key>/ holds a project's outputs, hub/ the hub-wide brief's: no project key
+	# can take the name of a hub-wide output, because every key lives under p/.
+	mkdir -- "$dir" "$dir/p" "$dir/hub"
 	mkdir -- "$hub/health"
 
-	local key id n=0
+	local key id kdir lineno n=0 shown unique
 	for key in "${keys[@]}"; do
-		case $key in
-		-*) die "project key '$key' starts with '-'" ;;
-		esac
-		run_cmd "$dir" "render.$key" "$bin" render --project="$key"
-		run_cmd "$dir" "render-json.$key" "$bin" render --json --project="$key"
-		run_cmd "$dir" "brief.$key" "$bin" brief --project="$key"
+		kdir="$dir/p/$key"
+		mkdir -- "$kdir"
+		run_cmd "$which" "$kdir" render "$bin" render --project="$key"
+		run_cmd "$which" "$kdir" render-json "$bin" render --json --project="$key"
+		run_cmd "$which" "$kdir" brief "$bin" brief --project="$key"
 		while IFS= read -r id; do
 			[ -n "$id" ] || continue
-			run_cmd "$dir" "show-json.$key.$id" "$bin" show --json --project="$key" -- "$id"
-			n=$((n + 1))
-		done <"$work/ids/$key"
+			run_cmd "$which" "$kdir" "show-json.$id" "$bin" show --json --project="$key" -- "$id"
+		done <"$work/ids/$key/ids"
+
+		# Coverage: every log line that parses as a handoff has a saved show, and
+		# there is no show for an id the log does not hold.
+		while IFS=$'\t' read -r lineno id; do
+			[ -f "$kdir/show-json.$id.rc" ] ||
+				die "$which pass, project '$key': log line $lineno parses as a handoff ($id) but no show was compared"
+		done <"$work/ids/$key/lines"
+		shown=$(find "$kdir" -mindepth 1 -maxdepth 1 -name 'show-json.*.rc' | wc -l | tr -d ' ')
+		unique=$(wc -l <"$work/ids/$key/ids" | tr -d ' ')
+		[ "$shown" = "$unique" ] ||
+			die "$which pass, project '$key': $shown shows were compared for $unique distinct handoff ids"
+		n=$((n + shown))
 	done
-	run_cmd "$dir" "brief.fleet" "$bin" brief
-	[ "$which" != old ] || oracle_check "$dir"
+	run_cmd "$which" "$dir/hub" brief "$bin" brief
+
+	# Coverage: the compared projects are exactly the project directories, and each
+	# was compared in full. Counted from the hub copy and from this pass's outputs,
+	# not from the loop above.
+	local dirs compared name cmd
+	find "$hub/projects" -mindepth 1 -maxdepth 1 -type d -print0 >"$work/listing.0" ||
+		die "$which pass: cannot list the project directories"
+	dirs=$(tr -cd '\0' <"$work/listing.0" | wc -c | tr -d ' ')
+	compared=$(find "$dir/p" -mindepth 1 -maxdepth 1 -type d -print0 | tr -cd '\0' | wc -c | tr -d ' ')
+	[ "$compared" = "$dirs" ] ||
+		die "$which pass: $compared projects were compared but projects/ holds $dirs directories"
+	[ "${#keys[@]}" = "$dirs" ] ||
+		die "$which pass: ${#keys[@]} projects were discovered but projects/ holds $dirs directories"
+	while IFS= read -r -d '' name; do
+		name=${name##*/}
+		for cmd in render render-json brief; do
+			[ -f "$dir/p/$name/$cmd.rc" ] || die "$which pass: project '$name' has no compared $cmd"
+		done
+	done <"$work/listing.0"
+	[ -f "$dir/hub/brief.rc" ] || die "$which pass: the hub-wide brief was not compared"
 
 	# No manifest may be missing, and none may have failed to write.
 	for key in "${keys[@]}"; do
 		[ -f "$hub/health/render-manifest.$key.json" ] ||
 			die "$which binary: no manifest for project '$key' after the pass"
 	done
-	if grep -l -- 'render: manifest:' "$dir"/*.err >/dev/null 2>&1; then
-		die "$which binary: a 'render: manifest:' line on stderr: $(grep -l -- 'render: manifest:' "$dir"/*.err | head -n 1)"
-	fi
+	local bad rc=0
+	bad=$(grep -rl --include='*.err' -- 'render: manifest:' "$dir") || rc=$?
+	case $rc in
+	0) die "$which binary: a 'render: manifest:' line on stderr: ${bad%%$'\n'*}" ;;
+	1) ;;
+	*) die "cannot scan the $which pass's stderr files" ;;
+	esac
 
 	# The temp hub may hold projects/ and this pass's health/, and nothing else.
 	local entry
@@ -214,7 +306,9 @@ pass() {
 	[ "$(tree_sum)" = "$before_sum" ] || die "$which binary altered the copied projects/ tree"
 
 	mv -- "$hub/health" "$dir/health"
-	echo "$which: ${#keys[@]} projects, $n handoffs shown"
+	pass_projects=$dirs
+	pass_handoffs=$n
+	echo "$which: $dirs projects, $n handoffs shown ($total_lines handoff lines in the logs)"
 }
 
 echo "hub copy: ${#keys[@]} projects from $hub_in"
@@ -224,7 +318,7 @@ pass new "$new_bin"
 # The replay's verdict: the two passes' files are identical, byte for byte.
 if diff -r -- "$out/old" "$out/new" >"$work/diff.txt"; then
 	files=$(find "$out/old" -type f | wc -l | tr -d ' ')
-	echo "legacy replay: ZERO diffs ($files files compared per binary)"
+	echo "legacy replay: ZERO diffs ($pass_projects projects, $pass_handoffs handoffs, $files files compared per binary)"
 	exit 0
 fi
 echo "legacy replay: DIFFERENCES between the old and the new binary" >&2
