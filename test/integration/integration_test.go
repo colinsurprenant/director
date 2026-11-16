@@ -26,8 +26,8 @@ var binPath string
 
 func TestMain(m *testing.M) {
 	// The binary under test inherits os.Environ(); a DIRECTOR_DISABLE exported in
-	// the developer's shell would turn every hook it runs into a no-op, and a
-	// session key or the print-mode pair would change what it resolves.
+	// the developer's shell would turn every hook it runs into a no-op, and any
+	// other variable testenv.Clear lists would change what it resolves.
 	testenv.Clear()
 	tmp, err := os.MkdirTemp("", "director-bin-*")
 	if err != nil {

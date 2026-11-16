@@ -12,10 +12,11 @@ import (
 	"github.com/colinsurprenant/director/internal/testenv"
 )
 
-// TestMain clears DIRECTOR_DISABLE and the other session-recognition variables
-// so a shell that exports them (the sandbox case it exists for) cannot turn every
-// hook test into a no-op or change what a session resolves to. The tests below
-// set what they need with t.Setenv.
+// TestMain clears DIRECTOR_DISABLE and every other variable testenv.Clear lists
+// (session recognition, the hook dialect, the nudges) so a shell that exports
+// them (the sandbox case it exists for) cannot turn every hook test into a no-op
+// or change what a session or an output dialect resolves to. The tests below set
+// what they need with t.Setenv.
 func TestMain(m *testing.M) {
 	testenv.Clear()
 	os.Exit(m.Run())

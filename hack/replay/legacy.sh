@@ -41,10 +41,14 @@
 #     hold;
 #   - `show <id>` prints only the FIRST log line that carries an id, so an id on
 #     more than one line (a note X, then a handoff X) cannot be covered by it:
-#     every such id, of any type, is named in a REUSED ID list, its handoffs are
-#     not counted as shown, and the final line says how many there are. This
-#     never fails the replay (the fold tests cover reused-id folding), it only
-#     refuses to claim coverage it lacks;
+#     every such id, of any type, is named in a REUSED IDS list, its handoffs are
+#     not counted as shown and are left out of the coverage assertion, and the
+#     final line says how many there are. `show` still runs on them and old and
+#     new are still compared (exit code, stdout, stderr), but the old binary may
+#     fail on one (when the first line with the id is a type the fold does not
+#     project, `show --json` exits 1), so a reused id is exempt from the old-binary
+#     success check. A reused id never fails the replay (the fold tests cover
+#     reused-id folding); it only refuses to claim coverage it lacks;
 #   - outputs live under p/<key>/ for a project and hub/ for the hub-wide brief,
 #     so a project named like a hub-wide command (`fleet`) keeps its own files.
 #
@@ -205,6 +209,7 @@ for key in "${keys[@]}"; do
 	fi
 	cut -f 2 -- "$work/ids/$key/lines" | LC_ALL=C sort -u >"$work/ids/$key/ids"
 	total_lines=$((total_lines + $(wc -l <"$work/ids/$key/lines")))
+	: >"$work/ids/$key/reused-handoffs" # the reused ids a handoff is among, one per line
 
 	# `show <id>` prints the FIRST line carrying the id. Name every id that is
 	# carried by more than one line; its handoffs are not counted as shown.
@@ -218,6 +223,7 @@ for key in "${keys[@]}"; do
 		extra=""
 		if [ "$mark" = H ]; then
 			total_reused_handoffs=$((total_reused_handoffs + 1))
+			printf '%s\n' "$reused_id" >>"$work/ids/$key/reused-handoffs"
 			extra=" [a handoff is among them: not counted as shown]"
 		fi
 		printf '  project %s: id %s is carried by %s%s\n' "'$key'" "$reused_id" "$detail" "$extra"
@@ -228,7 +234,9 @@ done
 # exit code and command line saved as <dir>/<name>.{out,err,rc,cmd}. The
 # environment is cleared down to what the read verbs need, so nothing exported in
 # the caller's shell reaches the binary. In the old pass the command is checked
-# on the spot (oracle_check).
+# on the spot (oracle_check), unless oracle_exempt is 1 (the `show` of a reused
+# id, which the old binary may legitimately fail).
+oracle_exempt=0
 run_cmd() {
 	local which=$1 dir=$2 name=$3 bin=$4 rc=0
 	shift 4
@@ -236,7 +244,7 @@ run_cmd() {
 		"$bin" "$@") >"$dir/$name.out" 2>"$dir/$name.err" || rc=$?
 	printf '%s\n' "$rc" >"$dir/$name.rc"
 	printf '%s\n' "$*" >"$dir/$name.cmd"
-	[ "$which" != old ] || oracle_check "$dir" "$name"
+	[ "$which" != old ] || [ "$oracle_exempt" = 1 ] || oracle_check "$dir" "$name"
 }
 
 # oracle_check <dir> <name> — the OLD binary is the oracle, so it must succeed on
@@ -281,7 +289,7 @@ pass() {
 	mkdir -- "$dir" "$dir/p" "$dir/hub"
 	mkdir -- "$hub/health"
 
-	local key id kdir lineno n=0 shown unique
+	local key id kdir lineno n=0 shown unique reused_k
 	for key in "${keys[@]}"; do
 		kdir="$dir/p/$key"
 		mkdir -- "$kdir"
@@ -292,12 +300,23 @@ pass() {
 		run_cmd "$which" "$kdir" brief "$bin" brief --project="$key"
 		while IFS= read -r id; do
 			[ -n "$id" ] || continue
+			# `show` still runs on a reused id and is still compared old against new,
+			# but the old binary need not succeed on it (see oracle_exempt).
+			oracle_exempt=0
+			if grep -q -x -F -- "$id" "$work/ids/$key/reused-handoffs"; then
+				oracle_exempt=1
+			fi
 			run_cmd "$which" "$kdir" "show-json.$id" "$bin" show --json --project="$key" -- "$id"
+			oracle_exempt=0
 		done <"$work/ids/$key/ids"
 
-		# Coverage: every log line that parses as a handoff has a saved show, and
-		# there is no show for an id the log does not hold.
+		# Coverage: every log line that parses as a handoff, except those whose id
+		# is reused (show cannot be asked for them), has a saved show; and shows ran
+		# for exactly the distinct handoff ids, none for an id the log does not hold.
 		while IFS=$'\t' read -r lineno id; do
+			if grep -q -x -F -- "$id" "$work/ids/$key/reused-handoffs"; then
+				continue
+			fi
 			[ -f "$kdir/show-json.$id.rc" ] ||
 				die "$which pass, project '$key': log line $lineno parses as a handoff ($id) but no show was compared"
 		done <"$work/ids/$key/lines"
@@ -305,7 +324,9 @@ pass() {
 		unique=$(wc -l <"$work/ids/$key/ids" | tr -d ' ')
 		[ "$shown" = "$unique" ] ||
 			die "$which pass, project '$key': $shown shows were compared for $unique distinct handoff ids"
-		n=$((n + shown))
+		# Only the unambiguous ones count as shown.
+		reused_k=$(wc -l <"$work/ids/$key/reused-handoffs" | tr -d ' ')
+		n=$((n + shown - reused_k))
 	done
 	run_cmd "$which" "$dir/hub" brief "$bin" brief
 
@@ -355,7 +376,7 @@ pass() {
 
 	mv -- "$hub/health" "$dir/health"
 	pass_projects=$dirs
-	pass_handoffs=$((n - total_reused_handoffs))
+	pass_handoffs=$n
 	pass_reused=$total_reused_handoffs
 	echo "$which: $dirs projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown ($total_lines handoff lines in the logs, $total_reused reused ids of any type)"
 }

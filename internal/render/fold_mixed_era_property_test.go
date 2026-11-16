@@ -692,10 +692,11 @@ func (c shapeCounts) report(t *testing.T) {
 //     reused ids included. This is the property the per-id survival test broke.
 //  2. the whole log agrees with bruteForceFold, which works line by line.
 //
-// The sweep counts the logs that put a reused id under a schema-1 note's
-// conclusion and fails if none did.
+// The sweep counts LOGS (a log counts once however many of its notes or ids
+// qualify): the logs it checked, and among them the logs that put a reused
+// schema-1 id under a schema-1 note's conclusion. It fails if none did.
 func TestFoldReusedIDProperty(t *testing.T) {
-	reusedNamedByV1Note := 0
+	logsChecked, logsReusedNamedByV1Note := 0, 0
 	for _, seed := range []int64{1, 42, 2026} {
 		r := rand.New(rand.NewSource(seed))
 		for trial := 0; trial < 2000; trial++ {
@@ -766,7 +767,10 @@ func TestFoldReusedIDProperty(t *testing.T) {
 					proj.SupersededHandoffs, want.superseded, gotRetired, want.retired, dumpMixed(events))
 			}
 
-			// Count: a schema-1 handoff id on two lines, named by a schema-1 note.
+			// Count this log: it is checked, and it is one of the logs that put a
+			// schema-1 handoff id carried by two lines under a schema-1 note.
+			logsChecked++
+			named := false
 			lines := map[string]int{}
 			for _, ev := range era1 {
 				if ev.Type == event.KindHandoff {
@@ -779,14 +783,17 @@ func TestFoldReusedIDProperty(t *testing.T) {
 				}
 				for _, ref := range distinctRefs(ev.Refs) {
 					if lines[ref] >= 2 {
-						reusedNamedByV1Note++
+						named = true
 					}
 				}
 			}
+			if named {
+				logsReusedNamedByV1Note++
+			}
 		}
 	}
-	t.Logf("logs with a reused schema-1 id named by a schema-1 note: %d", reusedNamedByV1Note)
-	if reusedNamedByV1Note == 0 {
+	t.Logf("logs checked: %d; of them, logs with a reused schema-1 id named by a schema-1 note: %d", logsChecked, logsReusedNamedByV1Note)
+	if logsReusedNamedByV1Note == 0 {
 		t.Error("the generator never put a reused schema-1 id under a schema-1 note's conclusion")
 	}
 }

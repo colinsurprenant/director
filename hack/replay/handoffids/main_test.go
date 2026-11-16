@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/colinsurprenant/director/internal/event"
 )
@@ -282,5 +285,74 @@ func TestListLogWritesBothFiles(t *testing.T) {
 	}
 	if err := listLog(filepath.Join(dir, "absent.ndjson"), out); err == nil {
 		t.Error("a missing log must be an error, not an empty listing")
+	}
+}
+
+// TestReadErrorsAreNotLabeledLineLengthFailures: only a line over the store's
+// limit gets the limit's explanation. An I/O error mid-log is reported as it is,
+// naming the line it interrupted.
+func TestReadErrorsAreNotLabeledLineLengthFailures(t *testing.T) {
+	boom := errors.New("disk on fire")
+	first := `{"id":"` + idA + `","type":"handoff"}` + "\n"
+	r := io.MultiReader(strings.NewReader(first), iotest.ErrReader(boom))
+	var l, reused strings.Builder
+	err := run(r, &l, &reused)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected read error", err)
+	}
+	if !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("err = %v, want it to name line 2, the line the failure interrupted", err)
+	}
+	if strings.Contains(err.Error(), "store refuses") || strings.Contains(err.Error(), "token too long") {
+		t.Errorf("err = %v: a read failure was labeled a line-length failure", err)
+	}
+	// The line that was read before the failure is not trusted as a listing: the
+	// caller gets an error, not a partial success.
+	if l.String() != "1\t"+idA+"\n" {
+		t.Errorf("lines written before the failure = %q", l.String())
+	}
+}
+
+// closeFailer is a WriteCloser whose Close fails.
+type closeFailer struct {
+	strings.Builder
+	err    error
+	closed bool
+}
+
+func (c *closeFailer) Close() error { c.closed = true; return c.err }
+
+// TestOutputCloseErrorsFailTheRun: the helper's two output files are closed with
+// their errors checked, both are always closed, and the first failure is
+// reported.
+func TestOutputCloseErrorsFailTheRun(t *testing.T) {
+	log := `{"id":"` + idA + `","type":"handoff"}` + "\n"
+	boom := errors.New("write-behind failed")
+	for _, tt := range []struct {
+		name          string
+		lines, reused error
+		want          string
+	}{
+		{"lines", boom, nil, "close lines"},
+		{"reused", nil, boom, "close reused"},
+		{"both", boom, boom, "close lines"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines, reused := &closeFailer{err: tt.lines}, &closeFailer{err: tt.reused}
+			err := listInto(strings.NewReader(log), lines, reused)
+			if !errors.Is(err, boom) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want one wrapping the close error and naming %q", err, tt.want)
+			}
+			if !lines.closed || !reused.closed {
+				t.Errorf("closed lines %v, reused %v: both must be closed whatever happens", lines.closed, reused.closed)
+			}
+		})
+	}
+	lines, reused := &closeFailer{}, &closeFailer{}
+	if err := listInto(strings.NewReader(log), lines, reused); err != nil {
+		t.Fatalf("clean close: %v", err)
+	}
+	if lines.String() != "1\t"+idA+"\n" {
+		t.Errorf("lines = %q", lines.String())
 	}
 }

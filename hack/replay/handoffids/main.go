@@ -40,6 +40,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -114,7 +115,12 @@ func run(r io.Reader, lines, reused io.Writer) error {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return fmt.Errorf("line %d: %w (the store refuses a line over %d bytes, so every verb would fail on this log)", n+1, err, maxLineBytes)
+		// Only a line over the limit gets the limit's explanation; any other read
+		// failure (an I/O error, a log that is a directory) is passed through as it is.
+		if errors.Is(err, bufio.ErrTooLong) {
+			return fmt.Errorf("line %d: %w (the store refuses a line over %d bytes, so every verb would fail on this log)", n+1, err, maxLineBytes)
+		}
+		return fmt.Errorf("line %d: %w", n+1, err)
 	}
 
 	report := func(key, shown string, cs []carrier, handoff bool) error {
@@ -185,18 +191,34 @@ func listLog(path, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer lines.Close()
 	reused, err := os.Create(filepath.Join(dir, "reused"))
 	if err != nil {
+		lines.Close()
 		return err
 	}
-	defer reused.Close()
+	return listInto(f, lines, reused)
+}
+
+// listInto runs the helper on r, writing into lines and reused and closing both.
+// A failed close fails the run: output that may not have reached the disk is a
+// listing the script would trust. Both files are closed whatever happened, and
+// the first error is the one reported.
+func listInto(r io.Reader, lines, reused io.WriteCloser) error {
 	lw, rw := bufio.NewWriter(lines), bufio.NewWriter(reused)
-	if err := run(f, lw, rw); err != nil {
-		return err
+	err := run(r, lw, rw)
+	if err == nil {
+		err = lw.Flush()
 	}
-	if err := lw.Flush(); err != nil {
-		return err
+	if err == nil {
+		err = rw.Flush()
 	}
-	return rw.Flush()
+	for _, out := range []struct {
+		name string
+		c    io.Closer
+	}{{"lines", lines}, {"reused", reused}} {
+		if cerr := out.c.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("close %s: %w", out.name, cerr)
+		}
+	}
+	return err
 }
