@@ -541,7 +541,11 @@ func (c *shapeCounts) add(events []event.Event) {
 	for _, e := range events {
 		byID[e.ID] = e
 	}
-	parentNamers := map[string]int{} // handoff -> how many handoffs name it as a qualifying parent
+	// Every counter below counts DISTINCT events or (event, target) pairs, never ref
+	// occurrences: an event whose refs list one id twice names it once. Without
+	// that, the shapes that need two of something (two handoffs naming a parent,
+	// two qualifying parents) could be "seen" in one event's repeated ref.
+	parentNamers := map[string]map[string]bool{} // parent -> ids of the distinct handoffs naming it as a qualifying parent
 	noteEras := map[string]map[string][]string{}
 	for _, e := range events {
 		if e.SchemaVersion == 3 {
@@ -552,8 +556,8 @@ func (c *shapeCounts) add(events []event.Event) {
 			if len(e.Refs) == 0 {
 				m["handoff, no refs, "+era(e)]++
 			}
-			qualifying := 0
-			for _, ref := range e.Refs {
+			qualifying := 0 // distinct qualifying parents
+			for _, ref := range distinctRefs(e.Refs) {
 				t, ok := byID[ref]
 				switch {
 				case ref == e.ID:
@@ -568,7 +572,10 @@ func (c *shapeCounts) add(events []event.Event) {
 					m["handoff names a higher handoff"]++
 				default:
 					qualifying++
-					parentNamers[ref]++
+					if parentNamers[ref] == nil {
+						parentNamers[ref] = map[string]bool{}
+					}
+					parentNamers[ref][e.ID] = true
 					if era(e) != "v3" && era(t) != "v3" {
 						m["handoff "+era(e)+" names "+era(t)]++
 					}
@@ -581,7 +588,7 @@ func (c *shapeCounts) add(events []event.Event) {
 				m["handoff with two qualifying refs"]++
 			}
 		case event.KindNote:
-			for _, ref := range e.Refs {
+			for _, ref := range distinctRefs(e.Refs) {
 				t, ok := byID[ref]
 				switch {
 				case !ok:
@@ -611,8 +618,8 @@ func (c *shapeCounts) add(events []event.Event) {
 			}
 		}
 	}
-	for _, n := range parentNamers {
-		if n >= 2 {
+	for _, namers := range parentNamers {
+		if len(namers) >= 2 {
 			m["two handoffs name the same parent"]++
 		}
 	}
@@ -770,7 +777,7 @@ func TestFoldReusedIDProperty(t *testing.T) {
 				if ev.Type != event.KindNote {
 					continue
 				}
-				for _, ref := range ev.Refs {
+				for _, ref := range distinctRefs(ev.Refs) {
 					if lines[ref] >= 2 {
 						reusedNamedByV1Note++
 					}
@@ -800,4 +807,57 @@ func bruteQualifies(events []event.Event, b event.Event) bool {
 		}
 	}
 	return false
+}
+
+// distinctRefs returns refs without repeats, in first-seen order.
+func distinctRefs(refs []string) []string {
+	seen := make(map[string]bool, len(refs))
+	var out []string
+	for _, r := range refs {
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestShapeCountersCountDistinctNamers pins the counters' own arithmetic: a ref
+// listed twice by one handoff is one name, not two, so a single repeated ref
+// cannot make "two handoffs name the same parent" or "two qualifying refs" look
+// seen. The non-zero guard in P1 is only as good as these counters.
+func TestShapeCountersCountDistinctNamers(t *testing.T) {
+	h := func(i int, refs ...string) event.Event {
+		return event.Event{ID: fmt.Sprintf("01K%023d", i), SchemaVersion: 2, Type: event.KindHandoff, Workstream: "w", Refs: refs}
+	}
+	p, q := h(1), h(2)
+	repeated := h(3, p.ID, p.ID, q.ID, q.ID) // one namer, two distinct parents, each listed twice
+	var c shapeCounts
+	c.add([]event.Event{p, q, repeated})
+	if got := c["two handoffs name the same parent"]; got != 0 {
+		t.Errorf("one handoff naming a parent twice counted as two namers: %d", got)
+	}
+	if got := c["handoff with one qualifying ref"]; got != 0 {
+		t.Errorf("a handoff naming two distinct parents counted as one-ref: %d", got)
+	}
+	if got := c["handoff with two qualifying refs"]; got != 1 {
+		t.Errorf("two distinct qualifying parents counted %d times, want 1", got)
+	}
+
+	onlyP := h(4, p.ID, p.ID) // one parent, listed twice
+	c = nil
+	c.add([]event.Event{p, onlyP})
+	if got := c["handoff with two qualifying refs"]; got != 0 {
+		t.Errorf("a ref listed twice counted as two qualifying refs: %d", got)
+	}
+	if got := c["handoff with one qualifying ref"]; got != 1 {
+		t.Errorf("one distinct qualifying parent counted %d times, want 1", got)
+	}
+
+	other := h(5, p.ID)
+	c = nil
+	c.add([]event.Event{p, onlyP, other}) // two distinct handoffs now name p
+	if got := c["two handoffs name the same parent"]; got != 1 {
+		t.Errorf("two distinct namers of one parent counted %d times, want 1", got)
+	}
 }

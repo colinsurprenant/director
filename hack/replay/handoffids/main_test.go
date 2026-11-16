@@ -1,8 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,16 +16,26 @@ const (
 	idC = "01K00000000000000000000003"
 )
 
-func list(t *testing.T, log string) (string, error) {
+// list runs the helper on a log and returns what it wrote to lines and reused.
+func list(t *testing.T, log string) (lines, reused string, err error) {
 	t.Helper()
-	var out bytes.Buffer
-	err := run(strings.NewReader(log), &out)
-	return out.String(), err
+	var l, r strings.Builder
+	err = run(strings.NewReader(log), &l, &r)
+	return l.String(), r.String(), err
 }
 
-// TestListsEveryShapeTheParserReadsAsAHandoff is the finding this helper exists
-// for: text matching on `"type":"handoff"` missed every spelling below except
-// the first.
+func mustList(t *testing.T, log string) (lines, reused string) {
+	t.Helper()
+	lines, reused, err := list(t, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines, reused
+}
+
+// TestListsEveryShapeTheParserReadsAsAHandoff is the first finding this helper
+// exists for: text matching on `"type":"handoff"` missed every spelling below
+// except the first.
 func TestListsEveryShapeTheParserReadsAsAHandoff(t *testing.T) {
 	log := strings.Join([]string{
 		`{"id":"` + idA + `","schema_version":1,"type":"handoff","workstream":"w","body":"writer's shape"}`,
@@ -32,14 +43,11 @@ func TestListsEveryShapeTheParserReadsAsAHandoff(t *testing.T) {
 		`{ "type" : "handoff" , "id" : "` + idC + `", "workstream":"w"}`,
 		`{"workstream":"w","type":"handoff","id":"` + idA + `"}`,
 		`{"ID":"` + idB + `","TYPE":"handoff"}`,
-		`{"id":"` + idC + `","type":"note","body":"it says \"type\":\"handoff\" in its body"}`,
-		`{"id":"` + idC + `","type":"decision"}`,
-		`{"id":"` + idC + `","type":"Handoff"}`,
+		`{"id":"01K00000000000000000000004","type":"note","body":"it says \"type\":\"handoff\" in its body"}`,
+		`{"id":"01K00000000000000000000005","type":"decision"}`,
+		`{"id":"01K00000000000000000000006","type":"Handoff"}`,
 	}, "\n") + "\n"
-	got, err := list(t, log)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got, _ := mustList(t, log)
 	want := fmt.Sprintf("1\t%s\n2\t%s\n3\t%s\n4\t%s\n5\t%s\n", idA, idB, idC, idA, idB)
 	if got != want {
 		t.Errorf("handoff lines =\n%q\nwant\n%q", got, want)
@@ -54,14 +62,14 @@ func TestAgreesWithTheStoreParser(t *testing.T) {
 		`{"id":"` + idA + `","schema_version":1,"type":"handoff","workstream":"w"}`,
 		`{"id":"` + idB + `","schema_version":1,"type": "handoff","workstream":"w"}`,
 		`{"type":"handoff","id":"` + idC + `"}`,
-		`{"ID":"` + idA + `","Type":"handoff"}`,
-		`{"id":"` + idA + `","type":"note","body":"\"type\":\"handoff\""}`,
-		`{"id":"` + idB + `","type":"open-item","status":"open"}`,
-		`{"id":"` + idC + `","type":"decision","refs":["` + idA + `"]}`,
-		`{"id":"` + idC + `","type":"handoff ","workstream":"w"}`,
-		`{"id":"` + idC + `","type":"HANDOFF"}`,
+		`{"ID":"01K00000000000000000000004","Type":"handoff"}`,
+		`{"id":"01K00000000000000000000005","type":"note","body":"\"type\":\"handoff\""}`,
+		`{"id":"01K00000000000000000000006","type":"open-item","status":"open"}`,
+		`{"id":"01K00000000000000000000007","type":"decision","refs":["` + idA + `"]}`,
+		`{"id":"01K00000000000000000000008","type":"handoff ","workstream":"w"}`,
+		`{"id":"01K00000000000000000000009","type":"HANDOFF"}`,
 		``,
-		`{"id":"` + idC + `","type":"handoff","type":"note"}`,
+		`{"id":"01K0000000000000000000000A","type":"handoff","type":"note"}`,
 	}
 	var want strings.Builder
 	for i, l := range corpus {
@@ -76,10 +84,7 @@ func TestAgreesWithTheStoreParser(t *testing.T) {
 			fmt.Fprintf(&want, "%d\t%s\n", i+1, ev.ID)
 		}
 	}
-	got, err := list(t, strings.Join(corpus, "\n")+"\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	got, _ := mustList(t, strings.Join(corpus, "\n")+"\n")
 	if got != want.String() {
 		t.Errorf("helper lists\n%q\nthe store's parser reads handoffs at\n%q", got, want.String())
 	}
@@ -89,15 +94,12 @@ func TestBlankLinesCountButAreSkippedAndEndingsVary(t *testing.T) {
 	// A blank line takes a line number and is skipped (as the store does); a CRLF
 	// ending and a missing final newline do not hide a line.
 	log := `{"id":"` + idA + `","type":"handoff"}` + "\r\n" + "\n" + `{"id":"` + idB + `","type":"handoff"}`
-	got, err := list(t, log)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got, _ := mustList(t, log)
 	if want := fmt.Sprintf("1\t%s\n3\t%s\n", idA, idB); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if got, err := list(t, ""); err != nil || got != "" {
-		t.Errorf("empty log: %q, %v; want nothing and no error", got, err)
+	if got, reused, err := list(t, ""); err != nil || got != "" || reused != "" {
+		t.Errorf("empty log: %q %q %v; want nothing and no error", got, reused, err)
 	}
 }
 
@@ -116,26 +118,169 @@ func TestUnreadableLinesAndUnaddressableIDsFailLoudlyWithTheLineNumber(t *testin
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := list(t, tt.log)
+			_, _, err := list(t, tt.log)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("err = %v, want one naming %q", err, tt.want)
 			}
 		})
 	}
 	// A non-handoff with an odd id is not the replay's business: no show runs on it.
-	if got, err := list(t, `{"id":"x","type":"note"}`+"\n"); err != nil || got != "" {
+	if got, _, err := list(t, `{"id":"x","type":"note"}`+"\n"); err != nil || got != "" {
 		t.Errorf("note with a short id: %q, %v; want nothing and no error", got, err)
 	}
 }
 
-func TestLongLineIsNotDropped(t *testing.T) {
-	// Well past bufio's default token limit: it is listed, not lost.
-	body := strings.Repeat("x", 3<<20)
-	got, err := list(t, `{"id":"`+idA+`","type":"handoff","body":"`+body+`"}`+"\n")
-	if err != nil {
+// TestIDsAreCanonicalizedTheWayShowDoes is finding E. `director show` strict-parses
+// its argument with internal/id and then matches events by EXACT id, so a handoff
+// whose stored id is not the canonical spelling can never be reached by any
+// argument; and a 26-character id outside the Crockford alphabet is not a ULID at
+// all. Both end the run, naming the line, instead of being passed to `show`,
+// which would answer with some other line (or none) and so claim coverage the
+// replay does not have.
+func TestIDsAreCanonicalizedTheWayShowDoes(t *testing.T) {
+	lower := strings.ToLower(idA)
+	tests := []struct {
+		name, log, want string
+	}{
+		{"lowercase handoff id", `{"id":"` + lower + `","type":"handoff"}`, "canonical spelling"},
+		{"lowercase handoff id beside the note it would alias",
+			`{"id":"` + idA + `","type":"note"}` + "\n" + `{"id":"` + lower + `","type":"handoff"}`, "line 2"},
+		{"U is not Crockford", `{"id":"01U00000000000000000000001","type":"handoff"}`, "not a valid ULID"},
+		{"first character overflows the timestamp", `{"id":"81K00000000000000000000001","type":"handoff"}`, "not a valid ULID"},
+		{"26 characters, one of them not base32", `{"id":"01K0000000000000000000000!","type":"handoff"}`, "not a valid ULID"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := list(t, tt.log)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want one containing %q", err, tt.want)
+			}
+		})
+	}
+	// The lowercase spelling of a NOTE's id is no handoff's problem: it lists
+	// nothing, and the reuse report below names the shared canonical id.
+	if got, _, err := list(t, `{"id":"`+lower+`","type":"note"}`+"\n"); err != nil || got != "" {
+		t.Errorf("lowercase note id: %q, %v; want nothing and no error", got, err)
+	}
+}
+
+// TestReportsEveryIDCarriedByMoreThanOneLine is finding D. `show X` prints the
+// first event whose id is X, so the report must name every id on two lines, of
+// any type, and mark the ones a handoff is among.
+func TestReportsEveryIDCarriedByMoreThanOneLine(t *testing.T) {
+	log := strings.Join([]string{
+		`{"id":"` + idA + `","type":"note"}`,                     // 1: A, a note first ...
+		`{"id":"` + idA + `","type":"handoff","workstream":"w"}`, // 2: ... then a handoff
+		`{"id":"` + idB + `","type":"handoff","workstream":"w"}`, // 3: B twice, both handoffs
+		`{"id":"` + idB + `","type":"handoff","workstream":"v"}`, // 4
+		`{"id":"` + idC + `","type":"note"}`,                     // 5: C on two notes, no handoff
+		`{"id":"` + idC + `","type":"decision"}`,                 // 6
+		`{"id":"01K00000000000000000000004","type":"handoff"}`,   // 7: unique
+		`{"id":"` + strings.ToLower(idC) + `","type":"note"}`,    // 8: a lowercase spelling of C
+		`{"id":"not-a-ulid","type":"note"}`,                      // 9: no ULID, twice
+		`{"id":"not-a-ulid","type":"decision"}`,                  // 10
+		`{"id":"01K00000000000000000000005","type":"open-item"}`, // 11: unique
+	}, "\n") + "\n"
+	lines, reused := mustList(t, log)
+	if want := fmt.Sprintf("2\t%s\n3\t%s\n4\t%s\n7\t01K00000000000000000000004\n", idA, idB, idB); lines != want {
+		t.Errorf("handoff lines =\n%q\nwant\n%q", lines, want)
+	}
+	want := strings.Join([]string{
+		`H	` + idA + `	line 1 ("note"), line 2 ("handoff")`,
+		`H	` + idB + `	line 3 ("handoff"), line 4 ("handoff")`,
+		`-	` + idC + `	line 5 ("note"), line 6 ("decision"), line 8 ("note") spelled "` + strings.ToLower(idC) + `"`,
+		`-	(not a ULID) "not-a-ulid"	line 9 ("note"), line 10 ("decision")`,
+	}, "\n") + "\n"
+	if reused != want {
+		t.Errorf("reused report =\n%s\nwant\n%s", reused, want)
+	}
+
+	// A log with no shared id reports nothing.
+	_, none := mustList(t, `{"id":"`+idA+`","type":"handoff"}`+"\n"+`{"id":"`+idB+`","type":"note"}`+"\n")
+	if none != "" {
+		t.Errorf("a log with unique ids reported %q", none)
+	}
+}
+
+// TestLineLimitMatchesTheStore is finding F. The store refuses a line over its
+// scanner limit, which breaks every verb that reads the log; the helper must fail
+// at exactly the same length, naming the line, not buffer anything it is given.
+// The boundary is checked against the store itself.
+func TestLineLimitMatchesTheStore(t *testing.T) {
+	// A handoff line of exactly n bytes (before its newline), padded in the body.
+	lineOf := func(n int) string {
+		prefix := `{"id":"` + idA + `","type":"handoff","workstream":"w","body":"`
+		const suffix = `"}`
+		pad := n - len(prefix) - len(suffix)
+		if pad < 0 {
+			t.Fatalf("cannot build a line of %d bytes", n)
+		}
+		return prefix + strings.Repeat("x", pad) + suffix
+	}
+	storeReads := func(t *testing.T, log string) error {
+		t.Helper()
+		hub := t.TempDir()
+		path := event.NewStore(hub, "p").Path()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := event.NewStore(hub, "p").ReadAll()
+		return err
+	}
+	sawRefusal, sawAcceptance := false, false
+	for _, n := range []int{maxLineBytes - 3, maxLineBytes - 2, maxLineBytes - 1, maxLineBytes, maxLineBytes + 1, 3 << 20} {
+		for _, tail := range []string{"\n", ""} {
+			name := fmt.Sprintf("%d bytes, newline %v", n, tail == "\n")
+			t.Run(name, func(t *testing.T) {
+				log := lineOf(n) + tail
+				storeErr := storeReads(t, log)
+				_, _, err := list(t, log)
+				if (storeErr != nil) != (err != nil) {
+					t.Fatalf("store error %v, helper error %v: they must agree at every length", storeErr, err)
+				}
+				if err != nil {
+					sawRefusal = true
+					if !strings.Contains(err.Error(), "line 1") || !strings.Contains(err.Error(), "token too long") {
+						t.Errorf("err = %v, want one naming line 1 and the limit", err)
+					}
+				} else {
+					sawAcceptance = true
+				}
+			})
+		}
+	}
+	if !sawRefusal || !sawAcceptance {
+		t.Fatalf("the lengths tried must straddle the limit (refused %v, accepted %v)", sawRefusal, sawAcceptance)
+	}
+
+	// The limit is per line, and the failing line is the one named.
+	_, _, err := list(t, lineOf(100)+"\n"+lineOf(2<<20)+"\n")
+	if err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("err = %v, want one naming line 2", err)
+	}
+}
+
+// TestListLogWritesBothFiles covers the command's file interface.
+func TestListLogWritesBothFiles(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log.ndjson")
+	body := `{"id":"` + idA + `","type":"handoff"}` + "\n" + `{"id":"` + idA + `","type":"note"}` + "\n"
+	if err := os.WriteFile(log, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if want := "1\t" + idA + "\n"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	out := t.TempDir()
+	if err := listLog(log, out); err != nil {
+		t.Fatal(err)
+	}
+	lines, _ := os.ReadFile(filepath.Join(out, "lines"))
+	reused, _ := os.ReadFile(filepath.Join(out, "reused"))
+	if string(lines) != "1\t"+idA+"\n" || !strings.HasPrefix(string(reused), "H\t"+idA+"\t") {
+		t.Errorf("lines %q, reused %q", lines, reused)
+	}
+	if err := listLog(filepath.Join(dir, "absent.ndjson"), out); err == nil {
+		t.Error("a missing log must be an error, not an empty listing")
 	}
 }

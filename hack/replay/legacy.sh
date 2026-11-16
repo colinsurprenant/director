@@ -34,17 +34,29 @@
 #     three project commands;
 #   - handoffs come from a JSON parse of every log line (hack/replay/handoffids,
 #     built from source with the Go toolchain), not from a text match, so
-#     `"type": "handoff"`, reordered keys and the like are found; after each
-#     project, every log line that parses as a handoff must have a saved show,
-#     and no show may exist for an id the log does not hold;
+#     `"type": "handoff"`, reordered keys and the like are found; ids are
+#     canonicalized the way `show` does (a handoff `show` could never reach fails
+#     the replay); after each project, every log line that parses as a handoff
+#     must have a saved show, and no show may exist for an id the log does not
+#     hold;
+#   - `show <id>` prints only the FIRST log line that carries an id, so an id on
+#     more than one line (a note X, then a handoff X) cannot be covered by it:
+#     every such id, of any type, is named in a REUSED ID list, its handoffs are
+#     not counted as shown, and the final line says how many there are. This
+#     never fails the replay (the fold tests cover reused-id folding), it only
+#     refuses to claim coverage it lacks;
 #   - outputs live under p/<key>/ for a project and hub/ for the hub-wide brief,
 #     so a project named like a hub-wide command (`fleet`) keeps its own files.
 #
-# `render` writes its manifest under <hub>/health/ and exits 0 even when that
-# write fails, so the script gives each pass an empty, writable health/ and moves
-# it aside afterwards, fails if a manifest is missing after a pass (no stale file
-# can stand in), and fails on any `render: manifest:` line on stderr. A binary
-# that writes anywhere else in the temp hub fails the replay.
+# `render` and `render --json` write the SAME manifest path,
+# <hub>/health/render-manifest.<key>.json, and exit 0 even when that write fails.
+# So each pass starts with an empty, writable health/, and each of the two render
+# commands has its manifest checked and moved into the project's output
+# (manifest.render.json, manifest.render-json.json) before the next command runs:
+# a missing write in either mode fails the replay (no stale file can stand in),
+# and old and new are compared per command. The script also fails on any
+# `render: manifest:` line on stderr, and on a binary that writes anywhere else in
+# the temp hub.
 #
 # Exit codes:
 #   0  no difference (for this work order's permitted deltas: none)
@@ -147,11 +159,10 @@ while IFS= read -r -d '' d; do
 	keys+=("${d##*/}")
 done <"$work/projects.0"
 [ "${#keys[@]}" -gt 0 ] || die "no project directory under $hub_in/projects"
-for key in "${keys[@]}"; do
-	case $key in
-	-*) die "project key '$key' starts with '-'" ;;
-	esac
-done
+# A key may begin with '-' (the CLI accepts it), and that is safe here: the key
+# reaches the binaries only inside one argument (--project=<key>), and reaches
+# every other command only inside an absolute path ($hub, $work or $out prefix),
+# never as a bare word.
 # Anything else in projects/ is not a project: say so rather than skip it unseen.
 find "$hub/projects" -mindepth 1 -maxdepth 1 ! -type d -print0 | while IFS= read -r -d '' skipped; do
 	echo "not a project directory, not compared: projects/${skipped##*/}"
@@ -172,22 +183,45 @@ tree_sum() {
 before_sum=$(tree_sum)
 
 # Handoff lines per project, from a JSON parse of every line of the log, into
-# $work/ids/<key>/lines (one "<line number><TAB><id>" per log line that parses as
-# a handoff) and, deduped, $work/ids/<key>/ids. The helper fails, naming the line,
-# on a line that is not JSON or a handoff `show` could never address; either ends
-# the replay. A project with no log has no lines.
+# $work/ids/<key>/lines (one "<line number><TAB><canonical id>" per log line that
+# parses as a handoff) and, deduped, $work/ids/<key>/ids; the ids carried by more
+# than one line, of any type, go to $work/ids/<key>/reused. The helper fails,
+# naming the line, on a line that is not JSON, one over the store's length limit,
+# or a handoff `show` could never address; any of those ends the replay. A project
+# with no log has no lines.
 total_lines=0
+total_reused=0
+total_reused_handoffs=0
+reuse_header=0
 for key in "${keys[@]}"; do
 	mkdir -- "$work/ids/$key"
 	log="$hub/projects/$key/log.ndjson"
 	if [ -e "$log" ] || [ -L "$log" ]; then
-		"$work/bin/handoffids" "$log" >"$work/ids/$key/lines" ||
+		"$work/bin/handoffids" "$log" "$work/ids/$key" ||
 			die "project '$key': the handoff lines of its log cannot be listed (see above)"
 	else
 		: >"$work/ids/$key/lines"
+		: >"$work/ids/$key/reused"
 	fi
 	cut -f 2 -- "$work/ids/$key/lines" | LC_ALL=C sort -u >"$work/ids/$key/ids"
 	total_lines=$((total_lines + $(wc -l <"$work/ids/$key/lines")))
+
+	# `show <id>` prints the FIRST line carrying the id. Name every id that is
+	# carried by more than one line; its handoffs are not counted as shown.
+	while IFS=$'\t' read -r mark reused_id detail; do
+		[ -n "$mark" ] || continue
+		if [ "$reuse_header" = 0 ]; then
+			reuse_header=1
+			echo "REUSED IDS: \`director show <id>\` prints only the FIRST log line that carries an id, so a later line with the same id is never shown, and a handoff that shares its id with another line is NOT counted as shown (the fold tests cover reused-id folding):"
+		fi
+		total_reused=$((total_reused + 1))
+		extra=""
+		if [ "$mark" = H ]; then
+			total_reused_handoffs=$((total_reused_handoffs + 1))
+			extra=" [a handoff is among them: not counted as shown]"
+		fi
+		printf '  project %s: id %s is carried by %s%s\n' "'$key'" "$reused_id" "$detail" "$extra"
+	done <"$work/ids/$key/reused"
 done
 
 # run_cmd <pass> <dir> <name> <binary> args... — one command, its stdout, stderr,
@@ -222,9 +256,22 @@ oracle_check() {
 	fi
 }
 
+# capture_manifest <pass> <key> <dir> <name> <command line> — render and render
+# --json write the same manifest path, so the manifest a render command wrote is
+# checked and moved into the project's output right after that command, before the
+# next one runs: a command that wrote none fails the replay (nothing stale can
+# stand in for it), and the two modes' manifests are compared separately.
+capture_manifest() {
+	local which=$1 key=$2 dir=$3 name=$4 desc=$5
+	local manifest="$hub/health/render-manifest.$key.json"
+	[ -f "$manifest" ] || die "$which binary: \`director $desc\` wrote no manifest for project '$key'"
+	mv -- "$manifest" "$dir/manifest.$name.json"
+}
+
 # Set by pass: what the last pass compared.
 pass_projects=0
 pass_handoffs=0
+pass_reused=0
 
 pass() {
 	local which=$1 bin=$2
@@ -239,7 +286,9 @@ pass() {
 		kdir="$dir/p/$key"
 		mkdir -- "$kdir"
 		run_cmd "$which" "$kdir" render "$bin" render --project="$key"
+		capture_manifest "$which" "$key" "$kdir" render "render --project=$key"
 		run_cmd "$which" "$kdir" render-json "$bin" render --json --project="$key"
+		capture_manifest "$which" "$key" "$kdir" render-json "render --json --project=$key"
 		run_cmd "$which" "$kdir" brief "$bin" brief --project="$key"
 		while IFS= read -r id; do
 			[ -n "$id" ] || continue
@@ -277,14 +326,13 @@ pass() {
 		for cmd in render render-json brief; do
 			[ -f "$dir/p/$name/$cmd.rc" ] || die "$which pass: project '$name' has no compared $cmd"
 		done
+		for cmd in render render-json; do
+			[ -f "$dir/p/$name/manifest.$cmd.json" ] || die "$which pass: project '$name' has no manifest from $cmd"
+		done
 	done <"$work/listing.0"
 	[ -f "$dir/hub/brief.rc" ] || die "$which pass: the hub-wide brief was not compared"
 
-	# No manifest may be missing, and none may have failed to write.
-	for key in "${keys[@]}"; do
-		[ -f "$hub/health/render-manifest.$key.json" ] ||
-			die "$which binary: no manifest for project '$key' after the pass"
-	done
+	# No manifest write may have failed (each command's manifest was captured above).
 	local bad rc=0
 	bad=$(grep -rl --include='*.err' -- 'render: manifest:' "$dir") || rc=$?
 	case $rc in
@@ -307,8 +355,9 @@ pass() {
 
 	mv -- "$hub/health" "$dir/health"
 	pass_projects=$dirs
-	pass_handoffs=$n
-	echo "$which: $dirs projects, $n handoffs shown ($total_lines handoff lines in the logs)"
+	pass_handoffs=$((n - total_reused_handoffs))
+	pass_reused=$total_reused_handoffs
+	echo "$which: $dirs projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown ($total_lines handoff lines in the logs, $total_reused reused ids of any type)"
 }
 
 echo "hub copy: ${#keys[@]} projects from $hub_in"
@@ -318,7 +367,7 @@ pass new "$new_bin"
 # The replay's verdict: the two passes' files are identical, byte for byte.
 if diff -r -- "$out/old" "$out/new" >"$work/diff.txt"; then
 	files=$(find "$out/old" -type f | wc -l | tr -d ' ')
-	echo "legacy replay: ZERO diffs ($pass_projects projects, $pass_handoffs handoffs, $files files compared per binary)"
+	echo "legacy replay: ZERO diffs ($pass_projects projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown, $files files compared per binary)"
 	exit 0
 fi
 echo "legacy replay: DIFFERENCES between the old and the new binary" >&2

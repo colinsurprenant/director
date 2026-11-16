@@ -1,22 +1,40 @@
-// Command handoffids lists the handoff lines of one project log for the legacy
-// replay (hack/replay/legacy.sh), which runs `director show` on every handoff
-// and must not compare fewer than the log holds.
+// Command handoffids reads one project log for the legacy replay
+// (hack/replay/legacy.sh), which runs `director show` on every handoff and must
+// not claim to have compared more than it did.
 //
-// It reads the log the way the store does, by parsing each line as JSON, never
-// by matching text: a handoff written as `"type": "handoff"`, with its keys in
-// another order, or with a differently cased key is a handoff to the parser and
-// is listed. It uses only encoding/json, and decodes the two fields it needs
-// through the same field tags internal/event.Event carries (the test checks the
-// two agree on a corpus of line shapes).
+//	handoffids <log.ndjson> <outdir>
 //
-// Output: one line per log line that parses as a handoff, `<line number>\t<id>`,
-// in file order. A repeated id is listed once per line; the caller dedupes.
+// It writes two files into outdir:
 //
-// Failure is loud and total, never a skipped line: a line that is not JSON, or a
-// handoff whose id is not 26 ASCII letters and digits (so `show` could never
-// address it, and it could not be named safely in a file or a command line),
-// ends the run with the line number on stderr and exit status 1. Only an empty
-// line is skipped, exactly as the store skips it.
+//	lines   one "<line number>\t<id>" per log line that parses as a handoff, in
+//	        file order, with the id in the canonical spelling `show` looks up
+//	reused  one "H|-\t<id>\t<detail>" per id carried by MORE THAN ONE log line,
+//	        of any type ("H" when one of the lines is a handoff)
+//
+// It reads the log the way the store does: each line is parsed as JSON (never
+// matched as text, so `"type": "handoff"`, reordered keys and a differently
+// cased key are found), a blank line is skipped, and a line longer than the
+// store's limit is refused (the same bufio.Scanner and buffer, so the same
+// boundary). Ids go through internal/id.Parse, the function `show` canonicalizes
+// its argument with, so the replay asks `show` for exactly what `show` will look
+// up. Apart from the standard library it imports only internal/id, the one seam
+// over the ULID library (nothing else in the repo imports that library).
+//
+// Why reuse is reported: `show <id>` prints the FIRST event whose id equals the
+// canonical spelling, so when two lines carry an id (a note X then a handoff X,
+// or a handoff X twice) the later line is never shown, and a handoff among them
+// is not covered by a show of that id. The replay cannot make `show` pick a
+// line, so it names every such id and does not count its handoffs as shown. Ids
+// are grouped by canonical spelling, which also flags a lowercase spelling next
+// to an uppercase one (the fold sees two ids; `show` could reach only one): the
+// report errs toward naming too much, never too little.
+//
+// Failure is loud and total, never a skipped line: a line that is not JSON, a
+// line over the limit, a handoff whose id is not a valid ULID, or a handoff
+// stored in a spelling `show` can never reach (it looks up the canonical
+// spelling by exact match, so a lowercase handoff id would be answered by some
+// other line, or by none) ends the run with the line number on stderr and exit
+// status 1. Only an empty line is skipped, as the store skips it.
 package main
 
 import (
@@ -25,8 +43,18 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/colinsurprenant/director/internal/id"
 )
+
+// maxLineBytes is the store's limit on one log line (internal/event/store.go,
+// maxLineBytes): a longer line makes every verb that reads the log fail. The test
+// checks the boundary against the store itself.
+const maxLineBytes = 1 << 20
 
 // line carries the two fields of an event the replay needs. The tags match
 // internal/event.Event's, and encoding/json matches them case-insensitively here
@@ -36,26 +64,27 @@ type line struct {
 	Type string `json:"type"`
 }
 
-var idShape = regexp.MustCompile(`^[0-9A-Za-z]{26}$`)
+// carrier is one log line that carries an id.
+type carrier struct {
+	n       int
+	typ     string
+	spelled string
+}
 
-// run lists the handoff lines of the log in r on w.
-func run(r io.Reader, w io.Writer) error {
-	br := bufio.NewReader(r)
-	for n := 1; ; n++ {
-		raw, err := br.ReadBytes('\n')
-		if len(raw) == 0 && err == io.EOF {
-			return nil
-		}
-		if err != nil && err != io.EOF {
-			return fmt.Errorf("line %d: read: %w", n, err)
-		}
-		// The store's scanner drops the line terminator and one trailing CR.
-		if len(raw) > 0 && raw[len(raw)-1] == '\n' {
-			raw = raw[:len(raw)-1]
-		}
-		if len(raw) > 0 && raw[len(raw)-1] == '\r' {
-			raw = raw[:len(raw)-1]
-		}
+// run reads the log in r, writing the handoff lines to lines and the ids carried
+// by more than one line to reused.
+func run(r io.Reader, lines, reused io.Writer) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
+
+	byULID := map[string][]carrier{} // canonical id -> its lines
+	byRaw := map[string][]carrier{}  // an id that is not a ULID -> its lines
+	handoffIDs := map[string]bool{}  // canonical ids with a handoff line
+
+	n := 0
+	for sc.Scan() {
+		n++
+		raw := sc.Bytes()
 		if len(raw) == 0 {
 			continue // the store tolerates a blank line
 		}
@@ -63,36 +92,111 @@ func run(r io.Reader, w io.Writer) error {
 		if err := json.Unmarshal(raw, &l); err != nil {
 			return fmt.Errorf("line %d is not an event the store can parse: %w", n, err)
 		}
+		canon, perr := id.Parse(l.ID)
+		c := carrier{n: n, typ: l.Type, spelled: l.ID}
+		if perr == nil {
+			byULID[canon] = append(byULID[canon], c)
+		} else {
+			byRaw[l.ID] = append(byRaw[l.ID], c)
+		}
 		if l.Type != "handoff" {
 			continue
 		}
-		if !idShape.MatchString(l.ID) {
-			return fmt.Errorf("line %d is a handoff whose id %q is not 26 letters and digits; `director show` cannot address it", n, l.ID)
+		if perr != nil {
+			return fmt.Errorf("line %d is a handoff whose id %q is not a valid ULID, so `director show` cannot address it: %w", n, l.ID, perr)
 		}
-		if _, err := fmt.Fprintf(w, "%d\t%s\n", n, l.ID); err != nil {
+		if l.ID != canon {
+			return fmt.Errorf("line %d is a handoff stored as %q, but `director show` looks an id up by its canonical spelling %q, by exact match, so it can never reach this line", n, l.ID, canon)
+		}
+		handoffIDs[canon] = true
+		if _, err := fmt.Fprintf(lines, "%d\t%s\n", n, canon); err != nil {
 			return err
 		}
 	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("line %d: %w (the store refuses a line over %d bytes, so every verb would fail on this log)", n+1, err, maxLineBytes)
+	}
+
+	report := func(key, shown string, cs []carrier, handoff bool) error {
+		var parts []string
+		for _, c := range cs {
+			p := fmt.Sprintf("line %d (%s)", c.n, strconv.Quote(c.typ))
+			if c.spelled != key {
+				p += " spelled " + strconv.Quote(c.spelled)
+			}
+			parts = append(parts, p)
+		}
+		mark := "-"
+		if handoff {
+			mark = "H"
+		}
+		_, err := fmt.Fprintf(reused, "%s\t%s\t%s\n", mark, shown, strings.Join(parts, ", "))
+		return err
+	}
+	keys := make([]string, 0, len(byULID))
+	for k, cs := range byULID {
+		if len(cs) > 1 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := report(k, k, byULID[k], handoffIDs[k]); err != nil {
+			return err
+		}
+	}
+	keys = keys[:0]
+	for k, cs := range byRaw {
+		if len(cs) > 1 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		// An id that is no ULID cannot be shown at all, and may hold any bytes: it
+		// is named quoted, and never marked as a handoff (a handoff with such an id
+		// already ended the run).
+		if err := report(k, "(not a ULID) "+strconv.Quote(k), byRaw[k], false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: handoffids <log.ndjson>")
+	if len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: handoffids <log.ndjson> <outdir>")
 		os.Exit(2)
 	}
-	f, err := os.Open(os.Args[1])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "handoffids: %v\n", err)
-		os.Exit(1)
-	}
-	defer f.Close()
-	out := bufio.NewWriter(os.Stdout)
-	if err := run(f, out); err != nil {
+	if err := listLog(os.Args[1], os.Args[2]); err != nil {
 		fmt.Fprintf(os.Stderr, "handoffids: %s: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}
-	if err := out.Flush(); err != nil {
-		fmt.Fprintf(os.Stderr, "handoffids: %v\n", err)
-		os.Exit(1)
+}
+
+// listLog runs the helper on the log at path and writes lines and reused into dir.
+func listLog(path, dir string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
 	}
+	defer f.Close()
+	lines, err := os.Create(filepath.Join(dir, "lines"))
+	if err != nil {
+		return err
+	}
+	defer lines.Close()
+	reused, err := os.Create(filepath.Join(dir, "reused"))
+	if err != nil {
+		return err
+	}
+	defer reused.Close()
+	lw, rw := bufio.NewWriter(lines), bufio.NewWriter(reused)
+	if err := run(f, lw, rw); err != nil {
+		return err
+	}
+	if err := lw.Flush(); err != nil {
+		return err
+	}
+	return rw.Flush()
 }
