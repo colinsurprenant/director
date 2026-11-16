@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -193,7 +194,23 @@ func TestDoctorBinariesVersionForms(t *testing.T) {
 		{"director v1.23.1-0.20261030123456-abcdef123456+dirty\n", true, levelWarn, dev("director v1.23.1-0.20261030123456-abcdef123456+dirty\n")},
 		{"director v1.0.0-20261030123456-abcdef123456\n", true, levelWarn, dev("director v1.0.0-20261030123456-abcdef123456\n")},
 		{"director v1.24.0-rc.1.0.20261030123456-abcdef123456\n", true, levelWarn, dev("director v1.24.0-rc.1.0.20261030123456-abcdef123456\n")},
-		{"director v1.30.0-0.dev\n", true, levelWarn, dev("director v1.30.0-0.dev\n")},
+		// Go's three pseudo-version forms, exactly: vX.0.0-<stamp> is one only on
+		// vX.0.0, so the same tail on v1.2.3 is an explicit prerelease.
+		{"director v1.23.9-rc.1.0.20261030123456-abcdef123456\n", true, levelWarn, dev("director v1.23.9-rc.1.0.20261030123456-abcdef123456\n")},
+		{"director v1.2.3-20261030123456-abcdef123456\n", true, levelFail, func(p string) string { return old(p, "v1.2.3-20261030123456-abcdef123456") }},
+		// "-0." alone is not a pseudo-version: this is an explicit prerelease and
+		// compares by its X.Y.Z.
+		{"director v1.23.9-0.dev\n", true, levelFail, func(p string) string { return old(p, "v1.23.9-0.dev") }},
+		{"director v1.30.0-0.dev\n", true, 0, nil},
+		// Not a version at all: the strict grammar is vX.Y.Z, then an optional
+		// -<prerelease> and +<build> of dot-separated [0-9A-Za-z-] identifiers.
+		{"director v1.24.0garbage\n", true, levelWarn, dev("director v1.24.0garbage\n")},
+		{"director v1.24\n", true, levelWarn, dev("director v1.24\n")},
+		{"director v1.24.0-\n", true, levelWarn, dev("director v1.24.0-\n")},
+		{"director v1.24.0+\n", true, levelWarn, dev("director v1.24.0+\n")},
+		{"director v1.24.0-rc..1\n", true, levelWarn, dev("director v1.24.0-rc..1\n")},
+		{"director v1.24.0-rc_1\n", true, levelWarn, dev("director v1.24.0-rc_1\n")},
+		{"director v1.24.0 extra\n", true, levelWarn, dev("director v1.24.0 extra\n")},
 	}
 	for _, tc := range cases {
 		in := checkInputs(t)
@@ -334,6 +351,54 @@ func TestDoctorBinariesCandidates(t *testing.T) {
 	if got := titled(deepChecks(in), "binaries"); len(got) != 0 {
 		t.Errorf("a nil probe skips the check, got %+v", got)
 	}
+}
+
+// TestDoctorBinariesBareDirectorBinThroughRelativePathEntry: a bare DIRECTOR_BIN
+// name that LookPath finds only through a relative PATH entry comes back with
+// exec.ErrDot and the relative path; it is probed anyway, and its row says it was
+// reached through a relative PATH entry. Found through an absolute entry it is an
+// ordinary candidate.
+func TestDoctorBinariesBareDirectorBinThroughRelativePathEntry(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	wd, _ := fakeBinary(t)
+	bare := filepath.Join(wd, "mydirector")
+	if err := os.WriteFile(bare, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("through a relative entry", func(t *testing.T) {
+		t.Chdir(wd)
+		t.Setenv("PATH", ".")
+		in := checkInputs(t)
+		in.directorBin, in.workdir = "mydirector", wd
+		var asked []string
+		in.directorVersion = func(path string) string {
+			asked = append(asked, path)
+			return "director v1.2.3\n"
+		}
+		rows := titled(deepChecks(in), "binaries")
+		if len(asked) != 1 || asked[0] != bare {
+			t.Fatalf("probed %v, want the bare name resolved against the working directory: %s", asked, bare)
+		}
+		wantNote := ` (reached through a relative PATH entry (the bare DIRECTOR_BIN name "mydirector" was found through it), resolved against doctor's working directory ` + wd + `)`
+		if len(rows) != 1 || !strings.HasSuffix(rows[0].detail, wantNote) {
+			t.Errorf("row = %+v, want it to end with %s", rows, wantNote)
+		}
+		in.workdir = ""
+		if asked = nil; len(titled(deepChecks(in), "binaries")) != 0 || len(asked) != 0 {
+			t.Errorf("without a working directory the relative hit is skipped, probed %v", asked)
+		}
+	})
+	t.Run("through an absolute entry", func(t *testing.T) {
+		t.Setenv("PATH", wd)
+		in := checkInputs(t)
+		in.directorBin, in.workdir = "mydirector", t.TempDir()
+		var got []string
+		in.directorVersion = func(path string) string { got = append(got, path); return "director v1.2.3\n" }
+		rows := titled(deepChecks(in), "binaries")
+		if len(got) != 1 || got[0] != bare || len(rows) != 1 || strings.Contains(rows[0].detail, "reached through") {
+			t.Errorf("probed %v rows %+v, want the plain absolute candidate with no relative note", got, rows)
+		}
+	})
 }
 
 // TestDoctorBinariesProbeIsBounded: the real probe returns what a binary printed,
@@ -484,8 +549,9 @@ func TestDoctorLateSchema1WritesWindowIsTheLast14Days(t *testing.T) {
 // --- the schema scan: which projects and which lines it reads ---
 
 // TestDoctorSchemaScanFollowsSymlinkedProjectDirs: the store accepts a project
-// directory that is a symlink, so the scan must read it too; a symlink that does
-// not lead to a directory is skipped quietly.
+// directory that is a symlink, so the scan must read it too. A symlink to a file
+// is not a project and is skipped quietly; one whose target is gone cannot be
+// told from a broken project, so it is reported.
 func TestDoctorSchemaScanFollowsSymlinkedProjectDirs(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	in := checkInputs(t)
@@ -520,12 +586,84 @@ func TestDoctorSchemaScanFollowsSymlinkedProjectDirs(t *testing.T) {
 		t.Errorf("late writes through a symlinked project dir = %+v", got)
 	}
 	scan := scanHubSchemas(in.hub, checkNow)
-	if len(scan) != 1 || scan[0].key != "linked" || !hubHoldsSchemaV2(scan) {
-		t.Errorf("scan = %+v, want exactly the linked project, and a hub that holds schema 2", scan)
+	if len(scan) != 2 || scan[0].key != "dangling" || scan[1].key != "linked" || scan[1].walkMsg != "" || !hubHoldsSchemaV2(scan) {
+		t.Errorf("scan = %+v, want the dangling entry and the linked project, and a hub that holds schema 2", scan)
 	}
-	if got := titled(checks, "log lines"); len(got) != 0 {
-		t.Errorf("a symlink that is not a project must be skipped quietly, got %+v", got)
+	got := titled(checks, "log lines")
+	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read project dangling (") || !strings.HasSuffix(got[0].detail, "): the schema checks here are incomplete") {
+		t.Errorf("a dangling project symlink must be reported, and the symlink to a file must not: %+v", got)
 	}
+}
+
+// skipWithoutPermissionBits skips a case that needs chmod to deny a read: Windows
+// has no such bits, and root ignores them (the way emit_test.go skips).
+func skipWithoutPermissionBits(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod permission bits do not gate reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses the permission bits this case needs")
+	}
+}
+
+// deny sets mode on path for the test and restores 0o755 (a directory) or 0o644
+// before the temp dir is removed.
+func deny(t *testing.T, path string, mode os.FileMode, restore os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, restore) })
+}
+
+// TestDoctorWalkFailuresAreReportedNotReadAsEmpty: a projects/ directory that
+// cannot be listed, or a project that cannot be statted, must never read as an
+// empty hub (which would downgrade an old binary from fail to warn); each is a
+// warn row saying the schema checks are incomplete. A hub with no projects/ yet is
+// fresh, and says nothing.
+func TestDoctorWalkFailuresAreReportedNotReadAsEmpty(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	skipWithoutPermissionBits(t)
+
+	t.Run("projects cannot be listed", func(t *testing.T) {
+		in := checkInputs(t)
+		writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+		projects := filepath.Join(in.hub, "projects")
+		deny(t, projects, 0o000, 0o755)
+		got := titled(deepChecks(in), "log lines")
+		if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot list "+projects+" (") || !strings.HasSuffix(got[0].detail, "): the schema checks here are incomplete") {
+			t.Errorf("log lines = %+v", got)
+		}
+	})
+	t.Run("a project cannot be statted", func(t *testing.T) {
+		in := checkInputs(t)
+		writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+		deny(t, filepath.Join(in.hub, "projects"), 0o444, 0o755) // listable, not searchable
+		got := titled(deepChecks(in), "log lines")
+		if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read project widget (") || !strings.HasSuffix(got[0].detail, "): the schema checks here are incomplete") {
+			t.Errorf("log lines = %+v", got)
+		}
+	})
+	t.Run("no projects directory yet is a fresh hub", func(t *testing.T) {
+		in := checkInputs(t)
+		if got := titled(deepChecks(in), "log lines"); len(got) != 0 {
+			t.Errorf("a hub with no projects/: %+v", got)
+		}
+		in.hub = filepath.Join(in.hub, "not", "there")
+		if got := titled(deepChecks(in), "log lines"); len(got) != 0 {
+			t.Errorf("a hub that does not exist: %+v", got)
+		}
+	})
+	t.Run("projects is a file", func(t *testing.T) {
+		in := checkInputs(t)
+		if err := os.WriteFile(filepath.Join(in.hub, "projects"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := titled(deepChecks(in), "log lines"); len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot list ") {
+			t.Errorf("a projects path that is a file is a broken hub, not an empty one: %+v", got)
+		}
+	})
 }
 
 // writeLogText writes text verbatim as the project's log.
@@ -573,7 +711,6 @@ func TestDoctorMalformedLineKeepsTheRestOfTheEvidence(t *testing.T) {
 		{"bad line first", bad + v2first + v3() + lateLine, 1, 1},
 		{"two bad lines, a blank one between", v2first + "\n" + bad + "not json at all\n" + v3() + lateLine, 2, 3},
 		{"a truncated final append with no newline", v2first + v3() + lateLine + `{"id":"01KZ3QXFG027H6P3AMKDQG6STT","sche`, 1, 4},
-		{"a line over the store's limit", v2first + v3() + `{"id":"x","body":"` + strings.Repeat("a", 1<<20) + `"}` + "\n" + lateLine, 1, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -595,6 +732,26 @@ func TestDoctorMalformedLineKeepsTheRestOfTheEvidence(t *testing.T) {
 		})
 	}
 
+	// A line over the store's limit stops the read, as it stops every verb that
+	// reads the log: the evidence before it is kept, the stop is reported, and what
+	// follows is not read.
+	t.Run("a line over the store's limit stops the read", func(t *testing.T) {
+		in := checkInputs(t)
+		writeLogText(t, in.hub, "widget", v2first+v3()+`{"id":"x","body":"`+strings.Repeat("a", 1<<20)+`"}`+"\n"+lateLine)
+		checks := deepChecks(in)
+		if got := titled(checks, "newer schema"); len(got) != 1 {
+			t.Errorf("the schema-3 line before the long line must still be counted: %+v", got)
+		}
+		if got := titled(checks, "late schema-1 writes"); len(got) != 0 {
+			t.Errorf("a line after the stop was not read: %+v", got)
+		}
+		got := titled(checks, "log lines")
+		if len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot read the log of widget (") || !strings.Contains(got[0].detail, "token too long") ||
+			!strings.HasSuffix(got[0].detail, "): the schema checks here use only what was read before it stopped") {
+			t.Errorf("log lines = %+v", got)
+		}
+	})
+
 	// A clean log has no such row.
 	clean := checkInputs(t)
 	writeLogText(t, clean.hub, "widget", v2first+v3())
@@ -614,7 +771,7 @@ func TestDoctorUnreadableLogIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := titled(deepChecks(in), "log lines")
-	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read the log of widget (") || !strings.HasSuffix(got[0].detail, "): its events are not in the schema checks here") {
+	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read the log of widget (") || !strings.HasSuffix(got[0].detail, "): the schema checks here use only what was read before it stopped") {
 		t.Errorf("log lines = %+v", got)
 	}
 	// A project that simply has no log yet is an empty log, not a problem.
@@ -825,6 +982,42 @@ func TestDoctorCopiesReportsEveryKindOfStaleCopy(t *testing.T) {
 	}
 }
 
+// TestDoctorCopiesDanglingSymlinkIsNotAbsent: a copy that is a symlink whose
+// target is gone exists and cannot be read; it must be reported, not skipped as if
+// nothing were installed there.
+func TestDoctorCopiesDanglingSymlinkIsNotAbsent(t *testing.T) {
+	in, _ := installAllInto(t)
+	cmds, _ := install.CommandFiles(in.commandsDir)
+	if err := os.Remove(cmds[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), cmds[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	got := titled(deepChecks(in), "copies")
+	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read "+cmds[0].Path+": ") || !strings.HasSuffix(got[0].detail, "; run director install --all") {
+		t.Errorf("copies = %+v, want one cannot-read row for the dangling copy", got)
+	}
+}
+
+// TestDoctorUnreadablePluginIsReported: a managed OpenCode plugin that exists and
+// cannot be read must not vanish from the copies check or from the OpenCode check
+// (OpenCodePluginPresent used to collapse the error to "not present").
+func TestDoctorUnreadablePluginIsReported(t *testing.T) {
+	skipWithoutPermissionBits(t)
+	in, _ := installAllInto(t)
+	deny(t, in.opencodePlugin, 0o000, 0o644)
+	rep := diagnose(in)
+	copies := titled(rep.checks, "copies")
+	if len(copies) != 1 || copies[0].level != levelWarn || !strings.HasPrefix(copies[0].detail, "cannot read "+in.opencodePlugin+": ") {
+		t.Errorf("copies = %+v", copies)
+	}
+	oc := titled(rep.checks, "opencode hooks")
+	if len(oc) != 1 || oc[0].level != levelWarn || !strings.HasPrefix(oc[0].detail, "cannot read "+in.opencodePlugin+" (") || !strings.Contains(oc[0].detail, "Director cannot tell whether its OpenCode plugin is installed there") {
+		t.Errorf("opencode hooks = %+v", oc)
+	}
+}
+
 // TestDoctorCopiesSkipsDirectoriesTheInputsLeaveEmpty: a doctorInputs with no
 // copy directories compares nothing, so the tests that build inputs by hand are
 // not coupled to this machine's installed copies.
@@ -986,6 +1179,84 @@ func TestDoctorMutesCutOnARecordBoundary(t *testing.T) {
 	if c, ok := mutesOf(t, shifted); ok {
 		t.Errorf("a cut inside a record must drop the partial record: mutes = %+v", c)
 	}
+}
+
+// TestDoctorMutesIgnoresRecordsFromTheFuture: a record dated after now is neither
+// counted nor allowed to move "since" (the oldest line read) into the future, and
+// a trailing partial record (the read is capped, and a record always ends with a
+// newline) is dropped.
+func TestDoctorMutesIgnoresRecordsFromTheFuture(t *testing.T) {
+	in := checkInputs(t)
+	writeHealthLog(t, in.hub,
+		healthLogLine(checkNow.Add(-2*dayDur), "sessionstart", hook.MutedPrefix+"subagent"),
+		healthLogLine(checkNow.Add(2*dayDur), "sessionstart", hook.MutedPrefix+"codex exec"), // dated after now: not counted
+		healthLogLine(checkNow.Add(5*dayDur), "posttooluse", "noise"),
+	)
+	c, ok := mutesOf(t, in)
+	want := "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (subagent 1)" + mutesTail
+	if !ok || c.detail != want {
+		t.Errorf("mutes = %+v ok=%v\nwant: %s", c, ok, want)
+	}
+
+	// Nothing but future-dated records: nothing to say, and no "since" in the future.
+	future := checkInputs(t)
+	writeHealthLog(t, future.hub, healthLogLine(checkNow.Add(3*dayDur), "sessionstart", hook.MutedPrefix+"subagent"))
+	if c, ok := mutesOf(t, future); ok {
+		t.Errorf("only future-dated records: mutes = %+v, want no line", c)
+	}
+
+	// A record cut short at the end of the log is not a record.
+	partial := checkInputs(t)
+	whole := healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"subagent")
+	cut := strings.TrimSuffix(healthLogLine(checkNow.Add(-dayDur/2), "sessionstart", hook.MutedPrefix+"codex exec"), "\n")
+	writeHealthLog(t, partial.hub, whole, cut)
+	c, ok = mutesOf(t, partial)
+	if !ok || !strings.Contains(c.detail, "1 session start(s) (subagent 1)") {
+		t.Errorf("a trailing record with no newline must not count: %+v", c)
+	}
+}
+
+// TestDoctorMutesReportsWhatItCannotRead: a health log that cannot be read and a
+// sessions directory that cannot be listed are warnings, not a count of zero.
+func TestDoctorMutesReportsWhatItCannotRead(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	skipWithoutPermissionBits(t)
+	t.Run("health log", func(t *testing.T) {
+		in := checkInputs(t)
+		writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"subagent"))
+		logPath := hook.HealthLogPath(in.hub)
+		deny(t, logPath, 0o000, 0o644)
+		c, ok := mutesOf(t, in)
+		if !ok || c.level != levelWarn || !strings.HasPrefix(c.detail, "cannot read "+logPath+" (") || !strings.HasSuffix(c.detail, "): muted starts are not counted.") {
+			t.Errorf("mutes = %+v ok=%v", c, ok)
+		}
+	})
+	t.Run("sessions directory, with a count to report", func(t *testing.T) {
+		in := checkInputs(t)
+		writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"subagent"))
+		sessions := filepath.Join(in.hub, "sessions")
+		if err := os.MkdirAll(sessions, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		deny(t, sessions, 0o000, 0o755)
+		c, ok := mutesOf(t, in)
+		if !ok || c.level != levelWarn || !strings.Contains(c.detail, "1 session start(s) (subagent 1)") ||
+			!strings.Contains(c.detail, "cannot list "+sessions+" (") || !strings.HasSuffix(c.detail, "): Codex mute markers are not counted.") {
+			t.Errorf("mutes = %+v ok=%v", c, ok)
+		}
+	})
+	t.Run("sessions directory alone", func(t *testing.T) {
+		in := checkInputs(t)
+		sessions := filepath.Join(in.hub, "sessions")
+		if err := os.MkdirAll(sessions, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		deny(t, sessions, 0o000, 0o755)
+		c, ok := mutesOf(t, in)
+		if !ok || c.level != levelWarn || !strings.HasPrefix(c.detail, "cannot list "+sessions+" (") {
+			t.Errorf("mutes = %+v ok=%v", c, ok)
+		}
+	})
 }
 
 // TestDoctorMutesMarkers: with a Codex mute marker and no counted start the line

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -110,6 +109,18 @@ func deepChecks(in doctorInputs) []check {
 	return out
 }
 
+// absent reports whether err, from opening path, means nothing is there: a
+// hub with no projects directory or no health log yet is fresh, not broken. A
+// "not found" that Lstat contradicts (a symlink whose target is gone) is not
+// absence, and neither is any other error.
+func absent(path string, err error) bool {
+	if !os.IsNotExist(err) {
+		return false
+	}
+	_, lerr := os.Lstat(path)
+	return os.IsNotExist(lerr)
+}
+
 // projectSchema summarizes what one project log says about schema versions.
 type projectSchema struct {
 	key      string
@@ -118,84 +129,43 @@ type projectSchema struct {
 	lateV1   []string // ids of schema-1 events above the first schema-2 event, within lateWriteWindow, ascending
 	badLines int      // lines that do not parse as events
 	firstBad int      // the number of the first of them (1-based), 0 when there is none
-	readErr  error    // the log could not be read at all
+	readErr  error    // the read of the log stopped early; the fields above cover what was read before it
+	walkMsg  string   // not a project: the walk of the hub itself failed here (what could not be listed or statted)
 }
 
 // scanHubSchemas reads every project log under hub once. A project is a
 // directory under projects/, a symlink to one included (the store follows a
-// symlinked project dir, and so must this). A log is read line by line and keeps
-// the evidence of every line that parses: doctor is a diagnostic, so one
-// truncated append must not hide the schema-2 or schema-3 events around it. The
-// lines that do not parse are counted and the first is named, and a log that
-// cannot be read at all is reported as such (readErr).
+// symlinked project dir, and so must this). A log is read with the store's
+// tolerant reader (event.Store.ReadTolerant), which keeps the evidence of every
+// line that parses and of everything read before an I/O error: doctor is a
+// diagnostic, so one truncated append must not hide the schema-2 or schema-3
+// events around it. A walk that fails (the projects directory cannot be listed, a
+// project cannot be statted) never reads as an empty hub: it comes back as an
+// entry with walkMsg set, so the checks say they are incomplete instead of
+// downgrading what they cannot see.
 func scanHubSchemas(hub string, now time.Time) []projectSchema {
 	projects := filepath.Join(hub, "projects")
 	entries, err := os.ReadDir(projects)
-	if err != nil {
-		return nil
-	}
 	var out []projectSchema
+	if err != nil && !absent(projects, err) {
+		out = append(out, projectSchema{walkMsg: fmt.Sprintf("cannot list %s (%v)", projects, err)})
+	}
 	for _, e := range entries {
-		if fi, err := os.Stat(filepath.Join(projects, e.Name())); err != nil || !fi.IsDir() {
-			continue
-		}
-		events, bad, firstBad, err := readEventsTolerant(event.NewStore(hub, e.Name()).Path())
+		fi, err := os.Stat(filepath.Join(projects, e.Name()))
 		if err != nil {
-			out = append(out, projectSchema{key: e.Name(), readErr: err})
+			out = append(out, projectSchema{key: e.Name(), walkMsg: fmt.Sprintf("cannot read project %s (%v)", e.Name(), err)})
 			continue
 		}
-		s := summarizeSchemas(e.Name(), events, now)
-		s.badLines, s.firstBad = bad, firstBad
+		if !fi.IsDir() {
+			continue // not a project (a stray file, or a symlink to one)
+		}
+		tr, err := event.NewStore(hub, e.Name()).ReadTolerant()
+		s := summarizeSchemas(e.Name(), tr.Events, now)
+		s.badLines, s.firstBad, s.readErr = tr.Bad, tr.FirstBad, err
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
-}
-
-// maxLogLine is the store's limit on one log line (internal/event/store.go,
-// maxLineBytes): a longer line makes every verb that reads the log fail, so it
-// counts as a line that does not parse.
-const maxLogLine = 1 << 20
-
-// readEventsTolerant returns the events of the log at path that parse, how many
-// lines do not (a blank line is skipped, as the store skips it) and the 1-based
-// number of the first that does not. A log that does not exist is an empty log,
-// as for the store; one that cannot be opened or read is an error.
-func readEventsTolerant(path string) (events []event.Event, bad, firstBad int, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		// Not-exist is only a precondition: a dangling symlink at the log path
-		// also opens as not-exist, and that is a broken surface, not an empty log.
-		if os.IsNotExist(err) {
-			if _, lerr := os.Lstat(path); os.IsNotExist(lerr) {
-				return nil, 0, 0, nil
-			}
-		}
-		return nil, 0, 0, err
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(f, 64*1024)
-	for lineNo := 1; ; lineNo++ {
-		raw, rerr := r.ReadBytes('\n')
-		raw = bytes.TrimRight(raw, "\r\n")
-		if len(raw) > 0 {
-			ev, perr := event.Unmarshal(raw)
-			if len(raw) > maxLogLine || perr != nil {
-				bad++
-				if firstBad == 0 {
-					firstBad = lineNo
-				}
-			} else {
-				events = append(events, ev)
-			}
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return events, bad, firstBad, nil
-			}
-			return nil, 0, 0, rerr
-		}
-	}
 }
 
 func summarizeSchemas(key string, events []event.Event, now time.Time) projectSchema {
@@ -254,27 +224,37 @@ func hubHoldsSchemaV2(scan []projectSchema) bool {
 
 // --- binaries ---------------------------------------------------------------
 
+// identifiers is a dot-separated run of semver identifiers.
+const identifiers = `[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*`
+
 var (
-	directorVersionLine = regexp.MustCompile(`^director v(\d+)\.(\d+)\.(\d+)(\S*)$`)
-	// pseudoVersionStamp is the tail every Go pseudo-version carries: a 14-digit
-	// UTC commit time and a 12-hex-digit commit hash.
-	pseudoVersionStamp = regexp.MustCompile(`\d{14}-[0-9a-f]{12}`)
+	// directorVersionLine is `director vX.Y.Z` with an optional `-<prerelease>` and
+	// an optional `+<build>`; anything else is not a version.
+	directorVersionLine = regexp.MustCompile(`^director v(\d+)\.(\d+)\.(\d+)(?:-(` + identifiers + `))?(?:\+(` + identifiers + `))?$`)
+
+	// The three forms of a Go pseudo-version, as the prerelease part (after the
+	// "-") they leave: vX.0.0-<stamp>, vX.Y.Z-pre.0.<stamp> and vX.Y.Z-0.<stamp>,
+	// where <stamp> is a 14-digit UTC commit time, "-" and a 12-hex-digit hash.
+	// The first is a pseudo-version only on vX.0.0.
+	pseudoBare = regexp.MustCompile(`^\d{14}-[0-9a-f]{12}$`)
+	pseudoPre  = regexp.MustCompile(`^` + identifiers + `\.0\.\d{14}-[0-9a-f]{12}$`)
+	pseudoNext = regexp.MustCompile(`^0\.\d{14}-[0-9a-f]{12}$`)
 )
 
 // parseDirectorVersion reads the output of `director version` and decides
 // whether it names a release whose schema support can be judged from its number.
 // ok is false for everything that cannot:
 //
-//   - "director dev", and anything else that is not `director vX.Y.Z[suffix]`;
-//   - a dev build: a Go pseudo-version (`vX.Y.Z-0.<timestamp>-<hash>`, any `-0.`
-//     form, or one ending in a timestamp and hash) and any build carrying `+`
-//     build metadata (`+dirty` and the like), which is what a plain `go build`
-//     in a git checkout reports. Such a build is some commit near a tag, and its
-//     number says nothing about whether it reads schema 2.
+//   - "director dev", and anything that is not `director vX.Y.Z` with an optional
+//     `-<prerelease>` and `+<build>` (`v1.24.0garbage` is not a version);
+//   - a dev build: one of Go's three pseudo-version forms, or any build carrying
+//     `+` build metadata (`+dirty` and the like). A plain `go build` in a git
+//     checkout reports such a version, some commit near a tag, and its number
+//     says nothing about whether it reads schema 2.
 //
-// A plain vX.Y.Z is a release, and an explicit prerelease (`v1.24.0-rc.1`)
-// compares by its X.Y.Z, so a release candidate of the first schema-2 release
-// counts as current. version is the text after "director ".
+// A plain vX.Y.Z is a release, and any other prerelease (`v1.24.0-rc.1`,
+// `v1.23.9-0.dev`) compares by its X.Y.Z, so a release candidate of the first
+// schema-2 release counts as current. version is the text after "director ".
 func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 	line := strings.TrimSpace(out)
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
@@ -284,10 +264,6 @@ func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 	if m == nil {
 		return "", nums, false
 	}
-	suffix := m[4]
-	if strings.Contains(suffix, "+") || strings.Contains(suffix, "-0.") || pseudoVersionStamp.MatchString(suffix) {
-		return "", nums, false
-	}
 	for i := 0; i < 3; i++ {
 		n, err := strconv.Atoi(m[i+1])
 		if err != nil {
@@ -295,7 +271,16 @@ func parseDirectorVersion(out string) (version string, nums [3]int, ok bool) {
 		}
 		nums[i] = n
 	}
-	return "v" + m[1] + "." + m[2] + "." + m[3] + suffix, nums, true
+	pre, build := m[4], m[5]
+	if build != "" || pseudoPre.MatchString(pre) || pseudoNext.MatchString(pre) ||
+		(nums[1] == 0 && nums[2] == 0 && pseudoBare.MatchString(pre)) {
+		return "", nums, false
+	}
+	version = "v" + m[1] + "." + m[2] + "." + m[3]
+	if pre != "" {
+		version += "-" + pre
+	}
+	return version, nums, true
 }
 
 func versionLess(a, b [3]int) bool {
@@ -341,6 +326,10 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 			}
 		} else if p, err := exec.LookPath(v); err == nil {
 			cands = append(cands, binaryCandidate{path: p})
+		} else if errors.Is(err, exec.ErrDot) && in.workdir != "" {
+			// Found through a relative PATH entry: LookPath hands back the relative
+			// path along with ErrDot, so probe it anyway, resolved like the entries.
+			cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, p), via: fmt.Sprintf("a relative PATH entry (the bare DIRECTOR_BIN name %q was found through it)", v)})
 		}
 	}
 	for _, dir := range in.pathDirs {
@@ -448,19 +437,23 @@ func lateWriteChecks(scan []projectSchema) []check {
 	return out
 }
 
-// logReadChecks reports the logs the checks above could not read whole: a log
-// that cannot be read at all, and one with lines that do not parse (a truncated
-// append, a hand edit). Doctor reads such a log line by line and uses the lines
-// that parse, but the verbs that fold it (render, brief, show, the SessionStart
-// digest) refuse it, which is worth a line of its own.
+// logReadChecks reports what the scan could not read whole: a walk that failed, a
+// log whose read stopped early, and a log with lines that do not parse (a
+// truncated append, a hand edit). Doctor uses the lines that parse, but the verbs
+// that fold a log (render, brief, show, the SessionStart digest) refuse it, which
+// is worth a line of its own.
 func logReadChecks(scan []projectSchema) []check {
 	var out []check
 	for _, p := range scan {
-		switch {
-		case p.readErr != nil:
+		if p.walkMsg != "" {
+			out = append(out, check{"log lines", levelWarn, p.walkMsg + ": the schema checks here are incomplete"})
+			continue
+		}
+		if p.readErr != nil {
 			out = append(out, check{"log lines", levelWarn, fmt.Sprintf(
-				"cannot read the log of %s (%v): its events are not in the schema checks here", p.key, p.readErr)})
-		case p.badLines > 0:
+				"cannot read the log of %s (%v): the schema checks here use only what was read before it stopped", p.key, p.readErr)})
+		}
+		if p.badLines > 0 {
 			out = append(out, check{"log lines", levelWarn, fmt.Sprintf(
 				"%s has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief and show cannot read this log until the bad line is repaired or removed",
 				p.key, p.badLines, p.firstBad)})
@@ -513,15 +506,25 @@ func copiesChecks(in doctorInputs) []check {
 	}
 	// Only a plugin that carries Director's marker is Director's copy; a foreign
 	// director.js in OpenCode's plugin dir is not ours to compare.
-	if in.opencodePlugin != "" && in.hooksDir != "" && install.OpenCodePluginPresent(in.opencodePlugin) {
-		f, err := install.OpenCodePluginFile(in.opencodePlugin, in.hooksDir)
-		out = append(out, add([]install.File{f}, err)...)
+	if in.opencodePlugin != "" && in.hooksDir != "" {
+		present, perr := install.OpenCodePluginPresent(in.opencodePlugin)
+		switch {
+		case perr != nil:
+			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", in.opencodePlugin, perr)})
+		case present:
+			f, err := install.OpenCodePluginFile(in.opencodePlugin, in.hooksDir)
+			out = append(out, add([]install.File{f}, err)...)
+		}
 	}
 	for _, f := range want {
+		// Absent means nothing at the path: a symlink whose target is gone is a
+		// copy that exists and cannot be read, which ReadFile alone reports as
+		// not-exist.
+		if _, lerr := os.Lstat(f.Path); os.IsNotExist(lerr) {
+			continue
+		}
 		have, err := os.ReadFile(f.Path)
 		switch {
-		case os.IsNotExist(err):
-			continue
 		case err != nil:
 			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", f.Path, err)})
 		case !bytes.Equal(have, f.Data):
@@ -543,18 +546,36 @@ func copiesChecks(in doctorInputs) []check {
 // say.
 func mutesCheck(in doctorInputs) (check, bool) {
 	now := in.clock()
-	since, byReason, total := countMutes(hook.HealthLogPath(in.hub), now)
-	markers := countMuteMarkers(filepath.Join(in.hub, "sessions"))
-	if total == 0 && markers == 0 {
+	logPath, sessions := hook.HealthLogPath(in.hub), filepath.Join(in.hub, "sessions")
+	since, byReason, total, logErr := countMutes(logPath, now)
+	markers, markerErr := countMuteMarkers(sessions)
+	// A count that could not be made says so, as a warning, instead of reading as
+	// zero.
+	level := levelOK
+	var problems []string
+	if logErr != nil {
+		problems = append(problems, fmt.Sprintf("cannot read %s (%v): muted starts are not counted.", logPath, logErr))
+	}
+	if markerErr != nil {
+		problems = append(problems, fmt.Sprintf("cannot list %s (%v): Codex mute markers are not counted.", sessions, markerErr))
+	}
+	if len(problems) > 0 {
+		level = levelWarn
+	}
+	if total == 0 && markers == 0 && len(problems) == 0 {
 		return check{}, false
 	}
 	markerText := ""
 	if markers > 0 {
 		markerText = fmt.Sprintf("%d Codex mute marker(s) are kept under %s (empty files; safe to delete when no headless Codex run is in progress).",
-			markers, filepath.Join(in.hub, "sessions")+string(filepath.Separator))
+			markers, sessions+string(filepath.Separator))
 	}
 	if total == 0 {
-		return check{"mutes", levelOK, markerText}, true
+		parts := problems
+		if markerText != "" {
+			parts = append([]string{markerText}, problems...)
+		}
+		return check{"mutes", level, strings.Join(parts, " ")}, true
 	}
 	type reasonCount struct {
 		reason string
@@ -579,21 +600,28 @@ func mutesCheck(in doctorInputs) (check, bool) {
 	if markerText != "" {
 		detail += " " + markerText
 	}
-	return check{"mutes", levelOK, detail}, true
+	if len(problems) > 0 {
+		detail += " " + strings.Join(problems, " ")
+	}
+	return check{"mutes", level, detail}, true
 }
 
 // countMutes reads the tail of the health log at path and counts the muted
 // SessionStart lines by reason from since, the later of now-mutesWindow and the
-// oldest line read. A missing or unreadable log counts nothing.
-func countMutes(path string, now time.Time) (since time.Time, byReason map[string]int, total int) {
+// oldest line read. A log that is not there counts nothing; one that cannot be
+// read is an error.
+func countMutes(path string, now time.Time) (since time.Time, byReason map[string]int, total int, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return time.Time{}, nil, 0
+		if absent(path, err) {
+			return time.Time{}, nil, 0, nil
+		}
+		return time.Time{}, nil, 0, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return time.Time{}, nil, 0
+		return time.Time{}, nil, 0, err
 	}
 	truncated := info.Size() > mutesTailBytes
 	if truncated {
@@ -603,17 +631,21 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 		// record of the tail stays; otherwise the cut is inside a record, and the
 		// partial one goes with its newline.
 		if _, err := f.Seek(info.Size()-mutesTailBytes-1, io.SeekStart); err != nil {
-			return time.Time{}, nil, 0
+			return time.Time{}, nil, 0, err
 		}
 	}
-	data, err := io.ReadAll(f)
+	// Read at most the tail and one byte before it, so an append that lands
+	// meanwhile cannot grow the read; the cap can then end inside a record, and a
+	// record always ends with a newline, so what follows the last one is dropped.
+	data, err := io.ReadAll(io.LimitReader(f, mutesTailBytes+1))
 	if err != nil {
-		return time.Time{}, nil, 0
+		return time.Time{}, nil, 0, err
 	}
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
 	if truncated {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
-			return time.Time{}, nil, 0
+			return time.Time{}, nil, 0, nil
 		}
 		data = data[i+1:]
 	}
@@ -626,8 +658,8 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 	var oldest time.Time
 	for _, line := range strings.Split(string(data), "\n") {
 		at, ev, detail, ok := hook.ParseHealthLine(line)
-		if !ok {
-			continue
+		if !ok || at.After(now) {
+			continue // a record dated after now is not evidence of the past week, nor of how far back the log goes
 		}
 		if oldest.IsZero() || at.Before(oldest) {
 			oldest = at
@@ -637,7 +669,7 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 		}
 	}
 	if oldest.IsZero() {
-		return time.Time{}, nil, 0
+		return time.Time{}, nil, 0, nil
 	}
 	since = now.Add(-mutesWindow)
 	if oldest.After(since) {
@@ -650,15 +682,16 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 			total++
 		}
 	}
-	return since, byReason, total
+	return since, byReason, total, nil
 }
 
 // countMuteMarkers counts the Codex mute markers (`<sid>.muted`, empty files)
-// kept under the sessions directory.
-func countMuteMarkers(dir string) int {
+// kept under the sessions directory. No directory is no markers; one that cannot
+// be listed is an error.
+func countMuteMarkers(dir string) (int, error) {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
+	if err != nil && !absent(dir, err) {
+		return 0, err
 	}
 	n := 0
 	for _, e := range entries {
@@ -666,5 +699,5 @@ func countMuteMarkers(dir string) int {
 			n++
 		}
 	}
-	return n
+	return n, nil
 }

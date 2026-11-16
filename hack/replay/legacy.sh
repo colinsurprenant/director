@@ -94,8 +94,13 @@
 # only inside "## handoffs", and in a brief only inside a project's "where we are"
 # section. A project's CHARTER text sits between "## outlook" and "## where we
 # are" and is verbatim user text (it may hold headings and marker-shaped lines);
-# the script counts its lines from the hub copy's CHARTER.md, the way brief.go
-# writes it, and passes exactly that many lines through untouched.
+# hack/replay/briefframe counts its lines from the hub copy's CHARTER.md the way
+# brief.go writes it (Go's strings.TrimSpace, not a shell character class), and
+# the script passes exactly that many lines through untouched. The same helper
+# refuses a hub where an event's workstream name holds a newline (schema 1 allows
+# it): the name is printed raw in the digest and the brief and could forge the
+# lines the rewrites walk, so WO2 mode fails, naming the project, before
+# anything is rewritten.
 # Every other file (render --json, show --json, the manifests, every stderr, exit
 # code and command line) must stay byte-identical. An old file transformed by the
 # rules above must equal the new file; if it does not, the first differing lines
@@ -165,6 +170,7 @@ done
 script_dir=$(abs_dir "$(dirname -- "$self")") || die "cannot resolve the script's directory"
 [ -f "$script_dir/handoffids/main.go" ] || die "the helper source $script_dir/handoffids/main.go is missing"
 [ -f "$script_dir/agelines/main.go" ] || die "the helper source $script_dir/agelines/main.go is missing"
+[ -f "$script_dir/briefframe/main.go" ] || die "the helper source $script_dir/briefframe/main.go is missing"
 command -v go >/dev/null 2>&1 || die "the go toolchain is needed to build the JSON helpers in $script_dir"
 
 hub_in=$(abs_dir "$1") || die "hub '$1' is not a directory"
@@ -197,6 +203,8 @@ mkdir -- "$hub" "$out" "$home" "$cwd" "$work/bin" "$work/ids"
 	die "cannot build the JSON helper $script_dir/handoffids"
 (cd -- "$script_dir/agelines" && go build -o "$work/bin/agelines" .) ||
 	die "cannot build the age-line helper $script_dir/agelines"
+(cd -- "$script_dir/briefframe" && go build -o "$work/bin/briefframe" .) ||
+	die "cannot build the brief-frame helper $script_dir/briefframe"
 
 # A dangling symlink has no identity to resolve and no content to replay: say so
 # instead of letting cp fail halfway or skip it.
@@ -437,6 +445,18 @@ pass() {
 	echo "$which: $dirs projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown ($total_lines handoff lines in the logs, $total_reused reused ids of any type)"
 }
 
+# WO2 mode rewrites lines of the digest and the brief, so before any of that it
+# needs the frame of every brief (how many lines each project's CHARTER text
+# holds, counted as brief.go counts them) and a hub whose workstream names cannot
+# forge lines of it. briefframe refuses a hub with a newline in a workstream name,
+# naming the project: the permitted deltas cannot be asserted for it.
+if [ "$mode" = wo2 ]; then
+	"$work/bin/briefframe" "$hub/projects" >"$work/charterlines.tsv" ||
+		die "--mode wo2 cannot assert the permitted deltas for this hub (see above); --mode zero asserts no difference at all"
+	[ "$(wc -l <"$work/charterlines.tsv" | tr -d ' ')" = "${#keys[@]}" ] ||
+		die "briefframe listed a different number of projects than the replay discovered"
+fi
+
 echo "hub copy: ${#keys[@]} projects from $hub_in"
 pass old "$old_bin"
 pass new "$new_bin"
@@ -489,19 +509,6 @@ expect_marker() {
 		}
 		END { print n > countfile }
 	' "$1" >"$2"
-}
-
-# charter_line_count <key> — how many lines the outlook block of a project's brief
-# holds, worked out from the project's CHARTER.md in the hub copy the way brief.go
-# writes it: the file read whole, trailing newlines trimmed, and one stub line when
-# what is left is blank or the file cannot be read.
-charter_line_count() {
-	local f="$hub/projects/$1/CHARTER.md" text
-	if text=$(cat -- "$f" 2>/dev/null) && [ -n "${text//[[:space:]]/}" ]; then
-		printf '%s\n' "$text" | wc -l | tr -d ' '
-	else
-		echo 1
-	fi
 }
 
 # expect_brief <old file> <expected file> <1 for the hub-wide brief> <age lines
@@ -586,14 +593,10 @@ verdict_wo2() {
 		fi
 	done
 
-	# The number of CHARTER lines in each project's brief, from the hub copy (see
-	# charter_line_count), so the brief's frame can be walked without reading
+	# The number of CHARTER lines in each project's brief came from briefframe,
+	# before the passes ran, so the brief's frame can be walked without reading
 	# CHARTER text as structure.
 	local charter_file="$work/charterlines.tsv"
-	: >"$charter_file"
-	for key in "${keys[@]}"; do
-		printf '%s\t%s\n' "$key" "$(charter_line_count "$key")" >>"$charter_file"
-	done
 
 	# Both passes must hold the same relative paths. (File names are built from
 	# project keys, which the CLI restricts to [A-Za-z0-9._-], and ULIDs, so a

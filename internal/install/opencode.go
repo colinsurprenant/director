@@ -188,18 +188,28 @@ func opencodeInstallPresent() bool {
 	if err != nil {
 		return false
 	}
-	return OpenCodePluginPresent(pluginPath)
+	present, _ := OpenCodePluginPresent(pluginPath) // the read error is for doctor; reclaim fails open
+	return present
 }
 
 // OpenCodePluginPresent reports whether path holds a Director-managed plugin
 // file (exists AND carries the managed marker) — the shared probe behind
-// opencodeInstallPresent and `director doctor`.
-func OpenCodePluginPresent(path string) bool {
+// opencodeInstallPresent and `director doctor`. A path with nothing at it is
+// (false, nil). A file that exists but cannot be read is (false, err): without
+// reading it nothing can be said of it, and a caller that reports on the install
+// (doctor) must not let it vanish. A symlink whose target is gone counts as
+// existing, so it is an error too.
+func OpenCodePluginPresent(path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		if os.IsNotExist(err) {
+			if _, lerr := os.Lstat(path); os.IsNotExist(lerr) {
+				return false, nil
+			}
+		}
+		return false, err
 	}
-	return bytes.Contains(data, []byte(opencodeManagedMarker))
+	return bytes.Contains(data, []byte(opencodeManagedMarker)), nil
 }
 
 // writeOpenCodePlugin materializes the embedded plugin at pluginPath with the

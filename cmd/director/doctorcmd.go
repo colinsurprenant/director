@@ -539,7 +539,15 @@ func copilotDocumentDrift(path string) string {
 // The plugin's SHAPE is checked first, because nothing downstream matters when
 // the host refuses to load it: see opencodePluginShapeFailure.
 func opencodeHooksCheck(in doctorInputs) (check, bool) {
-	if !install.OpenCodePluginPresent(in.opencodePlugin) {
+	present, perr := install.OpenCodePluginPresent(in.opencodePlugin)
+	if perr != nil {
+		// A plugin file that exists and cannot be read must not vanish from the
+		// report: whether it is Director's, and whether OpenCode can load it, is
+		// unknown.
+		return check{"opencode hooks", levelWarn, fmt.Sprintf(
+			"cannot read %s (%v): Director cannot tell whether its OpenCode plugin is installed there or whether OpenCode can load it", in.opencodePlugin, perr)}, true
+	}
+	if !present {
 		return check{}, false
 	}
 	data, readErr := os.ReadFile(in.opencodePlugin)

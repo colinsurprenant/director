@@ -435,3 +435,47 @@ func TestUninstallOpenCodeSparesSharedWhenDefaultInstallPresent(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenCodePluginPresentReportsWhatItCannotRead: nothing at the path is
+// (false, nil); a managed plugin is (true, nil) and a file without the marker
+// (false, nil); a file that exists but cannot be read, or a symlink whose target
+// is gone, is (false, err) so that a caller reporting on the install (doctor)
+// does not let it vanish.
+func TestOpenCodePluginPresentReportsWhatItCannotRead(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	check := func(label, path string, wantPresent, wantErr bool) {
+		t.Helper()
+		present, err := OpenCodePluginPresent(path)
+		if present != wantPresent || (err != nil) != wantErr {
+			t.Errorf("%s: OpenCodePluginPresent = (%v, %v), want present=%v error=%v", label, present, err, wantPresent, wantErr)
+		}
+	}
+	check("empty path", "", false, false)
+	check("missing", filepath.Join(dir, "missing.js"), false, false)
+	check("managed", write("managed.js", "// "+opencodeManagedMarker+"\n"), true, false)
+	check("foreign", write("foreign.js", "export default {}\n"), false, false)
+
+	if runtime.GOOS == "windows" {
+		return // no symlinks or permission bits to exercise
+	}
+	dangling := filepath.Join(dir, "dangling.js")
+	if err := os.Symlink(filepath.Join(dir, "gone.js"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	check("dangling symlink", dangling, false, true)
+	if os.Geteuid() != 0 {
+		unreadable := write("unreadable.js", "// "+opencodeManagedMarker+"\n")
+		if err := os.Chmod(unreadable, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(unreadable, 0o644) })
+		check("unreadable", unreadable, false, true)
+	}
+}

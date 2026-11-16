@@ -248,8 +248,8 @@ func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
 			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 0, no stdout, %q", s.args, code, out, errOut, s.want)
 		}
 	}
-	if entries, _ := os.ReadDir(r.hub); len(entries) != 0 {
-		t.Errorf("the stubs wrote into the hub: %v", entries)
+	if got := dirNames(t, r.hub); len(got) != 0 { // dirNames fails the test on a ReadDir error
+		t.Errorf("the stubs wrote into the hub: %v", got)
 	}
 	if got := dirNames(t, filepath.Join(r.repo, ".director")); !reflect.DeepEqual(got, stateBefore) {
 		t.Errorf("the stubs changed the checkout's .director/: %v, was %v", got, stateBefore)

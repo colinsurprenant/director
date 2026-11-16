@@ -279,7 +279,11 @@ func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
 			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 0, no stdout, %q", c.args, code, out, errOut, c.want)
 		}
 	}
-	if entries, _ := os.ReadDir(h.hub); len(entries) != 0 {
+	entries, err := os.ReadDir(h.hub)
+	if err != nil {
+		t.Fatalf("read the hub: %v", err)
+	}
+	if len(entries) != 0 {
 		t.Errorf("the retired verbs wrote into the hub: %v", entries)
 	}
 	if _, err := os.Stat(filepath.Join(h.repo, ".director")); !os.IsNotExist(err) {
