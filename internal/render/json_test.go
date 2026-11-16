@@ -319,3 +319,38 @@ func TestJSONDoesNotHTMLEscape(t *testing.T) {
 		t.Errorf("JSON is not two-space indented with a trailing newline:\n%s", one)
 	}
 }
+
+// TestProjectionJSONNewerSchemaEvents is C17(b) for the JSON: newer_schema_events
+// carries the projection's count and is absent when the count is zero, so the
+// envelope of a log this build fully understands is byte-identical to what it
+// was; the envelope's schema_version stays 1.
+func TestProjectionJSONNewerSchemaEvents(t *testing.T) {
+	a, b, c := mint(t), mint(t), mint(t)
+	events := []event.Event{
+		handoffEvent(a, "ws1", "ordinary"),
+		{ID: b, SchemaVersion: 3, Type: event.KindDecision, Workstream: "ws1", Body: "newer"},
+		{ID: c, SchemaVersion: 4, Type: event.KindNote, Workstream: "ws1", Body: "newer still"},
+	}
+	out, err := ProjectionJSON(Fold(events), "widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["newer_schema_events"] != float64(2) {
+		t.Errorf("newer_schema_events = %v, want 2:\n%s", got["newer_schema_events"], out)
+	}
+	if got["schema_version"] != float64(JSONSchemaVersion) || JSONSchemaVersion != 1 {
+		t.Errorf("the envelope version must stay 1 (additive field), got %v", got["schema_version"])
+	}
+
+	clean, err := ProjectionJSON(Fold(events[:1]), "widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(clean), "newer_schema_events") {
+		t.Errorf("the field must be omitted when the count is zero:\n%s", clean)
+	}
+}

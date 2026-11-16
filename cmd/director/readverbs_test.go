@@ -1,0 +1,343 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/id"
+	"github.com/colinsurprenant/director/internal/identity"
+)
+
+// readverbs_test.go covers the read-side surface of the identity redesign at the
+// CLI seam: the open-items flags (C25, C32, the checkout-dependent parts of
+// C19), the retired verbs and the status alias (C18), show's first two lines
+// (C29) and the newer-schema surfaces of render (C17(b)).
+
+// roBase is day 0 of the fixtures: ids are minted at roBase+N days.
+var roBase = time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+
+func roID(t *testing.T, day int) string {
+	t.Helper()
+	s, err := id.NewAt(roBase.Add(time.Duration(day) * 24 * time.Hour))
+	if err != nil {
+		t.Fatalf("mint id at day %d: %v", day, err)
+	}
+	return s
+}
+
+func roOpen(id, ws, body string) event.Event {
+	return event.Event{ID: id, SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: ws, Body: body}
+}
+
+func roHandoff(id, ws string, refs ...string) event.Event {
+	return event.Event{ID: id, SchemaVersion: event.SchemaV2, Type: event.KindHandoff, Workstream: ws, Refs: refs, Body: "position of " + ws}
+}
+
+func roNote(id, ws string, refs ...string) event.Event {
+	return event.Event{ID: id, SchemaVersion: event.SchemaV2, Type: event.KindNote, Workstream: ws, Refs: refs, Body: "note of " + ws}
+}
+
+// roRepo is a temp hub, a git repo with the cwd inside it, and the repo's
+// derived identity: the checkout default D is ws.ID and the log is ws.RepoKey's.
+type roRepo struct {
+	hub  string
+	repo string
+	ws   identity.Workstream
+}
+
+func newRORepo(t *testing.T) roRepo {
+	t.Helper()
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	repo := filepath.Join(t.TempDir(), "proj")
+	gitInitRepo(t, repo)
+	ws, err := identity.Resolve(repo)
+	if err != nil {
+		t.Fatalf("identity.Resolve: %v", err)
+	}
+	t.Chdir(repo)
+	return roRepo{hub: hub, repo: repo, ws: ws}
+}
+
+func (r roRepo) seed(t *testing.T, events ...event.Event) {
+	t.Helper()
+	writeRawLog(t, r.hub, r.ws.RepoKey, events...)
+}
+
+func runCLI(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	stdout, stderr = captureStreams(t, func() { code = run(args) })
+	return stdout, stderr, code
+}
+
+// TestC32OpenItemsFlagRules: any two of --workstream, --all and --closeout exit 2
+// with nothing on stdout; an empty --closeout or --workstream exits 2 with its
+// own message; --workstream "." is a literal name that lists (none); a stray
+// positional is refused rather than hiding a flag behind it.
+func TestC32OpenItemsFlagRules(t *testing.T) {
+	r := newRORepo(t)
+	r.seed(t, roOpen(roID(t, 1), r.ws.ID, "an item on the default"))
+
+	combos := [][]string{
+		{"--workstream", "a", "--all"},
+		{"--workstream", "a", "--closeout", "b"},
+		{"--all", "--closeout", "b"},
+		{"--workstream", "a", "--all", "--closeout", "b"},
+		{"--workstream", "", "--all"},
+		{"--closeout", "", "--all"},
+	}
+	for _, args := range combos {
+		out, errOut, code := runCLI(t, append([]string{"open-items"}, args...)...)
+		if code != 2 || out != "" || !strings.Contains(errOut, "open-items: --workstream, --all and --closeout cannot be combined\n") {
+			t.Errorf("open-items %v: exit %d stdout %q stderr %q, want exit 2, no stdout, the combination message", args, code, out, errOut)
+		}
+	}
+
+	out, errOut, code := runCLI(t, "open-items", "--closeout", "")
+	if code != 2 || out != "" || errOut != "open-items: --closeout needs a workstream name (\".\" means this checkout's default)\n" {
+		t.Errorf("--closeout \"\": exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "open-items", "--workstream", "")
+	if code != 2 || out != "" || errOut != "open-items: --workstream needs a name\n" {
+		t.Errorf("--workstream \"\": exit %d stdout %q stderr %q", code, out, errOut)
+	}
+	for _, empty := range []string{"--closeout=", "--workstream="} {
+		if _, _, code := runCLI(t, "open-items", empty); code != 2 {
+			t.Errorf("%s: exit %d, want 2", empty, code)
+		}
+	}
+
+	out, errOut, code = runCLI(t, "open-items", "--workstream", ".")
+	if code != 0 || out != "(none)\n" || errOut != "" {
+		t.Errorf("--workstream .: exit %d stdout %q stderr %q, want a literal name listing (none)", code, out, errOut)
+	}
+	if _, errOut, code := runCLI(t, "open-items", "--all", "stray"); code != 2 || !strings.Contains(errOut, "usage: director open-items") {
+		t.Errorf("a positional after the flags: exit %d stderr %q, want exit 2 and the usage line", code, errOut)
+	}
+	// The bare form and --all=false keep their meaning.
+	if out, _, code := runCLI(t, "open-items"); code != 0 || !strings.Contains(out, "an item on the default") {
+		t.Errorf("bare open-items: exit %d stdout %q", code, out)
+	}
+}
+
+// TestC25OpenItemsAllListsEveryTag: --all lists every open item of the project
+// whatever its workstream, `<ULID> [<tag>] [risk:escalate] <body>`, in ULID order,
+// and skips what is resolved.
+func TestC25OpenItemsAllListsEveryTag(t *testing.T) {
+	r := newRORepo(t)
+	a, b, c, resolved, marker := roID(t, 1), roID(t, 2), roID(t, 3), roID(t, 4), roID(t, 5)
+	esc := roOpen(b, "wsb", "needs a human")
+	esc.Risk = event.RiskEscalate
+	r.seed(t,
+		roOpen(c, r.ws.ID, "on the default"),
+		roOpen(a, "wsa", "first"),
+		esc,
+		roOpen(resolved, "wsd", "already handled"),
+		event.Event{ID: marker, SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "wsd", Refs: []string{resolved}},
+	)
+	out, errOut, code := runCLI(t, "open-items", "--all")
+	want := a + " [wsa] first\n" + b + " [wsb] [risk:escalate] needs a human\n" + c + " [" + r.ws.ID + "] on the default\n"
+	if code != 0 || out != want || errOut != "" {
+		t.Errorf("open-items --all: exit %d stderr %q stdout\n%s\nwant\n%s", code, errOut, out, want)
+	}
+}
+
+// TestC19CloseoutDefaultAndCheckouts: --closeout . resolves this checkout's
+// default and prints its name, the default-count line appears for another
+// target, and the same log read from a linked worktree (a different default)
+// treats the main checkout's default as an ordinary former name under the class-F
+// quota. The classes, quotas and window arithmetic are pinned in internal/render;
+// this is the part that depends on the checkout.
+func TestC19CloseoutDefaultAndCheckouts(t *testing.T) {
+	r := newRORepo(t)
+	d := r.ws.ID
+	dh := roID(t, 1)
+	moved := roID(t, 10)
+	ownItem := roID(t, 11)
+	mainItem := roID(t, 12)
+	r.seed(t,
+		roHandoff(dh, d),
+		roOpen(mainItem, d, "left on the main default"),
+		roNote(moved, "feature-x", dh),
+		roHandoff(roID(t, 10), "feature-x"),
+		roOpen(ownItem, "feature-x", "own item of the line"),
+	)
+
+	// From the main checkout (D = d): the line's former name is D, which is not
+	// shown, the window starts at D's first event, and D's items are only counted.
+	out, errOut, code := runCLI(t, "open-items", "--closeout", "feature-x")
+	if code != 0 || errOut != "" {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	wantTail := "(1 open item(s) on this checkout's default [" + d + "], not listed: director open-items --workstream " + d + ")\n"
+	if !strings.HasPrefix(out, "## open items on [feature-x]\n"+ownItem+" own item of the line\n") ||
+		!strings.Contains(out, "former names none; other workstreams' items since "+roBase.Add(24*time.Hour).Format("2006-01-02")+"\n") ||
+		!strings.HasSuffix(out, wantTail) || strings.Contains(out, "left on the main default\n") {
+		t.Errorf("closeout from the main checkout:\n%s", out)
+	}
+
+	// --closeout . is D: the header carries the resolved name, no default-count
+	// line (D is the target), and the window comes from D's first event.
+	out, _, code = runCLI(t, "open-items", "--closeout", ".")
+	if code != 0 || !strings.HasPrefix(out, "## open items on ["+d+"]\n"+mainItem+" left on the main default\n") ||
+		strings.Contains(out, "open item(s) on this checkout's default") ||
+		!strings.Contains(out, ownItem+" [feature-x] own item of the line\n") {
+		t.Errorf("closeout .: exit %d\n%s", code, out)
+	}
+
+	// From a linked worktree the default is another name, and the main default is
+	// an ordinary former name: its item is class F.
+	wt := filepath.Join(t.TempDir(), "proj-feature")
+	gitRun(t, r.repo, "worktree", "add", "-q", "-b", "feature", wt)
+	other, err := identity.Resolve(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.RepoKey != r.ws.RepoKey || other.ID == d {
+		t.Fatalf("setup: the worktree must share the repo key and differ in default (%q vs %q)", other.ID, d)
+	}
+	t.Chdir(wt)
+	out, errOut, code = runCLI(t, "open-items", "--closeout", "feature-x")
+	if code != 0 || errOut != "" {
+		t.Fatalf("exit %d stderr %q", code, errOut)
+	}
+	if !strings.Contains(out, "former names ["+d+"];") || !strings.Contains(out, mainItem+" ["+d+"] left on the main default\n") {
+		t.Errorf("from another checkout the main default is a plain former name with its items in class F:\n%s", out)
+	}
+	if out, _, _ := runCLI(t, "open-items", "--closeout", "."); !strings.HasPrefix(out, "## open items on ["+other.ID+"]\n") {
+		t.Errorf("--closeout . from the worktree must resolve ITS default %s:\n%s", other.ID, out)
+	}
+}
+
+// TestC18RetiredVerbsAndStatusAlias: register, heartbeat and done each print
+// their one line on stderr, exit 0 and write nothing, with any arguments;
+// status prints its deprecation line on stderr and is otherwise brief, byte for
+// byte on stdout and in the exit code, --project included.
+func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
+	r := newRORepo(t)
+	stateBefore := dirNames(t, filepath.Join(r.repo, ".director")) // what identity resolution left at setup
+	stubs := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"register"}, "director register is retired: session presence is automatic now; nothing to do\n"},
+		{[]string{"heartbeat"}, "director heartbeat is retired: session presence is automatic now; nothing to do\n"},
+		{[]string{"done"}, "director done is retired: close out a finished workstream with /director:complete <workstream>\n"},
+		{[]string{"done", "--workstream", "some-sibling"}, "director done is retired: close out a finished workstream with /director:complete <workstream>\n"},
+		{[]string{"register", "--bogus"}, "director register is retired: session presence is automatic now; nothing to do\n"},
+	}
+	for _, s := range stubs {
+		out, errOut, code := runCLI(t, s.args...)
+		if code != 0 || out != "" || errOut != s.want {
+			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 0, no stdout, %q", s.args, code, out, errOut, s.want)
+		}
+	}
+	if entries, _ := os.ReadDir(r.hub); len(entries) != 0 {
+		t.Errorf("the stubs wrote into the hub: %v", entries)
+	}
+	if got := dirNames(t, filepath.Join(r.repo, ".director")); !reflect.DeepEqual(got, stateBefore) {
+		t.Errorf("the stubs changed the checkout's .director/: %v, was %v", got, stateBefore)
+	}
+
+	// status == brief on stdout and exit code, with only the deprecation line added.
+	const deprecated = "director status is deprecated and now runs director brief (per project: director render)\n"
+	r.seed(t, roHandoff(roID(t, 1), "ws1"), roOpen(roID(t, 2), "ws1", "carried"))
+	for _, args := range [][]string{
+		nil,
+		{"--project", r.ws.RepoKey},
+		{"--project", "no-such-project"},
+		{"--project", "../escape"},
+		{"--bogus"},
+	} {
+		bOut, bErr, bCode := runCLI(t, append([]string{"brief"}, args...)...)
+		sOut, sErr, sCode := runCLI(t, append([]string{"status"}, args...)...)
+		if sOut != bOut || sCode != bCode {
+			t.Errorf("status %v: exit %d stdout %q; brief: exit %d stdout %q (must match)", args, sCode, sOut, bCode, bOut)
+		}
+		if !strings.HasPrefix(sErr, deprecated) || strings.TrimPrefix(sErr, deprecated) != bErr {
+			t.Errorf("status %v stderr = %q, want the deprecation line then brief's stderr %q", args, sErr, bErr)
+		}
+	}
+	if out, _, code := runCLI(t, "status"); code != 0 || !strings.HasPrefix(out, "# director brief — all projects\n") {
+		t.Errorf("bare status must print the all-projects brief, got exit %d:\n%s", code, out)
+	}
+}
+
+// TestC29ShowFirstTwoLinesForAHandoff pins the contract the read-receipt hook
+// matches: whatever else `show` prints, a handoff's first line starts with its
+// ULID and `handoff`, and its second line is `workstream: <name>`.
+func TestC29ShowFirstTwoLinesForAHandoff(t *testing.T) {
+	r := newRORepo(t)
+	root, tagged, child := roID(t, 1), roID(t, 2), roID(t, 3)
+	tag := roHandoff(tagged, "ws-alpha", root)
+	tag.Area = "area-x"
+	tag.TS = "2026-09-02T12:00:00Z"
+	r.seed(t, roHandoff(root, "ws-alpha"), tag, roHandoff(child, "ws-alpha", tagged))
+	for _, h := range []struct{ id, ws, first string }{
+		{root, "ws-alpha", root + " handoff"},
+		{tagged, "ws-alpha", tagged + " handoff"},
+		{child, "ws-alpha", child + " handoff"},
+	} {
+		out, errOut, code := runCLI(t, "show", h.id)
+		if code != 0 || errOut != "" {
+			t.Fatalf("show %s: exit %d stderr %q", h.id, code, errOut)
+		}
+		ls := strings.Split(out, "\n")
+		if !strings.HasPrefix(ls[0], h.first) || ls[1] != "workstream: "+h.ws {
+			t.Errorf("show %s: first two lines = %q, %q; want %q… then %q", h.id, ls[0], ls[1], h.first, "workstream: "+h.ws)
+		}
+	}
+}
+
+// TestC17bRenderSurfacesNewerSchema: with a schema-3 event in the log, the
+// digest carries the line right after the heading and the JSON carries
+// newer_schema_events, through the CLI; the manifest is unchanged.
+func TestC17bRenderSurfacesNewerSchema(t *testing.T) {
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	const project = "widget"
+	writeRawLog(t, hub, project,
+		event.Event{ID: roID(t, 1), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws", Body: "ordinary"},
+		event.Event{ID: roID(t, 2), SchemaVersion: 3, Type: event.KindDecision, Workstream: "ws", Body: "from a newer binary"},
+	)
+	out, errOut, code := runCLI(t, "render", "--project", project)
+	if code != 0 || errOut != "" {
+		t.Fatalf("render: exit %d stderr %q", code, errOut)
+	}
+	if !strings.HasPrefix(out, "# director render — widget\n⚠ 1 event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n\n## open-items\n") {
+		t.Errorf("digest:\n%s", out)
+	}
+	jsonOut, _, code := runCLI(t, "render", "--json", "--project", project)
+	if code != 0 || !strings.Contains(jsonOut, "\"newer_schema_events\": 1") || !strings.Contains(jsonOut, "\"schema_version\": 1,") {
+		t.Errorf("render --json: exit %d\n%s", code, jsonOut)
+	}
+	if _, _, code := runCLI(t, "render", "--verify", "--project", project); code != 0 {
+		t.Errorf("render --verify over a newer-schema log: exit %d", code)
+	}
+	// A log with no newer event has neither.
+	writeRawLog(t, hub, "plain", event.Event{ID: roID(t, 1), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws", Body: "ordinary"})
+	plain, _, _ := runCLI(t, "render", "--project", "plain")
+	plainJSON, _, _ := runCLI(t, "render", "--json", "--project", "plain")
+	if strings.Contains(plain, "newer director") || strings.Contains(plainJSON, "newer_schema_events") {
+		t.Errorf("a log with no newer event must show neither:\n%s\n%s", plain, plainJSON)
+	}
+}
+
+// dirNames lists a directory's entry names, sorted.
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}

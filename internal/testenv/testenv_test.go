@@ -42,6 +42,7 @@ var pinned = []string{
 // notCleared names every variable the code reads that Clear leaves alone, and why.
 var notCleared = map[string]string{
 	"DIRECTOR_HUB": "every test that needs a hub sets it; clearing it would send a test that forgets to $HOME/.director",
+	"PATH":         "the tests that run git and the built binary need it; doctor reads it only to list the directories whose `director` it would probe, and a test that reaches doctorInputsFromEnv stubs both that list and the probe (doctorPathDirs, doctorDirectorVersion), so no test depends on its value",
 }
 
 func TestClearUnsetsExactlyThePinnedList(t *testing.T) {

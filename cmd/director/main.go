@@ -68,18 +68,16 @@ func run(args []string) int {
 		return runResolve(rest)
 	case "promote":
 		return runPromote(rest)
-	case "register": // fleet lifecycle (hook-emitted)
-		return runRegister(rest)
-	case "heartbeat":
-		return runHeartbeat(rest)
-	case "done":
-		return runDone(rest)
+	case "register", "heartbeat": // retired: presence is automatic (retired.go)
+		return runRetiredPresence(verb)
+	case "done": // retired: close-out is /director:complete
+		return runRetiredDone()
 	case "render": // projections (Phase 4)
 		return runRender(rest)
 	case "brief":
 		return runBrief(rest)
-	case "status":
-		return runStatus(rest)
+	case "status": // deprecated alias of brief
+		return runStatusAlias(rest)
 	case "open-items":
 		return runOpenItems(rest)
 	case "show":
@@ -120,19 +118,15 @@ write path (model-emitted):
 projections:
   render      deterministic machine digest (+ --json, --verify, manifest)
   brief       human re-orientation view (the bigger picture)
-  status      one-line-per-workstream fleet cockpit
-  open-items  a workstream's unresolved open-items (ULID + body), for /complete
-              (default: current workstream; --workstream <id> targets a sibling)
+  open-items  unresolved open-items (ULID + body), for /complete
+              (default: current workstream; --workstream <ws> targets a sibling;
+              --all: every open item in the project; --closeout <ws>: <ws>'s
+              items plus possibly related ones; the three cannot be combined)
   show        one event in full by ULID — the pull path behind the digest's
               capped headlines (+ --json; --project targets another project)
 
-fleet lifecycle (hook-emitted):
-  register    create/refresh this workstream's fleet row
-  heartbeat   touch liveness
-  done        archive this session's row (--workstream <id>: all of a sibling's rows)
-
 adoption & install:
-  adopt       register an existing repo (identity + CHARTER stub + fleet row)
+  adopt       register an existing repo (identity + CHARTER stub)
   install     idempotent merge of Director hooks into settings.json
               (--codex: Codex's hooks.json + $director-* agent skills;
                --opencode: managed plugin + /director-* custom commands;

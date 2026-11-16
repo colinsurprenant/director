@@ -35,7 +35,7 @@ import (
 //   - open-set, each line date-tagged, with risk:escalate marked (ULID order)
 //   - the resume stack per workstream, each line date-tagged (sorted by
 //     workstream key, then ULID within a workstream — normally one line per
-//     workstream, more when parallel sessions left un-consolidated positions)
+//     workstream, more when parallel sessions left several positions live)
 //   - active decisions (ULID order)
 //
 // Empty sections still print their header with a "(none)" line so the absence of
@@ -116,6 +116,13 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# director render — %s\n", repoKey)
+	// A log written by a newer director folds by the nearest rules this build
+	// knows, so the view may be missing a rule only that binary has. Said right
+	// under the heading, and only when there is something to say: with none the
+	// digest is byte-identical to what it was.
+	if proj.NewerSchema > 0 {
+		fmt.Fprintf(&b, "⚠ %d event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n", proj.NewerSchema)
+	}
 
 	b.WriteString("\n## open-items\n")
 	if len(proj.OpenItems) == 0 {
@@ -139,13 +146,14 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 			for _, h := range stack {
 				fmt.Fprintf(&b, "- %s %s[%s] %s\n", h.ID, dateTag(h.TS), ws, headline(h.Body, handoffBodyRunes))
 			}
-			// Named only in the >1 state, so a legacy log's digest is
-			// byte-identical: repeated [ws] lines otherwise read as a duplicate
-			// render rather than as un-merged parallel positions. Same wording
-			// as the brief's marker (see writeProjectBrief) — one state, one
-			// sentence, whichever surface the reader is on.
+			// Named only in the >1 state, so a one-position digest is unchanged:
+			// repeated [ws] lines otherwise read as a duplicate render rather
+			// than as parallel positions, each live until something names it.
+			// The marker only reports the state; it prescribes nothing. Same
+			// wording as the brief's marker (see writeProjectBrief) — one state,
+			// one sentence, whichever surface the reader is on.
 			if len(stack) > 1 {
-				fmt.Fprintf(&b, "  (%d un-consolidated positions — parallel sessions; the next session's handoff consolidates them)\n", len(stack))
+				fmt.Fprintf(&b, "  (%d parallel positions on this workstream)\n", len(stack))
 			}
 		}
 	}

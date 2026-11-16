@@ -1,0 +1,704 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/hook"
+	"github.com/colinsurprenant/director/internal/id"
+	"github.com/colinsurprenant/director/internal/install"
+)
+
+// doctorchecks_test.go covers doctor checks 1-5 and 7 of §4.8 (binaries, late
+// schema-1 writes, copies, newer schema, mutes, the closing line) and C33. None
+// of it executes a `director`: the version probe is injected on every input, and
+// TestMain makes the real one panic.
+
+// checkNow is the doctor clock the tests share.
+var checkNow = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+
+const dayDur = 24 * time.Hour
+
+// idAgo mints an id minted `age` before checkNow.
+func idAgo(t *testing.T, age time.Duration) string {
+	t.Helper()
+	s, err := id.NewAt(checkNow.Add(-age))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func schemaEvent(id string, version int, ws string) event.Event {
+	return event.Event{ID: id, SchemaVersion: version, Type: event.KindNote, Workstream: ws, Body: "n"}
+}
+
+// checkInputs is a doctorInputs that carries only what the checks of
+// doctorchecks.go read: a temp hub, the fixed clock, and no probe, no PATH, no
+// copy directories (each of which skips its part of the check until a test sets
+// it).
+func checkInputs(t *testing.T) doctorInputs {
+	t.Helper()
+	return doctorInputs{hub: t.TempDir(), now: func() time.Time { return checkNow }}
+}
+
+func (in doctorInputs) withVersions(versions map[string]string) doctorInputs {
+	in.directorVersion = func(path string) string {
+		out, ok := versions[path]
+		if !ok {
+			panic("probe asked about a path the test did not list: " + path)
+		}
+		return out
+	}
+	return in
+}
+
+// fakeBinary writes an executable file named director into a new dir under t's
+// temp dir and returns the dir and the path. Its content is never run.
+func fakeBinary(t *testing.T) (dir, path string) {
+	t.Helper()
+	dir = t.TempDir()
+	path = filepath.Join(dir, "director")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, path
+}
+
+// hasFail reports whether any check is at fail level, the condition that makes a
+// doctor report unhealthy.
+func hasFail(checks []check) bool {
+	for _, c := range checks {
+		if c.level == levelFail {
+			return true
+		}
+	}
+	return false
+}
+
+func titled(checks []check, title string) []check {
+	var out []check
+	for _, c := range checks {
+		if c.title == title {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// --- 1. binaries ---
+
+func TestDoctorBinariesOldBinaryWithSchema2EventsFails(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	in := checkInputs(t)
+	dir, bin := fakeBinary(t)
+	in.pathDirs = []string{dir}
+	writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, 3*dayDur), event.SchemaV2, "ws"))
+	in = in.withVersions(map[string]string{bin: "director v1.23.0\n"})
+
+	got := titled(deepChecks(in), "binaries")
+	want := bin + " is v1.23.0, older than v1.24.0, and this hub holds schema-2 events: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it"
+	if len(got) != 1 || got[0].level != levelFail || got[0].detail != want {
+		t.Fatalf("binaries = %+v\nwant one fail: %s", got, want)
+	}
+	if !hasFail(got) {
+		t.Error("a fail-level binary must make the report unhealthy")
+	}
+}
+
+func TestDoctorBinariesOldBinaryWithoutSchema2EventsWarns(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	in := checkInputs(t)
+	dir, bin := fakeBinary(t)
+	in.pathDirs = []string{dir}
+	writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, 3*dayDur), event.SchemaV1, "ws"))
+	in = in.withVersions(map[string]string{bin: "director v1.20.1\n"})
+
+	got := titled(deepChecks(in), "binaries")
+	want := bin + " is v1.20.1, older than v1.24.0, and it will misread schema-2 events once they are written; upgrade it"
+	if len(got) != 1 || got[0].level != levelWarn || got[0].detail != want {
+		t.Fatalf("binaries = %+v\nwant one warn: %s", got, want)
+	}
+}
+
+func TestDoctorBinariesCurrentReleasesRaiseNothing(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	for _, out := range []string{
+		"director v1.24.0\n", "director v1.24.1\n", "director v2.0.0\n",
+		"director v1.24.0-0.20261101000000-abcdef123456+dirty\n", // a pseudo-version compares by its X.Y.Z
+	} {
+		in := checkInputs(t)
+		dir, bin := fakeBinary(t)
+		in.pathDirs = []string{dir}
+		writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+		in = in.withVersions(map[string]string{bin: out})
+		if got := titled(deepChecks(in), "binaries"); len(got) != 0 {
+			t.Errorf("%q: binaries = %+v, want nothing", out, got)
+		}
+	}
+}
+
+// TestDoctorBinariesUnverifiable: a dev build, unparseable output and no answer
+// at all warn with the same sentence, quoting what the probe returned.
+func TestDoctorBinariesUnverifiable(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	for _, out := range []string{"director dev\n", "what is this\n", "", "director v1.x\n"} {
+		in := checkInputs(t)
+		dir, bin := fakeBinary(t)
+		in.pathDirs = []string{dir}
+		in = in.withVersions(map[string]string{bin: out})
+		got := titled(deepChecks(in), "binaries")
+		want := fmt.Sprintf("%s reports %q: compatibility unverified (dev build, unparseable, or no answer in 2 s)", bin, strings.TrimSpace(out))
+		if len(got) != 1 || got[0].level != levelWarn || got[0].detail != want {
+			t.Errorf("%q: binaries = %+v\nwant one warn: %s", out, got, want)
+		}
+	}
+}
+
+// TestDoctorBinariesCandidates: every `director` on each PATH dir, the shim
+// fallback, and DIRECTOR_BIN from the environment and from settings.json are
+// probed, each real file once; a relative PATH entry and a candidate that is not
+// executable are not; and a nil probe skips the check altogether.
+func TestDoctorBinariesCandidates(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	in := checkInputs(t)
+	d1, b1 := fakeBinary(t)
+	d2, b2 := fakeBinary(t)
+	_, envBin := fakeBinary(t)
+	_, pinned := fakeBinary(t)
+	_, fallback := fakeBinary(t)
+	notExec := filepath.Join(t.TempDir(), "director")
+	if err := os.WriteFile(notExec, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "director")
+	if err := os.Symlink(b2, link); err != nil { // the shim fallback pointing at a PATH binary
+		t.Fatal(err)
+	}
+	in.directorBin, in.settingsDirectorBin = envBin, pinned
+	in.pathDirs = []string{d1, "", ".", "relative/dir", filepath.Dir(notExec), d2, t.TempDir() /* no director in it */}
+	in.binPath = link
+
+	var asked []string
+	in.directorVersion = func(path string) string {
+		asked = append(asked, path)
+		return "director v1.30.0\n"
+	}
+	deepChecks(in)
+	want := []string{envBin, pinned, b1, b2}
+	if fmt.Sprint(asked) != fmt.Sprint(want) {
+		t.Errorf("probed %v\nwant %v (env and pinned DIRECTOR_BIN, then PATH in order; the relative entries, the non-executable file and the symlink to an already probed binary are skipped)", asked, want)
+	}
+
+	in.binPath = fallback
+	asked = nil
+	deepChecks(in)
+	if want := []string{envBin, pinned, b1, b2, fallback}; fmt.Sprint(asked) != fmt.Sprint(want) {
+		t.Errorf("probed %v\nwant %v (the shim fallback is a candidate of its own)", asked, want)
+	}
+
+	in.directorVersion = nil
+	if got := titled(deepChecks(in), "binaries"); len(got) != 0 {
+		t.Errorf("a nil probe skips the check, got %+v", got)
+	}
+}
+
+// TestDoctorBinariesProbeIsBounded: the real probe returns what a binary printed,
+// and "" for one that never answers, within its (shortened) timeout. The script
+// is a temp file; no director is run.
+func TestDoctorBinariesProbeIsBounded(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	dir := t.TempDir()
+	ok := filepath.Join(dir, "answers")
+	if err := os.WriteFile(ok, []byte("#!/bin/sh\necho \"director v1.2.3\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hang := filepath.Join(dir, "hangs")
+	if err := os.WriteFile(hang, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fail := filepath.Join(dir, "fails")
+	if err := os.WriteFile(fail, []byte("#!/bin/sh\necho partial\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := versionProbeTimeout
+	t.Cleanup(func() { versionProbeTimeout = orig })
+
+	// A generous bound for the binaries that answer (a loaded race build can take
+	// a while to start a shell), a short one for the one that never does.
+	versionProbeTimeout = 20 * time.Second
+	if got := runDirectorVersion(ok); got != "director v1.2.3\n" {
+		t.Errorf("answering binary: %q", got)
+	}
+	if got := runDirectorVersion(fail); got != "" {
+		t.Errorf("failing binary: %q, want \"\"", got)
+	}
+	if got := runDirectorVersion(filepath.Join(dir, "missing")); got != "" {
+		t.Errorf("missing binary: %q, want \"\"", got)
+	}
+	versionProbeTimeout = 300 * time.Millisecond
+	start := time.Now()
+	if got := runDirectorVersion(hang); got != "" {
+		t.Errorf("hanging binary: %q, want \"\"", got)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the probe outlived its timeout: %v", took)
+	}
+}
+
+// --- 2. late schema-1 writes (C33) ---
+
+func TestDoctorLateSchema1Writes(t *testing.T) {
+	in := checkInputs(t)
+	first := idAgo(t, 20*dayDur) // the project's first schema-2 event
+	below := idAgo(t, 25*dayDur) // schema 1, below it: never late
+	late1 := idAgo(t, 10*dayDur) // schema 1 above it, within 14 days
+	late2 := idAgo(t, 2*dayDur)
+	oldAbove := idAgo(t, 15*dayDur) // schema 1 above it, older than 14 days: does not warn
+	writeRawLog(t, in.hub, "widget",
+		schemaEvent(below, event.SchemaV1, "ws"),
+		schemaEvent(first, event.SchemaV2, "ws"),
+		schemaEvent(oldAbove, event.SchemaV1, "ws"),
+		schemaEvent(late1, event.SchemaV1, "ws"),
+		schemaEvent(late2, event.SchemaV1, "ws"),
+		schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"),
+		// Ids that do not parse are skipped. This one sorts ABOVE the first
+		// schema-2 id, so it is a candidate for the late list by order and is
+		// dropped only because it has no time.
+		schemaEvent("~not-an-id", event.SchemaV1, "ws"),
+	)
+	// A project with no schema-2 event has nothing to be late for.
+	writeRawLog(t, in.hub, "quiet", schemaEvent(idAgo(t, dayDur), event.SchemaV1, "ws"))
+
+	got := titled(deepChecks(in), "late schema-1 writes")
+	want := "late schema-1 write(s) in widget in the last 14 days: " + late1 + ", " + late2 +
+		": a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and run director install --all"
+	if len(got) != 1 || got[0].level != levelWarn || got[0].detail != want {
+		t.Fatalf("late writes = %+v\nwant one warn: %s", got, want)
+	}
+	if hasFail(deepChecks(in)) {
+		t.Error("a warning does not make the report unhealthy")
+	}
+}
+
+// TestDoctorLateSchema1WritesIgnoresAnUnparseableSchema2Id: the log's first
+// schema-2 event is the lowest one whose id parses. A garbage schema-2 id that
+// happens to sort lowest has no place in the time order, and must not make every
+// recent schema-1 write look late; the event still counts as holding schema 2.
+func TestDoctorLateSchema1WritesIgnoresAnUnparseableSchema2Id(t *testing.T) {
+	first := idAgo(t, 5*dayDur)        // the real first schema-2 event
+	beforeFirst := idAgo(t, 10*dayDur) // schema 1, within 14 days, but BELOW the real first schema-2 event
+	late := idAgo(t, 2*dayDur)         // schema 1 above it, within 14 days
+	events := []event.Event{
+		schemaEvent("!garbage-v2-id", event.SchemaV2, "ws"), // sorts below every ULID
+		schemaEvent(beforeFirst, event.SchemaV1, "ws"),
+		schemaEvent(first, event.SchemaV2, "ws"),
+		schemaEvent(late, event.SchemaV1, "ws"),
+	}
+	in := checkInputs(t)
+	writeRawLog(t, in.hub, "widget", events...)
+	got := titled(deepChecks(in), "late schema-1 writes")
+	if len(got) != 1 || !strings.Contains(got[0].detail, "in the last 14 days: "+late+": a stale director binary") || strings.Contains(got[0].detail, beforeFirst) {
+		t.Fatalf("late writes = %+v\nwant only %s (the write below the real first schema-2 event is not late)", got, late)
+	}
+
+	// A log whose only schema-2 event does not parse has nothing to be late
+	// after, yet it still holds a schema-2 event for the binaries check.
+	only := summarizeSchemas("only-garbage", []event.Event{
+		schemaEvent("!garbage-v2-id", event.SchemaV2, "ws"),
+		schemaEvent(idAgo(t, dayDur), event.SchemaV1, "ws"),
+	}, checkNow)
+	if len(only.lateV1) != 0 || !only.hasV2 {
+		t.Errorf("only an unparseable schema-2 id: lateV1 = %v hasV2 = %v, want none and true", only.lateV1, only.hasV2)
+	}
+}
+
+// TestDoctorLateSchema1WritesBoundaryAndListing: exactly 14 days counts, a
+// millisecond older does not, at most five ids are named with a (+K more) tail,
+// and the warning clears once the last stale write is more than 14 days old.
+func TestDoctorLateSchema1WritesBoundaryAndListing(t *testing.T) {
+	in := checkInputs(t)
+	first := idAgo(t, 40*dayDur)
+	var late []string
+	events := []event.Event{schemaEvent(first, event.SchemaV2, "ws")}
+	events = append(events, schemaEvent(idAgo(t, 14*dayDur+time.Millisecond), event.SchemaV1, "ws")) // one ms too old
+	for i := 0; i < 7; i++ {
+		s := idAgo(t, 14*dayDur-time.Duration(i)*time.Hour) // the first sits exactly on the boundary
+		late = append(late, s)
+		events = append(events, schemaEvent(s, event.SchemaV1, "ws"))
+	}
+	writeRawLog(t, in.hub, "widget", events...)
+	got := titled(deepChecks(in), "late schema-1 writes")
+	if len(got) != 1 {
+		t.Fatalf("late writes = %+v", got)
+	}
+	wantIDs := strings.Join(late[:5], ", ") + " (+2 more)"
+	if !strings.Contains(got[0].detail, "in the last 14 days: "+wantIDs+": a stale director binary") {
+		t.Errorf("detail = %s\nwant the first five ids then (+2 more): %s", got[0].detail, wantIDs)
+	}
+
+	// Fourteen days and an hour later every one of them is older than the bound.
+	in.now = func() time.Time { return checkNow.Add(14*dayDur + time.Hour) }
+	if got := titled(deepChecks(in), "late schema-1 writes"); len(got) != 0 {
+		t.Errorf("the warning must clear when the last stale write is more than 14 days old, got %+v", got)
+	}
+}
+
+// --- 4. newer schema ---
+
+func TestDoctorNewerSchemaFails(t *testing.T) {
+	in := checkInputs(t)
+	writeRawLog(t, in.hub, "widget",
+		schemaEvent(idAgo(t, 3*dayDur), 3, "ws"),
+		schemaEvent(idAgo(t, 2*dayDur), 7, "ws"),
+		schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+	writeRawLog(t, in.hub, "fine", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+
+	got := titled(deepChecks(in), "newer schema")
+	if len(got) != 1 || got[0].level != levelFail || got[0].detail != "widget holds 2 event(s) from a newer director (schema ≥3): upgrade director" {
+		t.Fatalf("newer schema = %+v", got)
+	}
+	// Through the whole report, on top of a healthy install, it is a fail that
+	// sinks the verdict; without the log it is not.
+	healthy := installedFixture(t)
+	if rep := diagnose(healthy); !rep.healthy {
+		t.Fatalf("setup: the base install must be healthy: %+v", rep.checks)
+	}
+	writeRawLog(t, healthy.hub, "widget", schemaEvent(idAgo(t, 3*dayDur), 3, "ws"))
+	if rep := diagnose(healthy); rep.healthy {
+		t.Error("a log from a newer director must make the report unhealthy")
+	}
+	// Without one the check is silent and the report healthy.
+	clean := checkInputs(t)
+	writeRawLog(t, clean.hub, "widget", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+	if got := titled(deepChecks(clean), "newer schema"); len(got) != 0 {
+		t.Errorf("no newer event, no finding: %+v", got)
+	}
+}
+
+// --- 3. copies ---
+
+// installAllInto runs `director install --all` with every path redirected into
+// a temp dir through the documented overrides, and returns the doctor inputs
+// doctor itself would build from that environment (probes stubbed).
+func installAllInto(t *testing.T) (doctorInputs, string) {
+	t.Helper()
+	skipUnixOnlyDoctor(t)
+	root := t.TempDir()
+	t.Setenv("DIRECTOR_SETTINGS_PATH", filepath.Join(root, "settings.json"))
+	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(root, "hooks.json"))
+	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", filepath.Join(root, "plugin", "director.js"))
+	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "copilot", "director.json"))
+	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(root, "claude", "hooks"))
+	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(root, "commands"))
+	t.Setenv("DIRECTOR_HUB", filepath.Join(root, "hub"))
+	t.Setenv("DIRECTOR_BIN", "")
+	isolateDoctorHome(t, root) // HOME, the Codex skills and OpenCode commands dirs, the probe stubs
+	var code int
+	stdout, stderr := captureStreams(t, func() { code = runInstall([]string{"--all"}) })
+	if code != 0 {
+		t.Fatalf("install --all: exit %d\n%s%s", code, stdout, stderr)
+	}
+	in, err := doctorInputsFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in, root
+}
+
+// TestDoctorCopiesCleanAfterInstallAll is the acceptance test: right after
+// `director install --all` the copies check has nothing to report, for every
+// kind of copy at once (commands, skills, OpenCode commands, plugin, shims).
+func TestDoctorCopiesCleanAfterInstallAll(t *testing.T) {
+	in, _ := installAllInto(t)
+	if got := copiesChecks(in); len(got) != 0 {
+		t.Fatalf("copies after install --all: %+v", got)
+	}
+	rep := diagnose(in)
+	if got := titled(rep.checks, "copies"); len(got) != 0 {
+		t.Fatalf("copies in the report after install --all: %+v", got)
+	}
+	if !rep.healthy {
+		t.Errorf("install --all must leave a healthy report: %+v", rep.checks)
+	}
+	// And the check really looked: the rendered set is non-empty for every
+	// class, and every file of it is on disk.
+	var total int
+	for _, render := range []func(string) ([]install.File, error){
+		func(string) ([]install.File, error) { return install.ShimFiles(in.hooksDir) },
+		func(string) ([]install.File, error) { return install.CommandFiles(in.commandsDir) },
+		func(string) ([]install.File, error) { return install.CodexSkillFiles(in.codexSkillsDir) },
+		func(string) ([]install.File, error) { return install.OpenCodeCommandFiles(in.opencodeCommandsDir) },
+	} {
+		files, err := render("")
+		if err != nil || len(files) == 0 {
+			t.Fatalf("a rendered class is empty: %v", err)
+		}
+		for _, f := range files {
+			if _, err := os.Stat(f.Path); err != nil {
+				t.Errorf("install --all did not write %s: %v", f.Path, err)
+			}
+			total++
+		}
+	}
+	plugin, err := install.OpenCodePluginFile(in.opencodePlugin, in.hooksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have, err := os.ReadFile(plugin.Path); err != nil || !bytes.Equal(have, plugin.Data) {
+		t.Errorf("the installed plugin differs from its render: %v", err)
+	}
+	if total < 10 {
+		t.Errorf("only %d files were compared", total)
+	}
+}
+
+// TestDoctorCopiesReportsEveryKindOfStaleCopy: one tampered file per class, each
+// reported with its own path and the remedy; an absent file and a foreign plugin
+// are not stale copies.
+func TestDoctorCopiesReportsEveryKindOfStaleCopy(t *testing.T) {
+	in, _ := installAllInto(t)
+	cmds, _ := install.CommandFiles(in.commandsDir)
+	skills, _ := install.CodexSkillFiles(in.codexSkillsDir)
+	ocCmds, _ := install.OpenCodeCommandFiles(in.opencodeCommandsDir)
+	shims, _ := install.ShimFiles(in.hooksDir)
+	stale := []string{cmds[0].Path, skills[0].Path, ocCmds[0].Path, shims[0].Path, in.opencodePlugin}
+	for _, p := range stale {
+		// The plugin keeps Director's marker: it is an older COPY of Director's
+		// plugin, not somebody else's director.js.
+		if err := os.WriteFile(p, []byte("// _managedBy: director\n// an older install wrote this\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Not stale: a copy that is simply absent (the wiring checks own missing shims).
+	if err := os.Remove(cmds[1].Path); err != nil {
+		t.Fatal(err)
+	}
+
+	got := titled(deepChecks(in), "copies")
+	if len(got) != len(stale) {
+		t.Fatalf("copies = %+v, want one finding per tampered file (%d)", got, len(stale))
+	}
+	for _, c := range got {
+		if c.level != levelWarn {
+			t.Errorf("a stale copy is a warning, got %v", c.level)
+		}
+	}
+	for _, p := range stale {
+		want := "stale copy: " + p + " differs from what this binary installs; run director install --all"
+		found := false
+		for _, c := range got {
+			found = found || c.detail == want
+		}
+		if !found {
+			t.Errorf("no finding %q in %+v", want, got)
+		}
+	}
+	for _, c := range got {
+		if strings.Contains(c.detail, cmds[1].Path) {
+			t.Errorf("an absent copy must not be reported: %s", c.detail)
+		}
+	}
+
+	// A director.js without Director's marker is somebody else's file.
+	if err := os.WriteFile(in.opencodePlugin, []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range titled(deepChecks(in), "copies") {
+		if strings.Contains(c.detail, in.opencodePlugin) {
+			t.Errorf("a foreign plugin must not be compared: %s", c.detail)
+		}
+	}
+}
+
+// TestDoctorCopiesSkipsDirectoriesTheInputsLeaveEmpty: a doctorInputs with no
+// copy directories compares nothing, so the tests that build inputs by hand are
+// not coupled to this machine's installed copies.
+func TestDoctorCopiesSkipsDirectoriesTheInputsLeaveEmpty(t *testing.T) {
+	if got := copiesChecks(doctorInputs{}); len(got) != 0 {
+		t.Errorf("empty inputs: %+v", got)
+	}
+}
+
+// --- 5. mutes (C33) ---
+
+// healthLogLine is one record in the form the hooks write.
+func healthLogLine(at time.Time, event, detail string) string {
+	return fmt.Sprintf("%s\t%s\tok=true\tsession=s\t%s\n", at.UTC().Format(time.RFC3339Nano), event, detail)
+}
+
+func writeHealthLog(t *testing.T, hub string, lines ...string) {
+	t.Helper()
+	path := hook.HealthLogPath(hub)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mutesOf(t *testing.T, in doctorInputs) (check, bool) {
+	t.Helper()
+	got := titled(deepChecks(in), "mutes")
+	if len(got) > 1 {
+		t.Fatalf("more than one mutes line: %+v", got)
+	}
+	if len(got) == 0 {
+		return check{}, false
+	}
+	return got[0], true
+}
+
+const mutesTail = ". If a session you were driving is among them, see \"Sessions Director stays out of\" in the README."
+
+// TestDoctorMutesCountsByReasonFromSevenDaysBack: the line counts the muted
+// SessionStart lines of the last 7 days by reason, names the date it counts from,
+// and ignores older ones, other hooks' lines and unmuted starts.
+func TestDoctorMutesCountsByReasonFromSevenDaysBack(t *testing.T) {
+	in := checkInputs(t)
+	writeHealthLog(t, in.hub,
+		healthLogLine(checkNow.Add(-10*dayDur), "sessionstart", hook.MutedPrefix+"subagent"), // older than the window
+		healthLogLine(checkNow.Add(-6*dayDur), "sessionstart", hook.MutedPrefix+"codex exec"),
+		healthLogLine(checkNow.Add(-5*dayDur), "sessionstart", hook.MutedPrefix+"subagent"),
+		healthLogLine(checkNow.Add(-4*dayDur), "sessionstart", hook.MutedPrefix+"subagent"),
+		healthLogLine(checkNow.Add(-3*dayDur), "sessionstart", hook.MutedPrefix+"claude print mode"),
+		healthLogLine(checkNow.Add(-2*dayDur), "stop", hook.MutedPrefix+"subagent"), // not a SessionStart line
+		healthLogLine(checkNow.Add(-dayDur), "sessionstart", "injected 1234 bytes"), // an unmuted start
+		"a line from some older binary that does not parse\n",
+	)
+	c, ok := mutesOf(t, in)
+	since := checkNow.Add(-7 * dayDur).Format("2006-01-02")
+	want := "since " + since + " Director stayed out of 4 session start(s) (subagent 2, claude print mode 1, codex exec 1)" + mutesTail
+	if !ok || c.level != levelOK || c.detail != want {
+		t.Fatalf("mutes = %+v ok=%v\nwant OK: %s", c, ok, want)
+	}
+	if hasFail(deepChecks(in)) || hasWarnTitled(deepChecks(in), "mutes") {
+		t.Error("an informational line sinks nothing")
+	}
+}
+
+func hasWarnTitled(checks []check, title string) bool {
+	for _, c := range checks {
+		if c.title == title && c.level != levelOK {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDoctorMutesShortTailNamesItsOwnStart: a log whose oldest line is newer than
+// 7 days counts from that line and says so, so a short history does not claim a
+// week; a tail of more than 4 MiB is read from its first whole line.
+func TestDoctorMutesShortTailNamesItsOwnStart(t *testing.T) {
+	in := checkInputs(t)
+	writeHealthLog(t, in.hub,
+		healthLogLine(checkNow.Add(-3*dayDur), "sessionstart", "injected 10 bytes"),
+		healthLogLine(checkNow.Add(-2*dayDur), "sessionstart", hook.MutedPrefix+"codex marker"),
+	)
+	c, ok := mutesOf(t, in)
+	want := "since " + checkNow.Add(-3*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex marker 1)" + mutesTail
+	if !ok || c.detail != want {
+		t.Fatalf("mutes = %+v ok=%v\nwant: %s", c, ok, want)
+	}
+
+	// More than 4 MiB of recent filler pushes the early lines out of the tail: the
+	// muted line inside the cut is not counted, and the date is the first whole
+	// line that was read.
+	big := checkInputs(t)
+	filler := healthLogLine(checkNow.Add(-2*dayDur), "posttooluse", strings.Repeat("x", 200))
+	var lines []string
+	lines = append(lines, healthLogLine(checkNow.Add(-6*dayDur), "sessionstart", hook.MutedPrefix+"subagent"))
+	for n := 0; n < (mutesTailBytes/len(filler))+50; n++ {
+		lines = append(lines, filler)
+	}
+	lines = append(lines, healthLogLine(checkNow.Add(-1*dayDur), "sessionstart", hook.MutedPrefix+"codex exec"))
+	writeHealthLog(t, big.hub, lines...)
+	c, ok = mutesOf(t, big)
+	want = "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex exec 1)" + mutesTail
+	if !ok || c.detail != want {
+		t.Fatalf("big log: mutes = %+v ok=%v\nwant: %s", c, ok, want)
+	}
+}
+
+// TestDoctorMutesMarkers: with a Codex mute marker and no counted start the line
+// is the marker count alone; with both the count follows the sentence; with
+// neither the line is absent.
+func TestDoctorMutesMarkers(t *testing.T) {
+	in := checkInputs(t)
+	if _, ok := mutesOf(t, in); ok {
+		t.Fatal("no log and no marker: the line must be absent")
+	}
+	writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", "injected 10 bytes"))
+	if _, ok := mutesOf(t, in); ok {
+		t.Fatal("a log with no muted start and no marker: the line must be absent")
+	}
+
+	sessions := filepath.Join(in.hub, "sessions")
+	if err := os.MkdirAll(sessions, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"019aaa.muted", "019bbb.muted", "019aaa.json", "019aaa.gen"} {
+		if err := os.WriteFile(filepath.Join(sessions, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The check writes the directory in the OS's own spelling, with a trailing separator.
+	markerSentence := "2 Codex mute marker(s) are kept under " + sessions + string(filepath.Separator) + " (empty files; safe to delete when no headless Codex run is in progress)."
+	c, ok := mutesOf(t, in)
+	if !ok || c.level != levelOK || c.detail != markerSentence {
+		t.Fatalf("marker only: %+v ok=%v\nwant: %s", c, ok, markerSentence)
+	}
+
+	writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"codex exec"))
+	c, ok = mutesOf(t, in)
+	want := "since " + checkNow.Add(-dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex exec 1)" + mutesTail + " " + markerSentence
+	if !ok || c.detail != want {
+		t.Fatalf("both: %+v ok=%v\nwant: %s", c, ok, want)
+	}
+}
+
+// --- 7. the closing line ---
+
+func TestDoctorClosingLinePointsAtBrief(t *testing.T) {
+	var buf bytes.Buffer
+	writeReport(&buf, doctorReport{healthy: true})
+	out := buf.String()
+	if !strings.Contains(out, "(For a repo's coordination state, run `director brief`.)") || strings.Contains(out, "director status") {
+		t.Errorf("closing line:\n%s", out)
+	}
+
+	orig := installGOOS
+	installGOOS = "windows"
+	t.Cleanup(func() { installGOOS = orig })
+	stdout, _ := captureStreams(t, func() { runDoctor(nil) })
+	if strings.Contains(stdout, "status") || !strings.Contains(stdout, "The manual verbs (emit, render, brief, show, resolve) work natively") {
+		t.Errorf("the native-Windows line must not list status:\n%s", stdout)
+	}
+}
+
+// --- ordering ---
+
+// TestDoctorNewChecksSitBeforeTheHubCheck: §4.8 appends the checks before hubCheck,
+// after the sandbox check.
+func TestDoctorNewChecksSitBeforeTheHubCheck(t *testing.T) {
+	in := installedFixture(t)
+	in.now = func() time.Time { return checkNow }
+	in.directorVersion = func(string) string { return "director dev\n" }
+	writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), 3, "ws"))
+	writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"subagent"))
+	var titles []string
+	for _, c := range diagnose(in).checks {
+		titles = append(titles, c.title)
+	}
+	want := []string{"sandbox write access", "binaries", "newer schema", "mutes", "hub"}
+	if got := titles[len(titles)-len(want):]; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("trailing checks = %v, want %v", got, want)
+	}
+}

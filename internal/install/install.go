@@ -950,19 +950,12 @@ func writeShims(hooksDir string) error {
 	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
 		return fmt.Errorf("install: create hooks dir %s: %w", hooksDir, err)
 	}
-	entries, err := fs.ReadDir(shimFS, "shims")
+	files, err := ShimFiles(hooksDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded shims: %w", err)
+		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		data, err := shimFS.ReadFile("shims/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("install: read embedded shim %s: %w", e.Name(), err)
-		}
-		if err := writeExecutable(filepath.Join(hooksDir, e.Name()), data); err != nil {
+	for _, f := range files {
+		if err := writeExecutable(f.Path, f.Data); err != nil {
 			return err
 		}
 	}
@@ -978,19 +971,12 @@ func writeCommands(commandsDir string) error {
 	if err := os.MkdirAll(commandsDir, 0o755); err != nil {
 		return fmt.Errorf("install: create commands dir %s: %w", commandsDir, err)
 	}
-	entries, err := fs.ReadDir(commandsFS, "commands")
+	files, err := CommandFiles(commandsDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded commands: %w", err)
+		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		data, err := commandsFS.ReadFile("commands/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("install: read embedded command %s: %w", e.Name(), err)
-		}
-		if err := writeFileAtomic(filepath.Join(commandsDir, e.Name()), data, 0o644); err != nil {
+	for _, f := range files {
+		if err := writeFileAtomic(f.Path, f.Data, 0o644); err != nil {
 			return err
 		}
 	}

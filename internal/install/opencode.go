@@ -19,7 +19,6 @@ package install
 import (
 	"bytes"
 	"embed"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -213,20 +212,14 @@ func OpenCodePluginPresent(path string) bool {
 // the generated file. The write is atomic (temp + rename) and idempotent:
 // re-install reproduces the same bytes for the same hooks root.
 func writeOpenCodePlugin(pluginPath, hooksDir string) error {
-	data, err := opencodeFS.ReadFile("opencode/director.js")
+	f, err := OpenCodePluginFile(pluginPath, hooksDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded opencode plugin: %w", err)
+		return err
 	}
-	binPath := filepath.Join(binDirFor(hooksDir), "director")
-	literal, err := json.Marshal(binPath)
-	if err != nil {
-		return fmt.Errorf("install: encode fallback bin path: %w", err)
-	}
-	data = bytes.ReplaceAll(data, []byte(opencodeBinPlaceholder), literal)
 	if err := os.MkdirAll(filepath.Dir(pluginPath), 0o755); err != nil {
 		return fmt.Errorf("install: create plugin dir %s: %w", filepath.Dir(pluginPath), err)
 	}
-	return writeFileAtomic(pluginPath, data, 0o644)
+	return writeFileAtomic(pluginPath, f.Data, 0o644)
 }
 
 // writeOpenCodeCommands materializes the embedded boundary commands as OpenCode
@@ -240,20 +233,12 @@ func writeOpenCodeCommands(commandsDir string) error {
 	if err := os.MkdirAll(commandsDir, 0o755); err != nil {
 		return fmt.Errorf("install: create commands dir %s: %w", commandsDir, err)
 	}
-	entries, err := fs.ReadDir(commandsFS, "commands")
+	files, err := OpenCodeCommandFiles(commandsDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded commands: %w", err)
+		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		data, err := commandsFS.ReadFile("commands/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("install: read embedded command %s: %w", e.Name(), err)
-		}
-		data = bytes.ReplaceAll(data, []byte("/director:"), []byte("/director-"))
-		if err := writeFileAtomic(filepath.Join(commandsDir, opencodeCommandFilename(e.Name())), data, 0o644); err != nil {
+	for _, f := range files {
+		if err := writeFileAtomic(f.Path, f.Data, 0o644); err != nil {
 			return err
 		}
 	}

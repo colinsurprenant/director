@@ -95,6 +95,17 @@ type doctorInputs struct {
 	copilotHooks            string                // ~/.copilot/hooks/director.json
 	hub                     string                // the coordination hub root
 	hubAllowWrite           string                // the hub form install grants in sandbox.filesystem.allowWrite
+
+	// The inputs of the checks that look past the wiring (doctorchecks.go). An
+	// empty path or a nil function skips the part of the check that needs it, so
+	// a test states only what it exercises.
+	settingsDirectorBin string                   // DIRECTOR_BIN pinned in settings.json's env block, whether or not the shell's value shadows it
+	pathDirs            []string                 // the directories of PATH, in order
+	directorVersion     func(path string) string // stdout of `<path> version`, "" when it fails or times out; nil skips the binaries check
+	commandsDir         string                   // ~/.claude/commands/director: the installed Claude Code commands
+	codexSkillsDir      string                   // ~/.agents/skills: the installed Codex and Copilot skills
+	opencodeCommandsDir string                   // ~/.config/opencode/command: the installed OpenCode commands
+	now                 func() time.Time         // the wall clock; nil is time.Now
 }
 
 // runDoctor is the CLI wrapper: resolve the environment, diagnose, print, and
@@ -116,7 +127,7 @@ func runDoctor(args []string) int {
 	// nothing is broken; it's the platform limitation.
 	if installGOOS == "windows" {
 		fmt.Println("director doctor: native Windows is CLI-only — the hook shims are bash scripts, so the ambient layer (session-start injection, heartbeats, boundary nudges) is not wired here.")
-		fmt.Println("  The manual verbs (emit, render, status, brief, show, resolve) work natively; run under WSL with the Linux binary for the full hook-driven layer.")
+		fmt.Println("  The manual verbs (emit, render, brief, show, resolve) work natively; run under WSL with the Linux binary for the full hook-driven layer.")
 		fmt.Println("  Details: https://github.com/colinsurprenant/director/blob/main/docs/getting-started.md")
 		return 0
 	}
@@ -165,6 +176,18 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 	if err != nil {
 		return doctorInputs{}, err
 	}
+	commandsDir, err := install.DefaultCommandsDir()
+	if err != nil {
+		return doctorInputs{}, err
+	}
+	codexSkillsDir, err := install.DefaultCodexSkillsDir()
+	if err != nil {
+		return doctorInputs{}, err
+	}
+	opencodeCommandsDir, err := install.DefaultOpenCodeCommandsDir()
+	if err != nil {
+		return doctorInputs{}, err
+	}
 	hub, err := hubRoot()
 	if err != nil {
 		return doctorInputs{}, err
@@ -184,6 +207,9 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 			fromSettings = true
 		}
 	}
+	// The binaries check wants the settings.json pin even when the shell's
+	// DIRECTOR_BIN shadows it: both are candidates a session could run.
+	settingsBin, _ := install.SettingsDirectorBin(settingsPath)
 	// DIRECTOR_DISABLE is read from both places like DIRECTOR_BIN, but disableCheck
 	// reports the settings.json pin first: Claude Code injects that env into the
 	// session, so a doctor run inside one sees the pin in its own environment too.
@@ -197,18 +223,24 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		directorBinFromSettings: fromSettings,
 		disableFromEnv:          disableFromEnv,
 		disableFromSettings:     disableFromSettings,
-		lookDirector:            func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil },
+		lookDirector:            doctorLookDirector,
 		settingsPath:            settingsPath,
 		hooksDir:                hooksDir,
 		binPath:                 binPath,
 		codexHooks:              codexHooks,
 		codexRulesDir:           codexRulesDir,
-		codexExecpolicyCheck:    runCodexExecpolicyCheck,
+		codexExecpolicyCheck:    doctorCodexExecpolicy,
 		opencodePlugin:          opencodePlugin,
-		opencodeVersion:         runOpenCodeVersion,
+		opencodeVersion:         doctorOpenCodeVersion,
 		copilotHooks:            copilotHooks,
 		hub:                     hub,
 		hubAllowWrite:           install.HubAllowWriteValue(),
+		settingsDirectorBin:     settingsBin,
+		pathDirs:                doctorPathDirs(),
+		directorVersion:         doctorDirectorVersion,
+		commandsDir:             commandsDir,
+		codexSkillsDir:          codexSkillsDir,
+		opencodeCommandsDir:     opencodeCommandsDir,
 	}, nil
 }
 
@@ -255,6 +287,9 @@ func diagnose(in doctorInputs) doctorReport {
 	if claudePresent {
 		r.checks = append(r.checks, sandboxWriteCheck(in))
 	}
+	// The checks that read the hub's logs, the installed copies and the hook
+	// health log (doctorchecks.go).
+	r.checks = append(r.checks, deepChecks(in)...)
 	r.checks = append(r.checks, hubCheck(in.hub))
 
 	r.healthy = true
@@ -662,7 +697,7 @@ func writeReport(w io.Writer, rep doctorReport) {
 	default:
 		fmt.Fprintln(w, "✓ Director is healthy: the hooks will fire and coordination is live.")
 	}
-	fmt.Fprintln(w, "  (For a repo's coordination state, run `director status`.)")
+	fmt.Fprintln(w, "  (For a repo's coordination state, run `director brief`.)")
 }
 
 // binResolves models how the shims resolve DIRECTOR_BIN (`[ -x "$bin" ] ||

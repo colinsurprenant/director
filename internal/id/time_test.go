@@ -57,3 +57,44 @@ func TestTimeLowercaseAndInvalid(t *testing.T) {
 		}
 	}
 }
+
+// TestNewAtCarriesTheChosenInstant: the id decodes back to the millisecond it
+// was minted for, parses strictly, and ids for one instant still sort in minting
+// order (the monotonic source is shared with New).
+func TestNewAtCarriesTheChosenInstant(t *testing.T) {
+	at := time.Date(2026, 10, 1, 12, 30, 45, 123_000_000, time.UTC)
+	a, err := NewAt(at)
+	if err != nil {
+		t.Fatalf("NewAt: %v", err)
+	}
+	b, err := NewAt(at)
+	if err != nil {
+		t.Fatalf("NewAt: %v", err)
+	}
+	if _, err := Parse(a); err != nil {
+		t.Fatalf("NewAt id %q does not parse: %v", a, err)
+	}
+	if got, err := Time(a); err != nil || !got.Equal(at) {
+		t.Fatalf("Time(%q) = %v, %v, want %v", a, got, err, at)
+	}
+	if a >= b {
+		t.Fatalf("ids for one instant must sort in minting order: %q then %q", a, b)
+	}
+	// An instant either side of another keeps the time order in the id order.
+	earlier, _ := NewAt(at.Add(-40 * 24 * time.Hour))
+	later, _ := NewAt(at.Add(24 * time.Hour))
+	if !(earlier < a && a < later) {
+		t.Fatalf("id order must follow instant order: %q %q %q", earlier, a, later)
+	}
+}
+
+func TestNewAtRejectsAnInstantOutsideTheRange(t *testing.T) {
+	for _, at := range []time.Time{
+		time.Date(1960, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(12000, 1, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		if got, err := NewAt(at); err == nil {
+			t.Errorf("NewAt(%v) = %q, nil error, want an error", at, got)
+		}
+	}
+}

@@ -3,8 +3,12 @@
 # log exactly as the old one does?
 #
 # Usage:
-#   hack/replay/legacy.sh <hub> <old-binary> <new-binary>
+#   hack/replay/legacy.sh [--mode wo2|zero] <hub> <old-binary> <new-binary>
 #
+#   --mode wo2     (the default) the permitted deltas of the read-side work order
+#                  (spec 9.5): exactly the changes listed under "Permitted deltas"
+#                  below, each asserted explicitly, and nothing else.
+#   --mode zero    no difference at all (the schema-read-side work order's mode).
 #   <hub>          a Director hub directory (it must hold projects/). It is only
 #                  read: its projects/ tree is copied once and never written.
 #   <old-binary>   a director binary built from commit b41c438 (extract the
@@ -63,21 +67,40 @@
 # the temp hub.
 #
 # Exit codes:
-#   0  no difference (for this work order's permitted deltas: none)
+#   0  no difference beyond the permitted deltas of the mode
 #   1  a difference, a missing manifest, a write outside health/, or any
 #      operational error
 #   2  usage
 #
-# Permitted deltas: after the schema-2 read side (WO1) there are none, and this
-# script asserts that. A later work order that changes a rendered line on
-# purpose adds its allowed lines here as explicit assertions; it does not
-# normalize the diff away.
+# Permitted deltas. --mode zero: none, the two passes' files are identical. The
+# default, --mode wo2 (the same list holds after the cutover and on the release
+# candidate, spec 9.5), allows these and nothing else; the script ASSERTS each
+# one against an expectation built from the OLD pass's file, so it never
+# normalizes a diff away:
+#   - the digest's stack-marker line, in every p/<key>/render.out:
+#       "  (N un-consolidated positions — parallel sessions; the next session's handoff consolidates them)"
+#       becomes "  (N parallel positions on this workstream)"
+#   - the brief's stack-marker line, in every brief.out (the same two texts
+#     without the two-space indent)
+#   - the hub-wide brief's header, hub/brief.out line 1:
+#       "# director brief — fleet" becomes "# director brief — all projects"
+#   - the brief's age line, a NEW line closing a project's "where we are"
+#     section, present exactly for the projects where a position is 30 or more
+#     days behind the project's newest event. The expectation is computed here,
+#     from the OLD pass's `render --json` (the surviving positions) and its
+#     manifest (the newest id), by hack/replay/agelines, which decodes ULID times
+#     by hand and shares no code with the brief it checks.
+# Every other file (render --json, show --json, the manifests, every stderr, exit
+# code and command line) must stay byte-identical. An old file transformed by the
+# rules above must equal the new file; if it does not, the first differing lines
+# are shown and the replay fails. The counts of what was asserted are reported,
+# so a hub with no stacked position says so instead of passing vacuously.
 
 set -euo pipefail
 unset CDPATH
 
 usage() {
-	echo "usage: $0 <hub> <old-binary> <new-binary>" >&2
+	echo "usage: $0 [--mode wo2|zero] <hub> <old-binary> <new-binary>" >&2
 	exit 2
 }
 
@@ -86,6 +109,30 @@ die() {
 	exit 1
 }
 
+mode=wo2
+while [ "$#" -gt 0 ]; do
+	case $1 in
+	--mode)
+		[ "$#" -ge 2 ] || usage
+		mode=$2
+		shift 2
+		;;
+	--mode=*)
+		mode=${1#--mode=}
+		shift
+		;;
+	--)
+		shift
+		break
+		;;
+	-*) usage ;;
+	*) break ;;
+	esac
+done
+case $mode in
+wo2 | zero) ;;
+*) usage ;;
+esac
 [ "$#" -eq 3 ] || usage
 
 # Resolve each operand to an absolute path with symlinks followed: the hub's and
@@ -111,7 +158,8 @@ while [ -L "$self" ]; do
 done
 script_dir=$(abs_dir "$(dirname -- "$self")") || die "cannot resolve the script's directory"
 [ -f "$script_dir/handoffids/main.go" ] || die "the helper source $script_dir/handoffids/main.go is missing"
-command -v go >/dev/null 2>&1 || die "the go toolchain is needed to build the JSON helper $script_dir/handoffids"
+[ -f "$script_dir/agelines/main.go" ] || die "the helper source $script_dir/agelines/main.go is missing"
+command -v go >/dev/null 2>&1 || die "the go toolchain is needed to build the JSON helpers in $script_dir"
 
 hub_in=$(abs_dir "$1") || die "hub '$1' is not a directory"
 [ -d "$hub_in/projects" ] || die "hub '$hub_in' has no projects/ directory"
@@ -141,6 +189,8 @@ mkdir -- "$hub" "$out" "$home" "$cwd" "$work/bin" "$work/ids"
 # Built once, here, from source: a parse of every log line, not a text match.
 (cd -- "$script_dir/handoffids" && go build -o "$work/bin/handoffids" .) ||
 	die "cannot build the JSON helper $script_dir/handoffids"
+(cd -- "$script_dir/agelines" && go build -o "$work/bin/agelines" .) ||
+	die "cannot build the age-line helper $script_dir/agelines"
 
 # A dangling symlink has no identity to resolve and no content to replay: say so
 # instead of letting cp fail halfway or skip it.
@@ -385,14 +435,160 @@ echo "hub copy: ${#keys[@]} projects from $hub_in"
 pass old "$old_bin"
 pass new "$new_bin"
 
-# The replay's verdict: the two passes' files are identical, byte for byte.
-if diff -r -- "$out/old" "$out/new" >"$work/diff.txt"; then
-	files=$(find "$out/old" -type f | wc -l | tr -d ' ')
-	echo "legacy replay: ZERO diffs ($pass_projects projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown, $files files compared per binary)"
+# The replay's verdict.
+files=$(find "$out/old" -type f | wc -l | tr -d ' ')
+
+verdict_zero() {
+	# The two passes' files are identical, byte for byte.
+	if diff -r -- "$out/old" "$out/new" >"$work/diff.txt"; then
+		echo "legacy replay: ZERO diffs ($pass_projects projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown, $files files compared per binary)"
+		exit 0
+	fi
+	echo "legacy replay: DIFFERENCES between the old and the new binary" >&2
+	head -n 60 -- "$work/diff.txt" >&2
+	local total
+	total=$(wc -l <"$work/diff.txt" | tr -d ' ')
+	[ "$total" -le 60 ] || echo "... ($total diff lines in all; the first 60 shown)" >&2
+	exit 1
+}
+
+# The texts of the permitted deltas, written out here (the replay's statement of
+# them, not read from the binary under test).
+old_marker_suffix=" un-consolidated positions — parallel sessions; the next session's handoff consolidates them)"
+new_marker_suffix=" parallel positions on this workstream)"
+old_brief_header="# director brief — fleet"
+new_brief_header="# director brief — all projects"
+
+# expect_marker <old file> <expected file> <indent> — the old file with every
+# stack-marker line rewritten to its new text, nothing else touched. The number of
+# lines rewritten is written to <expected file>.n.
+expect_marker() {
+	LC_ALL=C awk -v indent="$3" -v oldsfx="$old_marker_suffix" -v newsfx="$new_marker_suffix" -v countfile="$2.n" '
+		BEGIN { n = 0; pre = indent "(" }
+		{
+			line = $0
+			if (index(line, pre) == 1 && length(line) > length(pre) + length(oldsfx) &&
+			    substr(line, length(line) - length(oldsfx) + 1) == oldsfx) {
+				num = substr(line, length(pre) + 1, length(line) - length(pre) - length(oldsfx))
+				if (num ~ /^[0-9]+$/) {
+					line = pre num newsfx
+					n++
+				}
+			}
+			print line
+		}
+		END { print n > countfile }
+	' "$1" >"$2"
+}
+
+# expect_brief <old file> <expected file> <1 for the hub-wide brief> <age lines
+# file: "<key><TAB><line>" per project that must carry one> — the old brief with
+# the marker lines rewritten, the header rewritten (hub-wide brief only), and each
+# listed project's age line inserted at the end of its "where we are" section.
+# Writes the counts "<markers> <header> <age lines>" to <expected file>.n.
+expect_brief() {
+	LC_ALL=C awk -F '\t' -v oldsfx="$old_marker_suffix" -v newsfx="$new_marker_suffix" \
+		-v oldhdr="$old_brief_header" -v newhdr="$new_brief_header" -v hub="$3" -v countfile="$2.n" '
+		FILENAME == agefile { key = $1; age[key] = substr($0, length(key) + 2); next }
+		BEGIN { markers = 0; header = 0; ages = 0; project = ""; where = 0; pre = "(" }
+		{
+			line = $0
+			if (hub == 1 && FNR == 1 && line == oldhdr) { line = newhdr; header++ }
+			if (index(line, pre) == 1 && length(line) > length(pre) + length(oldsfx) &&
+			    substr(line, length(line) - length(oldsfx) + 1) == oldsfx) {
+				num = substr(line, length(pre) + 1, length(line) - length(pre) - length(oldsfx))
+				if (num ~ /^[0-9]+$/) { line = pre num newsfx; markers++ }
+			}
+			if (index(line, "# project: ") == 1) { project = substr(line, 12); where = 0 }
+			if (where && line == "") {
+				if (project in age) { print age[project]; ages++ }
+				where = 0
+			}
+			if (line == "## where we are") where = 1
+			print line
+		}
+		END { print markers, header, ages > countfile }
+	' agefile="$4" "$4" "$1" >"$2"
+}
+
+# show_diff <expected> <actual> — the first lines on which they differ.
+show_diff() {
+	diff -- "$1" "$2" | head -n 20 >&2 || true
+}
+
+verdict_wo2() {
+	local relpath f key line digest_markers=0 brief_markers=0 headers=0 ages=0 age_projects=0 n a b c is_hub
+	# The age lines each project must carry, one "<key><TAB><line>" per project,
+	# from the OLD pass only (see agelines). A command substitution drops the
+	# line's trailing newline, so the record's is written here.
+	local age_file="$work/agelines.tsv"
+	: >"$age_file"
+	for key in "${keys[@]}"; do
+		line=$("$work/bin/agelines" "$out/old/p/$key/render-json.out" "$out/old/p/$key/manifest.render.json") ||
+			die "project '$key': cannot compute its expected age line from the old pass"
+		if [ -n "$line" ]; then
+			printf '%s\t%s\n' "$key" "$line" >>"$age_file"
+			age_projects=$((age_projects + 1))
+		fi
+	done
+
+	# Both passes must hold the same relative paths. (File names are built from
+	# project keys, which the CLI restricts to [A-Za-z0-9._-], and ULIDs, so a
+	# newline-separated listing cannot be split by a name.)
+	(cd -- "$out/old" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) >"$work/files.old.txt"
+	(cd -- "$out/new" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) >"$work/files.new.txt"
+	if ! cmp -s -- "$work/files.old.txt" "$work/files.new.txt"; then
+		echo "legacy replay: the two passes produced different sets of files" >&2
+		diff -- "$work/files.old.txt" "$work/files.new.txt" | head -n 20 >&2 || true
+		exit 1
+	fi
+	local failed=0
+	while IFS= read -r relpath; do
+		[ -n "$relpath" ] || continue
+		f=$relpath
+		case $f in
+		p/*/render.out)
+			expect_marker "$out/old/$f" "$work/expected" "  "
+			n=$(cat -- "$work/expected.n")
+			digest_markers=$((digest_markers + n))
+			;;
+		p/*/brief.out | hub/brief.out)
+			if [ "$f" = hub/brief.out ]; then is_hub=1; else is_hub=0; fi
+			expect_brief "$out/old/$f" "$work/expected" "$is_hub" "$age_file"
+			read -r a b c <"$work/expected.n"
+			brief_markers=$((brief_markers + a))
+			headers=$((headers + b))
+			ages=$((ages + c))
+			;;
+		*)
+			cmp -s -- "$out/old/$f" "$out/new/$f" || {
+				echo "legacy replay: $f differs, and no permitted delta covers it" >&2
+				diff -- "$out/old/$f" "$out/new/$f" | head -n 20 >&2 || true
+				failed=1
+			}
+			continue
+			;;
+		esac
+		if ! cmp -s -- "$work/expected" "$out/new/$f"; then
+			echo "legacy replay: $f is not the old output with only the permitted deltas applied; first differences (expected < > actual):" >&2
+			show_diff "$work/expected" "$out/new/$f"
+			failed=1
+		fi
+	done <"$work/files.old.txt"
+	[ "$failed" = 0 ] || exit 1
+	# Coverage of what was asserted: the age lines expected (from the old pass)
+	# and found (in the new pass's briefs) must agree on the count, and the
+	# hub-wide header must have been checked exactly once.
+	[ "$headers" = 1 ] || { echo "legacy replay: the hub-wide brief header was checked $headers times, want 1" >&2; exit 1; }
+	[ "$ages" = $((age_projects * 2)) ] || {
+		echo "legacy replay: $ages age lines were asserted but $age_projects projects must carry one in each of the project and hub-wide briefs" >&2
+		exit 1
+	}
+	echo "legacy replay (WO2 permitted deltas): only those: digest stack-marker lines rewritten: $digest_markers; brief stack-marker lines rewritten: $brief_markers (project and hub-wide briefs); hub-wide header rewritten: $headers; age lines added: $ages (in $age_projects projects, each in its project brief and in the hub-wide brief); everything else byte-identical ($pass_projects projects, $pass_handoffs handoffs shown, $pass_reused reused handoff ids not counted as shown, $files files compared per binary)"
 	exit 0
-fi
-echo "legacy replay: DIFFERENCES between the old and the new binary" >&2
-head -n 60 -- "$work/diff.txt" >&2
-total=$(wc -l <"$work/diff.txt" | tr -d ' ')
-[ "$total" -le 60 ] || echo "... ($total diff lines in all; the first 60 shown)" >&2
-exit 1
+}
+
+case $mode in
+zero) verdict_zero ;;
+wo2) verdict_wo2 ;;
+esac

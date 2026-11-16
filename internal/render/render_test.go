@@ -654,7 +654,7 @@ func TestDigestConcludedHandoffs(t *testing.T) {
 }
 
 // TestDigestParallelPositionsStack pins the multi-survivor digest shape (the
-// fold rule itself is locked in fold_test.go): two un-consolidated positions of
+// fold rule itself is locked in fold_test.go): two parallel positions of
 // ONE workstream render as two lines under the same [ws] tag, ULID-ascending,
 // in the same line grammar as a single position — a reading session must see
 // both, since neither superseded the other. The consumed position is gone from
@@ -674,7 +674,7 @@ func TestDigestParallelPositionsStack(t *testing.T) {
 	lineB := "- " + hB + " [ws1] session B position\n"
 	atA, atB := strings.Index(d, lineA), strings.Index(d, lineB)
 	if atA < 0 || atB < 0 {
-		t.Fatalf("both un-consolidated positions must render, in the single-position line grammar:\n%s", d)
+		t.Fatalf("both parallel positions must render, in the single-position line grammar:\n%s", d)
 	}
 	if atA > atB {
 		t.Errorf("a workstream's positions must render ULID-ascending (oldest first):\n%s", d)
@@ -688,16 +688,20 @@ func TestDigestParallelPositionsStack(t *testing.T) {
 		t.Errorf("the explicitly superseded position must leave the digest:\n%s", d)
 	}
 
-	// The stack marker: same sentence the brief uses (TestBriefUnconsolidatedPositions),
+	// The stack marker: same sentence the brief uses (TestBriefParallelPositions),
 	// indented under the workstream's lines so the digest's one-line-per-entry
 	// grammar still reads, and emitted ONLY in the >1 state — repeated [ws1]
-	// lines otherwise look like a duplicated render.
-	marker := "  (2 un-consolidated positions — parallel sessions; the next session's handoff consolidates them)\n"
+	// lines otherwise look like a duplicated render. It reports the state and
+	// prescribes nothing.
+	marker := "  (2 parallel positions on this workstream)\n"
 	if at := strings.Index(d, marker); at < atB {
 		t.Errorf("the marker line must follow the workstream's whole stack:\n%s", d)
 	}
-	if strings.Count(d, "un-consolidated positions") != 1 {
+	if strings.Count(d, "parallel positions on this workstream") != 1 {
 		t.Errorf("only the stacked workstream earns the marker (ws2 has one position):\n%s", d)
+	}
+	if strings.Contains(d, "un-consolidated") || strings.Contains(d, "consolidates") {
+		t.Errorf("the retired marker wording must be gone:\n%s", d)
 	}
 
 	m := BuildManifest(proj, "widget", "/some/log.ndjson", events)
@@ -716,5 +720,43 @@ func TestDigestParallelPositionsStack(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"superseded_handoffs":[]`) {
 		t.Errorf("empty manifest must marshal superseded_handoffs as [], got:\n%s", data)
+	}
+}
+
+// TestDigestNewerSchemaLine is C17(b) for the digest: a projection that counted
+// events from a newer director says so on the line right after the heading, in
+// every degradation rung, and says nothing otherwise (the digest of a log this
+// build fully understands is byte-identical to what it was).
+func TestDigestNewerSchemaLine(t *testing.T) {
+	a, b := mint(t), mint(t)
+	events := []event.Event{
+		handoffEvent(a, "ws1", "an ordinary position"),
+		{ID: b, SchemaVersion: 3, Type: event.KindDecision, Workstream: "ws1", Body: "from a newer binary"},
+	}
+	proj := Fold(events)
+	if proj.NewerSchema != 1 {
+		t.Fatalf("setup: NewerSchema = %d, want 1", proj.NewerSchema)
+	}
+	const line = "⚠ 1 event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n"
+	for name, d := range map[string]string{
+		"Digest":             Digest(proj, "widget"),
+		"DigestCompact":      DigestCompact(proj, "widget", ""),
+		"DigestCompactShort": DigestCompactShort(proj, "widget", ""),
+		"DigestCollapsed":    DigestCollapsedShort(proj, "widget"),
+	} {
+		if !strings.HasPrefix(d, "# director render — widget\n"+line+"\n## open-items\n") {
+			t.Errorf("%s: the newer-schema line must follow the heading directly:\n%s", name, d)
+		}
+	}
+
+	// N = 0: the digest carries no line at all.
+	clean := Digest(Fold(events[:1]), "widget")
+	if strings.Contains(clean, "newer director") || !strings.HasPrefix(clean, "# director render — widget\n\n## open-items\n") {
+		t.Errorf("a digest with no newer-schema event must be unchanged:\n%s", clean)
+	}
+	// The count in the line is the projection's.
+	more := Fold(append(events, event.Event{ID: mint(t), SchemaVersion: 9, Type: event.KindNote, Workstream: "ws1", Body: "n"}))
+	if !strings.Contains(Digest(more, "widget"), "⚠ 2 event(s) from a newer director (schema ≥3)") {
+		t.Errorf("the line must carry the projection's count:\n%s", Digest(more, "widget"))
 	}
 }

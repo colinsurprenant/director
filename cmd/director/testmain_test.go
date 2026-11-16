@@ -14,5 +14,25 @@ import (
 // t.Setenv.
 func TestMain(m *testing.M) {
 	testenv.Clear()
+	// doctorInputsFromEnv fills the inputs that reach a real executable from these
+	// variables: the version probe would execute every `director` on the
+	// developer's PATH and the Go test binary the shim fallback points at (which,
+	// given the argument "version", runs this whole suite again), and the others
+	// would run a real `opencode` or `codex` or depend on the developer's PATH.
+	// No test may do that, so every default fails loudly: a test that reaches
+	// doctorInputsFromEnv or runDoctor replaces them (isolateDoctorHome).
+	const hint = ": stub it with stubDoctorProbes (isolateDoctorHome)"
+	doctorDirectorVersion = func(path string) string {
+		panic("a test reached the real `director version` probe for " + path + hint)
+	}
+	doctorLookDirector = func() (string, bool) {
+		panic("a test reached the real PATH lookup of `director`" + hint)
+	}
+	doctorOpenCodeVersion = func() string {
+		panic("a test reached the real `opencode --version` probe" + hint)
+	}
+	doctorCodexExecpolicy = func(rules, command []string) string {
+		panic("a test reached the real `codex execpolicy check` runner" + hint)
+	}
 	os.Exit(m.Run())
 }

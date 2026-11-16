@@ -24,6 +24,35 @@ func hookLogPath(hub string) string {
 	return filepath.Join(hub, "health", "hook.log")
 }
 
+// HealthLogPath is where the hook health log of a hub lives. Exported so
+// `director doctor` reads the file the hooks write, not a second spelling of it.
+func HealthLogPath(hub string) string { return hookLogPath(hub) }
+
+// MutedPrefix starts the detail of the health line a muted SessionStart writes:
+// MutedPrefix followed by the reason (`muted: codex exec`). It is the one
+// spelling both ends use: the SessionStart handler writes the line, and
+// `director doctor` counts the lines that start this way, by reason. A hook
+// mute leaves no other trace, so the line is how a human finds one that should
+// not have happened.
+const MutedPrefix = "muted: "
+
+// ParseHealthLine splits one record of the health log, in the form logHealth
+// writes it, into its time, hook event and detail. ok is false for a line that
+// is not such a record (too few fields, or a time that is not RFC3339). The
+// log is plain telemetry that may hold lines from older binaries, so a reader
+// skips what it cannot parse.
+func ParseHealthLine(line string) (ts time.Time, event, detail string, ok bool) {
+	fields := strings.SplitN(strings.TrimRight(line, "\r\n"), "\t", 5)
+	if len(fields) != 5 {
+		return time.Time{}, "", "", false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, fields[0])
+	if err != nil {
+		return time.Time{}, "", "", false
+	}
+	return ts, fields[1], fields[4], true
+}
+
 // healthLine is one record in the hook health log. The shape is intentionally
 // flat and stable so it greps cleanly (the log is written as one tab-separated line
 // per record, not JSON) and a future reader can diff outcomes.

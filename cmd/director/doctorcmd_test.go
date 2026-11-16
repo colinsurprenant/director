@@ -1184,6 +1184,7 @@ func TestDoctorSandboxCheckHonorsHubOverride(t *testing.T) {
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "no-copilot.json"))
 	t.Setenv("DIRECTOR_HUB", hub)
 	t.Setenv("DIRECTOR_BIN", "")
+	isolateDoctorHome(t, root)
 	if err := install.Install(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -1311,10 +1312,54 @@ func doctorEnvFixture(t *testing.T) (root, settings string) {
 	t.Setenv("DIRECTOR_HUB", root)
 	t.Setenv("DIRECTOR_BIN", "")
 	t.Setenv("DIRECTOR_DISABLE", "")
+	isolateDoctorHome(t, root)
 	if err := install.Install(settings); err != nil {
 		t.Fatal(err)
 	}
 	return root, settings
+}
+
+// isolateDoctorHome keeps a test that reaches doctorInputsFromEnv (directly or
+// through runDoctor) off this machine. The copies check compares the installed
+// Codex skills and OpenCode commands with what this binary renders, and their
+// default directories are under $HOME, so without HOME and both directories
+// pointed at temp dirs the test would compare the developer's real installed
+// copies. Every input that reaches a real executable is stubbed as well (see
+// stubDoctorProbes).
+func isolateDoctorHome(t *testing.T, root string) {
+	t.Helper()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(root, "home")) // where os.UserHomeDir looks on Windows
+	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(root, "codex-skills"))
+	t.Setenv("DIRECTOR_OPENCODE_COMMANDS_DIR", filepath.Join(root, "opencode-commands"))
+	stubDoctorProbes(t)
+}
+
+// stubDoctorProbes swaps every package-level input of doctorInputsFromEnv that
+// reaches a real executable (the `director` version probe, the PATH listing and
+// lookup, the OpenCode version probe, the Codex execpolicy runner) the way
+// installGOOS is swapped, and restores them when the test ends. The stubs execute
+// nothing and do not read PATH: the version probe records the paths it was asked
+// about and answers with the first release that reads schema 2 (no finding), and
+// the others report "not found" or "unavailable".
+func stubDoctorProbes(t *testing.T) *[]string {
+	t.Helper()
+	origVersion, origPath, origLook := doctorDirectorVersion, doctorPathDirs, doctorLookDirector
+	origOpenCode, origCodex := doctorOpenCodeVersion, doctorCodexExecpolicy
+	t.Cleanup(func() {
+		doctorDirectorVersion, doctorPathDirs, doctorLookDirector = origVersion, origPath, origLook
+		doctorOpenCodeVersion, doctorCodexExecpolicy = origOpenCode, origCodex
+	})
+	probed := new([]string)
+	doctorDirectorVersion = func(path string) string {
+		*probed = append(*probed, path)
+		return "director " + firstSchemaV2Release + "\n"
+	}
+	doctorPathDirs = func() []string { return nil }
+	doctorLookDirector = func() (string, bool) { return "", false }
+	doctorOpenCodeVersion = func() string { return "" }
+	doctorCodexExecpolicy = func(rules, command []string) string { return "" }
+	return probed
 }
 
 // pinSettingsEnv merges an env-var pin into a settings.json file's top-level

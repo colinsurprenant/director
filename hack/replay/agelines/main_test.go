@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/colinsurprenant/director/internal/id"
+)
+
+// TestUlidMillisAgreesWithInternalID pins the hand-written decode against the
+// ULID library's (through internal/id): known values, minted ids, case, and the
+// shapes both must refuse.
+func TestUlidMillisAgreesWithInternalID(t *testing.T) {
+	if ms, ok := ulidMillis("01ARZ3NDEKTSV4RRFFQ69G5FAV"); !ok || ms != 1469922850259 {
+		t.Fatalf("known value: %d %v, want 1469922850259", ms, ok)
+	}
+	if ms, ok := ulidMillis("00000000000000000000000000"); !ok || ms != 0 {
+		t.Fatalf("zero id: %d %v", ms, ok)
+	}
+	for _, at := range []time.Time{
+		time.Date(2026, 1, 2, 3, 4, 5, 6_000_000, time.UTC),
+		time.Date(2001, 9, 9, 1, 46, 40, 0, time.UTC),
+		time.Date(2262, 4, 11, 23, 47, 16, 0, time.UTC),
+	} {
+		s, err := id.NewAt(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms, ok := ulidMillis(s)
+		if !ok || ms != at.UnixMilli() {
+			t.Errorf("ulidMillis(%s) = %d %v, want %d", s, ms, ok, at.UnixMilli())
+		}
+		if got, ok := ulidMillis(strings.ToLower(s)); !ok || got != ms {
+			t.Errorf("lowercase %s: %d %v", s, got, ok)
+		}
+		viaID, err := id.Time(s)
+		if err != nil || viaID.UnixMilli() != ms {
+			t.Errorf("internal/id disagrees on %s: %v %v", s, viaID, err)
+		}
+	}
+	for _, bad := range []string{"", "not-a-ulid", "0000000000000000000000000!", "8ZZZZZZZZZZZZZZZZZZZZZZZZZ", "01ARZ3NDEKTSV4RRFFQ69G5FAVX", "01ARZ3NDEKTSV4RRFFQ69G5FA", "01ARZ3NDEKTSV4RRFFQ69G5FAI"} {
+		if _, ok := ulidMillis(bad); ok {
+			t.Errorf("ulidMillis(%q) accepted", bad)
+		}
+		if _, err := id.Time(bad); err == nil {
+			t.Errorf("internal/id accepted %q: the helper and the library must refuse the same ids", bad)
+		}
+	}
+}
+
+func idAt(t *testing.T, days int) string {
+	t.Helper()
+	s, err := id.NewAt(time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC).Add(time.Duration(days) * 24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func renderOf(t *testing.T, stacks map[string][]string) renderJSON {
+	t.Helper()
+	var doc struct {
+		ResumeHandoffs []map[string]any `json:"resume_handoffs"`
+	}
+	for ws, ids := range stacks {
+		var hs []map[string]any
+		for _, i := range ids {
+			hs = append(hs, map[string]any{"event": map[string]any{"id": i}})
+		}
+		doc.ResumeHandoffs = append(doc.ResumeHandoffs, map[string]any{"workstream": ws, "handoffs": hs})
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out renderJSON
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestAgeLine(t *testing.T) {
+	const tail = " have not moved for 30+ days while this project kept working; if finished, close each with /director:complete <workstream>)\n"
+	newest := idAt(t, 100)
+	m := manifestJSON{LastID: newest}
+
+	got := ageLine(renderOf(t, map[string][]string{
+		"zeta":  {idAt(t, 1)},
+		"alpha": {idAt(t, 2), idAt(t, 3)},
+		"edge":  {idAt(t, 70)}, // exactly 30 days behind: counts
+		"fresh": {idAt(t, 99)},
+	}), m)
+	if want := "(4 position(s) on [alpha], [edge], [zeta]" + tail; got != want {
+		t.Errorf("age line = %q, want %q", got, want)
+	}
+	if got := ageLine(renderOf(t, map[string][]string{"a": {idAt(t, 71)}, "b": {newest}}), m); got != "" {
+		t.Errorf("nothing 30 days behind: %q, want none", got)
+	}
+	if got := ageLine(renderOf(t, map[string][]string{"a": {"!bad", idAt(t, 1)}}), m); got != "(1 position(s) on [a]"+tail {
+		t.Errorf("an unparseable position is skipped: %q", got)
+	}
+	if got := ageLine(renderOf(t, map[string][]string{"a": {idAt(t, 1)}}), manifestJSON{LastID: "~not-a-ulid"}); got != "" {
+		t.Errorf("an unparseable newest id removes the line: %q", got)
+	}
+	if got := ageLine(renderOf(t, nil), m); got != "" {
+		t.Errorf("no positions: %q", got)
+	}
+}

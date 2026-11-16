@@ -39,12 +39,18 @@ type ResumeHandoffState struct {
 
 // JSONProjection is the machine-readable form of `director render`. It mirrors
 // the live semantic sections of Digest, but carries complete event records.
+//
+// NewerSchemaEvents counts the events a newer director wrote, which this build
+// folded by the nearest rules it knows (Projection.NewerSchema). It is omitted
+// when zero, so the envelope of every log this build fully understands is
+// unchanged, and the envelope's schema_version stays 1 (the field is additive).
 type JSONProjection struct {
-	SchemaVersion  int                  `json:"schema_version"`
-	Project        string               `json:"project"`
-	Decisions      []EventState         `json:"decisions"`
-	OpenItems      []EventState         `json:"open_items"`
-	ResumeHandoffs []ResumeHandoffState `json:"resume_handoffs"`
+	SchemaVersion     int                  `json:"schema_version"`
+	Project           string               `json:"project"`
+	Decisions         []EventState         `json:"decisions"`
+	OpenItems         []EventState         `json:"open_items"`
+	ResumeHandoffs    []ResumeHandoffState `json:"resume_handoffs"`
+	NewerSchemaEvents int                  `json:"newer_schema_events,omitempty"`
 }
 
 // JSONEvent is the machine-readable form of `director show`: one durable event
@@ -60,11 +66,12 @@ type JSONEvent struct {
 // representations for "no state".
 func ProjectionJSON(proj Projection, repoKey string) ([]byte, error) {
 	out := JSONProjection{
-		SchemaVersion:  JSONSchemaVersion,
-		Project:        repoKey,
-		Decisions:      make([]EventState, 0, len(proj.Decisions)),
-		OpenItems:      make([]EventState, 0, len(proj.OpenItems)),
-		ResumeHandoffs: make([]ResumeHandoffState, 0, len(proj.ResumeHandoffs)),
+		SchemaVersion:     JSONSchemaVersion,
+		Project:           repoKey,
+		Decisions:         make([]EventState, 0, len(proj.Decisions)),
+		OpenItems:         make([]EventState, 0, len(proj.OpenItems)),
+		ResumeHandoffs:    make([]ResumeHandoffState, 0, len(proj.ResumeHandoffs)),
+		NewerSchemaEvents: proj.NewerSchema,
 	}
 	for _, ev := range proj.Decisions {
 		out.Decisions = append(out.Decisions, EventState{Lifecycle: StateActive, Event: ev})
