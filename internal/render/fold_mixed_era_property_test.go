@@ -199,6 +199,21 @@ type bruteResult struct {
 //	            (a schema-1 note reaches a schema-1 handoff only through M1)
 //	era(h) != 1: live iff no note of any era names h
 func bruteForceFold(events []event.Event) bruteResult {
+	return bruteForceFoldWithQuirk(events, nil)
+}
+
+// wsID names a handoff id within one workstream.
+type wsID struct{ ws, id string }
+
+// bruteForceFoldWithQuirk is bruteForceFold with the one legacy behavior schema-1
+// identity keeps on purpose (see the quirk note in TestFoldReusedIDProperty): for
+// a handoff line whose (workstream, id) is in quirk, the I1 candidate, "the lowest
+// schema-1 implicit handoff above h", is h's own id, because nextImplicit steps
+// past one equal id and lands on the second line that carries it. That is the
+// only place the quirk reaches; every other candidate of that handoff, and every
+// path of every other handoff, is decided as bruteForceFold decides it, so a
+// retirement By that is not the quirk's self-retirement is a difference.
+func bruteForceFoldWithQuirk(events []event.Event, quirk map[wsID]bool) bruteResult {
 	era1 := func(e event.Event) bool { return e.SchemaVersion <= 1 }
 
 	isH := map[string]bool{}
@@ -338,9 +353,13 @@ func bruteForceFold(events []event.Event) bruteResult {
 			// The I1 handoff: the lowest schema-1 implicit handoff above h, when h
 			// is below the mark.
 			if h.ID < I1[h.Workstream] {
-				for _, o := range events {
-					if o.Type == event.KindHandoff && era1(o) && !lineHasSRef(o) && o.Workstream == h.Workstream && o.ID > h.ID {
-						cands = append(cands, Retirement{By: o.ID, Verb: VerbSuperseded})
+				if quirk[wsID{h.Workstream, h.ID}] {
+					cands = append(cands, Retirement{By: h.ID, Verb: VerbSuperseded})
+				} else {
+					for _, o := range events {
+						if o.Type == event.KindHandoff && era1(o) && !lineHasSRef(o) && o.Workstream == h.Workstream && o.ID > h.ID {
+							cands = append(cands, Retirement{By: o.ID, Verb: VerbSuperseded})
+						}
 					}
 				}
 			}
@@ -696,7 +715,7 @@ func (c shapeCounts) report(t *testing.T) {
 // qualify): the logs it checked, and among them the logs that put a reused
 // schema-1 id under a schema-1 note's conclusion. It fails if none did.
 func TestFoldReusedIDProperty(t *testing.T) {
-	logsChecked, logsReusedNamedByV1Note := 0, 0
+	logsChecked, logsReusedNamedByV1Note, logsWithQuirk := 0, 0, 0
 	for _, seed := range []int64{1, 42, 2026} {
 		r := rand.New(rand.NewSource(seed))
 		for trial := 0; trial < 2000; trial++ {
@@ -731,40 +750,14 @@ func TestFoldReusedIDProperty(t *testing.T) {
 			}
 
 			proj := Fold(events)
-			want := bruteForceFold(events)
-			gotRetired := map[string]Retirement{}
-			for id, r := range proj.Retired {
-				if _, ok := want.handoffWS[id]; ok {
-					gotRetired[id] = r
-				}
+			if diff := reusedIDFoldDiff(events, proj); diff != "" {
+				t.Fatalf("seed %d trial %d: %s\n%s", seed, trial, diff, dumpMixed(events))
 			}
-			// One legacy quirk is kept on purpose, because schema-1 identity
-			// requires it: nextImplicit steps past a single equal id, so a handoff
-			// id that two implicit schema-1 lines of one workstream both carry is
-			// "retired by" itself. The brute force names the next distinct id
-			// instead, so for such an id only the fact of retirement is compared.
-			type wsID struct{ ws, id string }
-			implicitLines := map[wsID]int{}
-			for _, ev := range events {
-				if ev.Type == event.KindHandoff && event.Era(ev) == 1 && !bruteQualifies(events, ev) {
-					implicitLines[wsID{ev.Workstream, ev.ID}]++
+			for id, ret := range proj.Retired {
+				if ret.By == id {
+					logsWithQuirk++ // a handoff retired by itself: the quirk was exercised
+					break
 				}
-			}
-			for k, n := range implicitLines {
-				if n < 2 {
-					continue
-				}
-				if _, ok := gotRetired[k.id]; ok != (want.retired[k.id] != Retirement{}) {
-					t.Fatalf("seed %d trial %d: id %s retired %v in Fold, %v in brute force", seed, trial, k.id, ok, !ok)
-				}
-				delete(gotRetired, k.id)
-				delete(want.retired, k.id)
-			}
-			if !reflect.DeepEqual(stacksOf(proj), want.stacks) || !equalIDs(proj.ConcludedHandoffs, want.concluded) ||
-				!equalIDs(proj.SupersededHandoffs, want.superseded) || !reflect.DeepEqual(gotRetired, want.retired) {
-				t.Fatalf("seed %d trial %d: Fold differs from brute force on a log with reused ids\nstacks %v vs %v\nconcluded %v vs %v\nsuperseded %v vs %v\nretired %+v vs %+v\n%s",
-					seed, trial, stacksOf(proj), want.stacks, proj.ConcludedHandoffs, want.concluded,
-					proj.SupersededHandoffs, want.superseded, gotRetired, want.retired, dumpMixed(events))
 			}
 
 			// Count this log: it is checked, and it is one of the logs that put a
@@ -792,9 +785,103 @@ func TestFoldReusedIDProperty(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("logs checked: %d; of them, logs with a reused schema-1 id named by a schema-1 note: %d", logsChecked, logsReusedNamedByV1Note)
+	t.Logf("logs checked: %d; of them, logs with a reused schema-1 id named by a schema-1 note: %d; logs where the fold retires a handoff by itself (the legacy quirk): %d", logsChecked, logsReusedNamedByV1Note, logsWithQuirk)
 	if logsReusedNamedByV1Note == 0 {
 		t.Error("the generator never put a reused schema-1 id under a schema-1 note's conclusion")
+	}
+	if logsWithQuirk == 0 {
+		t.Error("the generator never produced the legacy quirk the oracle models, so its narrowing was not exercised")
+	}
+}
+
+// reusedIDFoldDiff compares proj, the fold of events, with the brute force on a
+// log that may carry a handoff id on two lines, and describes the first
+// difference, or returns "" when they agree. One legacy quirk is kept on purpose,
+// because schema-1 identity requires it: nextImplicit steps past a single equal
+// id, so a handoff id that two implicit schema-1 lines of one workstream both
+// carry is "retired by" itself (b41c438 did the same). The brute force is told
+// exactly those (workstream, id) pairs and models that self-retirement and nothing
+// else, so every other retirement, By and verb included, is compared in full.
+func reusedIDFoldDiff(events []event.Event, proj Projection) string {
+	implicitLines := map[wsID]int{}
+	for _, ev := range events {
+		if ev.Type == event.KindHandoff && event.Era(ev) == 1 && !bruteQualifies(events, ev) {
+			implicitLines[wsID{ev.Workstream, ev.ID}]++
+		}
+	}
+	quirk := map[wsID]bool{}
+	for k, n := range implicitLines {
+		if n >= 2 {
+			quirk[k] = true
+		}
+	}
+	want := bruteForceFoldWithQuirk(events, quirk)
+	gotRetired := map[string]Retirement{}
+	for id, r := range proj.Retired {
+		if _, ok := want.handoffWS[id]; ok {
+			gotRetired[id] = r
+		}
+	}
+	if !reflect.DeepEqual(stacksOf(proj), want.stacks) || !equalIDs(proj.ConcludedHandoffs, want.concluded) ||
+		!equalIDs(proj.SupersededHandoffs, want.superseded) || !reflect.DeepEqual(gotRetired, want.retired) {
+		return fmt.Sprintf("Fold differs from brute force on a log with reused ids\nstacks %v vs %v\nconcluded %v vs %v\nsuperseded %v vs %v\nretired %+v vs %+v",
+			stacksOf(proj), want.stacks, proj.ConcludedHandoffs, want.concluded,
+			proj.SupersededHandoffs, want.superseded, gotRetired, want.retired)
+	}
+	return ""
+}
+
+// TestReusedIDQuirkIsPermittedAndNothingElse holds the property's exception to
+// the one quirk it names. Handoff N is carried by two implicit schema-1 lines of
+// one workstream, with another implicit handoff above it, so the fold retires N by
+// N itself. That, and only that, agrees with the oracle; the same log with N
+// retired by anything else (the handoff above it, a note, a different verb) is a
+// difference, and so is a wrong By on any other handoff of the log.
+func TestReusedIDQuirkIsPermittedAndNothingElse(t *testing.T) {
+	id := func(i int) string { return fmt.Sprintf("01K%023d", i) }
+	h := func(i int) event.Event {
+		return event.Event{ID: id(i), SchemaVersion: 1, Type: event.KindHandoff, Workstream: "w", Body: fmt.Sprintf("h%d", i)}
+	}
+	// 1 is below N and retired by the next implicit handoff, N (2); N (carried by
+	// two lines) is retired by itself under the quirk; 3 is the top and stays live.
+	events := []event.Event{h(1), h(2), h(2), h(3)}
+	proj := Fold(events)
+	const n, c = 2, 3
+	if got := proj.Retired[id(n)]; got.By != id(n) || got.Verb != VerbSuperseded {
+		t.Fatalf("setup: the fold retires %s by %+v, want it retired by itself (the quirk this log is built to hold)", id(n), got)
+	}
+	if diff := reusedIDFoldDiff(events, proj); diff != "" {
+		t.Fatalf("the quirk must be permitted, but: %s", diff)
+	}
+
+	tamper := func(mutate func(Retirement) Retirement, of int) Projection {
+		out := proj
+		out.Retired = map[string]Retirement{}
+		for k, v := range proj.Retired {
+			out.Retired[k] = v
+		}
+		out.Retired[id(of)] = mutate(proj.Retired[id(of)])
+		return out
+	}
+	for name, bad := range map[string]Projection{
+		"N retired by the handoff above it, not by itself": tamper(func(r Retirement) Retirement { r.By = id(c); return r }, n),
+		"N retired by an unrelated id":                     tamper(func(r Retirement) Retirement { r.By = id(9); return r }, n),
+		"N retired with another verb":                      tamper(func(r Retirement) Retirement { r.Verb = VerbConcluded; return r }, n),
+		"N not retired at all":                             tamper(func(r Retirement) Retirement { return Retirement{} }, n),
+		"a wrong By on another handoff":                    tamper(func(r Retirement) Retirement { r.By = id(c); return r }, 1),
+	} {
+		if reusedIDFoldDiff(events, bad) == "" {
+			t.Errorf("%s: the oracle accepted it", name)
+		}
+	}
+
+	// A log with the same shape but no reused id has no quirk: the same By is then a
+	// difference even though it is what the quirk would have said.
+	unique := []event.Event{h(1), h(2), h(3)}
+	selfRetired := Fold(unique)
+	selfRetired.Retired = map[string]Retirement{id(1): {By: id(2), Verb: VerbSuperseded}, id(2): {By: id(2), Verb: VerbSuperseded}}
+	if reusedIDFoldDiff(unique, selfRetired) == "" {
+		t.Error("a self-retirement was permitted on an id carried by one line")
 	}
 }
 

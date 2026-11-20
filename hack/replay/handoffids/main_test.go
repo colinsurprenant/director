@@ -313,6 +313,94 @@ func TestReadErrorsAreNotLabeledLineLengthFailures(t *testing.T) {
 	}
 }
 
+// dataThenError returns all of its data, and the error with the last byte in the
+// same Read, as an io.Reader may.
+type dataThenError struct {
+	data string
+	err  error
+}
+
+func (r *dataThenError) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if r.data == "" {
+		return n, r.err
+	}
+	return n, nil
+}
+
+// TestAPendingReadErrorIsReportedAgainstTheLastCompleteLine: bufio.Scanner hands
+// the bytes that arrived before a read error over as one last token. That token is
+// not a line: it is neither counted (the error is not reported against a line
+// after it, one that does not exist) nor parsed (a JSON error on a truncated token
+// does not hide the read error). Both the valid record with no final newline and
+// the truncated one end in the read error, naming line 1, the last complete line.
+func TestAPendingReadErrorIsReportedAgainstTheLastCompleteLine(t *testing.T) {
+	boom := errors.New("disk on fire")
+	first := `{"id":"` + idA + `","type":"handoff"}` + "\n"
+	cases := []struct {
+		name string
+		tail string
+	}{
+		{"a valid record with no final newline", `{"id":"` + idB + `","type":"handoff"}`},
+		{"truncated JSON", `{"id":"` + idB + `","type":"hand`},
+		{"a lone carriage return", "\r"},
+	}
+	readers := map[string]func(text string) io.Reader{
+		"the error in its own read": func(text string) io.Reader {
+			return io.MultiReader(strings.NewReader(text), iotest.ErrReader(boom))
+		},
+		"the error with the last bytes": func(text string) io.Reader { return &dataThenError{text, boom} },
+	}
+	for _, tc := range cases {
+		for rname, mk := range readers {
+			t.Run(tc.name+", "+rname, func(t *testing.T) {
+				var l, reused strings.Builder
+				err := run(mk(first+tc.tail), &l, &reused)
+				if !errors.Is(err, boom) {
+					t.Fatalf("err = %v, want the injected read error", err)
+				}
+				if strings.Contains(err.Error(), "not an event the store can parse") {
+					t.Errorf("err = %v: the read error was masked by a JSON error on the bytes before it", err)
+				}
+				if !strings.Contains(err.Error(), "the last complete line is line 1") || !strings.Contains(err.Error(), "line 2:") {
+					t.Errorf("err = %v, want line 2 (the one the failure cut short) and line 1 as the last complete line", err)
+				}
+				if strings.Contains(err.Error(), "line 3") {
+					t.Errorf("err = %v: the error was reported against a line that does not exist", err)
+				}
+				if l.String() != "1\t"+idA+"\n" {
+					t.Errorf("lines = %q: the unterminated bytes before the error were counted as a line", l.String())
+				}
+			})
+		}
+	}
+
+	// Nothing before the error: no line was complete.
+	var l, reused strings.Builder
+	err := run(io.MultiReader(strings.NewReader(`{"id":"`+idA+`","type":"hand`), iotest.ErrReader(boom)), &l, &reused)
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "no line was complete before it") {
+		t.Errorf("err = %v, want the read error and that no line was complete", err)
+	}
+
+	// Complete lines that arrive in the same read as the error are lines: a bad one
+	// among them is still the JSON error it is, not the read error.
+	err = run(&dataThenError{"not json\n" + first, boom}, &l, &reused)
+	if err == nil || errors.Is(err, boom) || !strings.Contains(err.Error(), "line 1 is not an event the store can parse") {
+		t.Errorf("err = %v, want the JSON error on the complete line 1", err)
+	}
+
+	// At a clean end of file the same bytes are the log's last line: a valid record
+	// is read, and a truncated one is the JSON error on line 2.
+	lines, _, err := list(t, first+`{"id":"`+idB+`","type":"handoff"}`)
+	if err != nil || lines != "1\t"+idA+"\n2\t"+idB+"\n" {
+		t.Errorf("an unterminated last line at a clean EOF: %q, %v; want both handoffs and no error", lines, err)
+	}
+	if _, _, err := list(t, first+`{"id":"`+idB+`","type":"hand`); err == nil || !strings.Contains(err.Error(), "line 2 is not an event the store can parse") {
+		t.Errorf("truncated JSON at a clean EOF: err = %v, want the JSON error on line 2", err)
+	}
+}
+
 // closeFailer is a WriteCloser whose Close fails.
 type closeFailer struct {
 	strings.Builder

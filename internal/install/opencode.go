@@ -191,44 +191,68 @@ func opencodeInstallPresent() bool {
 	if err != nil {
 		return false
 	}
-	present, _ := OpenCodePluginPresent(pluginPath) // the read error is for doctor; reclaim fails open
-	return present
+	return opencodePluginManaged(pluginPath)
+}
+
+// opencodePluginManaged is the probe behind the uninstall gates, and it decides
+// as it did at b41c438: the whole file is read, and anything that stops that (a
+// missing file, a dangling symlink, a directory, a file that cannot be read)
+// reads as "no OpenCode install". It is deliberately NOT bounded: a gate that
+// answered "absent" for a managed plugin whose marker lies past a bound would let
+// another target's uninstall remove the fallback binary that plugin still uses.
+// Doctor, which reports on the install, uses the bounded OpenCodePluginPresent
+// and ReadOpenCodePlugin instead.
+func opencodePluginManaged(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(data, []byte(opencodeManagedMarker))
 }
 
 // OpenCodePluginPresent reports whether path holds a Director-managed plugin
-// file (exists AND carries the managed marker) — the shared probe behind
-// opencodeInstallPresent and `director doctor`. A path with nothing at it is
-// (false, nil), by the store's rule for absence (event.PathTrulyAbsent): a
-// symlink at the path or above it whose target is gone, or an ancestor that is a
-// file, is not absence. A file that exists but cannot be read, or is not a
-// regular file, is (false, err): without reading it nothing can be said of it,
-// and a caller that reports on the install (doctor) must not let it vanish. Only
-// the first maxPluginBytes are read, far more than the plugin's real size.
+// file (exists AND carries the managed marker), for `director doctor`. See
+// ReadOpenCodePlugin for what is read and what is an error. Install and
+// uninstall do not use it (opencodePluginManaged).
 func OpenCodePluginPresent(path string) (bool, error) {
+	_, managed, err := ReadOpenCodePlugin(path)
+	return managed, err
+}
+
+// ReadOpenCodePlugin reads the plugin candidate at path for doctor: its text (the
+// first maxPluginBytes of it) and whether that text carries the managed marker. A
+// path with nothing at it is (nil, false, nil), by the store's rule for absence
+// (event.PathTrulyAbsent): a symlink at the path or above it whose target is
+// gone, or an ancestor that is a file, is not absence. A file that exists but
+// cannot be read, or is not a regular file, is an error naming it: it is checked
+// before it is opened, so a FIFO cannot hang the read, and a caller that reports
+// on the install must not let it vanish. The bound is far more than the plugin's
+// real size.
+func ReadOpenCodePlugin(path string) (text []byte, managed bool, err error) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		if event.PathTrulyAbsent(path, err) {
-			return false, nil
+			return nil, false, nil
 		}
-		return false, err
+		return nil, false, err
 	}
 	if !fi.Mode().IsRegular() {
-		return false, fmt.Errorf("%s is not a regular file (%s)", path, fi.Mode())
+		return nil, false, fmt.Errorf("%s is not a regular file (%s)", path, fi.Mode())
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxPluginBytes))
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	return bytes.Contains(data, []byte(opencodeManagedMarker)), nil
+	return data, bytes.Contains(data, []byte(opencodeManagedMarker)), nil
 }
 
-// maxPluginBytes bounds how much of a plugin file OpenCodePluginPresent reads:
-// the embedded plugin is about 45 KB, and its marker sits near the top.
+// maxPluginBytes bounds how much of a plugin file ReadOpenCodePlugin reads: the
+// embedded plugin is about 45 KB, and its marker sits near the top.
 const maxPluginBytes = 1 << 20
 
 // writeOpenCodePlugin materializes the embedded plugin at pluginPath with the

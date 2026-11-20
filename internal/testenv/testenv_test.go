@@ -1,17 +1,11 @@
 package testenv
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
-	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -43,6 +37,20 @@ var pinned = []string{
 var notCleared = map[string]string{
 	"DIRECTOR_HUB": "every test that needs a hub sets it; clearing it would send a test that forgets to $HOME/.director",
 	"PATH":         "the tests that run git and the built binary need it; doctor reads it only to list the directories whose `director` it would probe, and a test that reaches doctorInputsFromEnv stubs both that list and the probe (doctorPathDirs, doctorDirectorVersion), so no test depends on its value",
+	"HOME":         "os.UserHomeDir reads it on Unix, and every default path under it (~/.claude, ~/.agents, ~/.config/opencode, ~/.director) is resolved from it; the tests that reach a default set it (isolateDoctorHome) or the path override, and git, which the tests run, reads its configuration from it",
+	"USERPROFILE":  "os.UserHomeDir reads it on Windows, where the tests that reach a default path set it beside HOME (isolateDoctorHome); the same reasons as HOME",
+
+	// Names the shell shims reference that are not inherited variables. The scan of
+	// a shell script lists every $NAME it sees and cannot tell these apart.
+	"BASH_SOURCE":  "a bash builtin array the shell sets to the script's own path; it is not read from the environment",
+	"director_bin": "a local the shims assign before they read it, from DIRECTOR_BIN (cleared) and the PATH lookup",
+	"here":         "a local the shims assign before they read it: the directory the shim lives in",
+}
+
+// wholeEnvUses names every file that uses the environment as a whole (os.Environ,
+// os.ExpandEnv): the guard cannot say which variables such a use reads.
+var wholeEnvUses = map[string]string{
+	"internal/identity/git.go": "passes the inherited environment on to the git it runs, adding LC_ALL=C, and names no variable itself; the variables git reads (GIT_DIR and the like) are not cleared by testenv.Clear",
 }
 
 func TestClearUnsetsExactlyThePinnedList(t *testing.T) {
@@ -71,118 +79,39 @@ func TestClearUnsetsExactlyThePinnedList(t *testing.T) {
 	}
 }
 
+// moduleName is the module path of the repository the guard scans.
+func moduleName(t *testing.T, root string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^module\s+(\S+)`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("go.mod names no module")
+	}
+	return string(m[1])
+}
+
 // TestEveryVariableTheCodeReadsIsAccountedFor is the drift guard behind the
 // list: it finds every environment variable the non-test code under cmd/ and
-// internal/ reads (os.Getenv and os.LookupEnv calls, resolving the constant they
-// name, and any DIRECTOR_, CODEX_, OPENCODE_, COPILOT_ or CLAUDE_ name in the
-// shell shims and the OpenCode plugin) and requires each to be cleared or
-// excluded with a reason. A new read added without deciding which fails here.
+// internal/ reads (scanEnvReads: os.Getenv and os.LookupEnv calls, however os is
+// imported, resolving the constant they name in its own package; the variables
+// os.UserHomeDir and its kin read; every variable the shell shims reference and
+// the OpenCode plugin reads) and requires each to be cleared or excluded with a
+// reason. A reference that hides the variable it reads, such as `getenv :=
+// os.Getenv`, fails as unaccountable. A new read added without deciding which
+// fails here.
 func TestEveryVariableTheCodeReadsIsAccountedFor(t *testing.T) {
 	root := filepath.Join("..", "..")
-	consts := map[string]string{} // identifier -> string constant, across the scanned packages
-	type call struct{ file, arg string }
-	var calls []call
-	tokens := map[string]string{} // name -> first file mentioning it (shims, plugin)
-	nameRE := regexp.MustCompile(`\b(?:DIRECTOR|CODEX|OPENCODE|COPILOT|CLAUDE)_[A-Z0-9_]+\b`)
-
-	for _, dir := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			base := d.Name()
-			if d.IsDir() {
-				if base == "testenv" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasSuffix(base, "_test.go") || strings.Contains(base, ".smoke.") {
-				return nil
-			}
-			switch filepath.Ext(base) {
-			case ".go":
-				f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-				if err != nil {
-					return err
-				}
-				ast.Inspect(f, func(n ast.Node) bool {
-					switch n := n.(type) {
-					case *ast.ValueSpec:
-						for i, name := range n.Names {
-							if i < len(n.Values) {
-								if lit, ok := n.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-									if s, err := strconv.Unquote(lit.Value); err == nil {
-										consts[name.Name] = s
-									}
-								}
-							}
-						}
-					case *ast.CallExpr:
-						sel, ok := n.Fun.(*ast.SelectorExpr)
-						if !ok || len(n.Args) != 1 {
-							return true
-						}
-						if pkg, isIdent := sel.X.(*ast.Ident); !isIdent || pkg.Name != "os" {
-							return true
-						}
-						if sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv" {
-							return true
-						}
-						switch a := n.Args[0].(type) {
-						case *ast.BasicLit:
-							s, _ := strconv.Unquote(a.Value)
-							calls = append(calls, call{path, s})
-						case *ast.Ident:
-							calls = append(calls, call{path, "const:" + a.Name})
-						case *ast.SelectorExpr:
-							calls = append(calls, call{path, "const:" + a.Sel.Name})
-						default:
-							calls = append(calls, call{path, "unresolvable"})
-						}
-					}
-					return true
-				})
-			case ".sh", ".js":
-				b, err := os.ReadFile(path)
-				if err != nil {
-					return err
-				}
-				for _, m := range nameRE.FindAllString(string(b), -1) {
-					if _, ok := tokens[m]; !ok {
-						tokens[m] = path
-					}
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+	scan, err := scanEnvReads(root, moduleName(t, root), []string{"cmd", "internal"})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	read := map[string]string{} // variable -> where it is read
-	for _, c := range calls {
-		name := c.arg
-		if strings.HasPrefix(name, "const:") {
-			v, ok := consts[strings.TrimPrefix(name, "const:")]
-			if !ok {
-				t.Errorf("%s: os.Getenv/LookupEnv of %s, which is not a string constant this guard can resolve", c.file, name)
-				continue
-			}
-			name = v
-		}
-		if name == "unresolvable" {
-			t.Errorf("%s: os.Getenv/LookupEnv of a computed name this guard cannot resolve", c.file)
-			continue
-		}
-		read[name] = c.file
+	for _, p := range scan.problems {
+		t.Error(p)
 	}
-	for name, file := range tokens {
-		if _, ok := read[name]; !ok {
-			read[name] = file
-		}
-	}
+	read := scan.reads
 	if len(read) == 0 {
 		t.Fatal("the guard found no environment reads at all: it is scanning the wrong place")
 	}
@@ -206,12 +135,31 @@ func TestEveryVariableTheCodeReadsIsAccountedFor(t *testing.T) {
 		}
 		t.Errorf("%s (read in %s) is neither cleared by testenv.Clear nor excluded with a reason in notCleared", name, read[name])
 	}
-	for name := range notCleared {
+	for name, why := range notCleared {
+		if why == "" {
+			t.Errorf("notCleared lists %s with no reason", name)
+		}
 		if _, ok := read[name]; !ok {
 			t.Errorf("notCleared lists %s, which no non-test code reads any more: drop it", name)
 		}
 		if cleared[name] {
 			t.Errorf("%s is both cleared and excluded", name)
+		}
+	}
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		if notCleared[name] == "" {
+			t.Errorf("%s must be excluded with a reason: every os.UserHomeDir call reads it", name)
+		}
+	}
+
+	for file, fn := range scan.whole {
+		if why := wholeEnvUses[file]; why == "" {
+			t.Errorf("%s uses %s, which reads the environment without naming a variable: add a reasoned entry to wholeEnvUses, or read the variables it needs directly", file, fn)
+		}
+	}
+	for file := range wholeEnvUses {
+		if _, ok := scan.whole[file]; !ok {
+			t.Errorf("wholeEnvUses lists %s, which no longer uses the environment as a whole: drop it", file)
 		}
 	}
 }

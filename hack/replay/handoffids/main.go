@@ -35,10 +35,20 @@
 // spelling by exact match, so a lowercase handoff id would be answered by some
 // other line, or by none) ends the run with the line number on stderr and exit
 // status 1. Only an empty line is skipped, as the store skips it.
+//
+// A read error ends the run too, and is reported as what it is. bufio.Scanner
+// hands over the bytes that arrived before a read error as one last token, as if
+// the log ended there. That token is the front of a line the failure cut short,
+// or a record whose newline never came: it is neither counted as a line nor
+// parsed (so a JSON error on it cannot hide the read error, and the error is not
+// reported against a line after it), and the message names the last complete
+// line. The same bytes at a clean end of file are the log's last line, as the
+// store reads them.
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +87,14 @@ type carrier struct {
 func run(r io.Reader, lines, reused io.Writer) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
+	// ScanLines, as the store has it, noting whether the token it just returned
+	// ended at the end of the input and not at a newline.
+	unterminated := false
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		unterminated = token != nil && bytes.IndexByte(data[:advance], '\n') < 0
+		return advance, token, err
+	})
 
 	byULID := map[string][]carrier{} // canonical id -> its lines
 	byRaw := map[string][]carrier{}  // an id that is not a ULID -> its lines
@@ -84,6 +102,9 @@ func run(r io.Reader, lines, reused io.Writer) error {
 
 	n := 0
 	for sc.Scan() {
+		if unterminated && sc.Err() != nil {
+			break // the bytes before a read error, not a line: the error is reported below
+		}
 		n++
 		raw := sc.Bytes()
 		if len(raw) == 0 {
@@ -116,11 +137,15 @@ func run(r io.Reader, lines, reused io.Writer) error {
 	}
 	if err := sc.Err(); err != nil {
 		// Only a line over the limit gets the limit's explanation; any other read
-		// failure (an I/O error, a log that is a directory) is passed through as it is.
+		// failure (an I/O error, a log that is a directory) is passed through as it
+		// is, with the line it interrupted and the last line that was complete.
 		if errors.Is(err, bufio.ErrTooLong) {
 			return fmt.Errorf("line %d: %w (the store refuses a line over %d bytes, so every verb would fail on this log)", n+1, err, maxLineBytes)
 		}
-		return fmt.Errorf("line %d: %w", n+1, err)
+		if n == 0 {
+			return fmt.Errorf("line 1: %w (no line was complete before it)", err)
+		}
+		return fmt.Errorf("line %d: %w (the last complete line is line %d)", n+1, err, n)
 	}
 
 	report := func(key, shown string, cs []carrier, handoff bool) error {

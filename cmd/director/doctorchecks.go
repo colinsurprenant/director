@@ -29,6 +29,16 @@ import (
 // this binary installs (copies), logs holding events from a newer director (newer
 // schema), and the SessionStarts Director stayed out of (mutes). Each returns
 // nothing when there is nothing to say, except mutes, which is informational.
+//
+// How these checks read, which holds for every file they open: the path is
+// statted first and anything that is not a regular file (a FIFO, whose open would
+// block forever, a device, a directory) is refused with a warning that names it
+// (refuseNonRegular; the plugin's reader, install.ReadOpenCodePlugin, does the
+// same); a file is read to a bound, never whole (the tail of the health log, the
+// length of an expected copy plus one byte, the first maxPluginBytes of the
+// plugin); and a project log is scanned event by event with
+// event.Store.ScanTolerant, which keeps no event, so what is held is a summary
+// and not the log. A read that fails is a row that says so, never an empty answer.
 
 // firstSchemaV2Release is the first release that reads schema-2 events. A binary
 // older than this misreads one: it folds a root handoff as retiring everything
@@ -143,14 +153,18 @@ type projectSchema struct {
 // scanHubSchemas reads every project log under hub once. A project is a
 // directory under projects/, a symlink to one included (the store follows a
 // symlinked project dir, and so must this). A log is read with the store's
-// tolerant reader (event.Store.ReadTolerant), which keeps the evidence of every
-// line that parses and of everything read before an I/O error: doctor is a
-// diagnostic, so one truncated append must not hide the schema-2 or schema-3
-// events around it. A walk that fails (the projects directory cannot be listed, a
-// project cannot be statted) never reads as an empty hub: it comes back as an
-// entry with walkMsg set, which the log-lines row reports as an incomplete scan.
-// The other checks still work from what was seen (a hub that could not be listed
-// holds no schema-2 event as far as they know), so that row is the signal.
+// tolerant scanner (event.Store.ScanTolerant), which counts the lines that do not
+// parse and still visits every line that does, and everything read before an I/O
+// error: doctor is a diagnostic, so one truncated append must not hide the
+// schema-2 or schema-3 events around it. The events are folded into a project's
+// summary as they are read and not kept (see schemaSummary). A log that is not a
+// regular file (a FIFO, a device) is refused before it is opened, as a read
+// error: opening a FIFO blocks until something writes to it. A walk that fails
+// (the projects directory cannot be listed, a project cannot be statted) never
+// reads as an empty hub: it comes back as an entry with walkMsg set, which the
+// log-lines row reports as an incomplete scan. The other checks still work from
+// what was seen (a hub that could not be listed holds no schema-2 event as far as
+// they know), so that row is the signal.
 func scanHubSchemas(hub string, now time.Time) []projectSchema {
 	projects := filepath.Join(hub, "projects")
 	entries, err := os.ReadDir(projects)
@@ -167,56 +181,104 @@ func scanHubSchemas(hub string, now time.Time) []projectSchema {
 		if !fi.IsDir() {
 			continue // not a project (a stray file, or a symlink to one)
 		}
-		tr, err := event.NewStore(hub, e.Name()).ReadTolerant()
-		s := summarizeSchemas(e.Name(), tr.Events, now)
-		s.badLines, s.firstBad, s.readErr = tr.Bad, tr.FirstBad, err
+		store := event.NewStore(hub, e.Name())
+		sum := newSchemaSummary(e.Name(), now)
+		var scan event.TolerantScan
+		err = refuseNonRegular(store.Path())
+		if err == nil {
+			scan, err = store.ScanTolerant(func(ev event.Event) error { sum.add(ev); return nil })
+		}
+		s := sum.finish()
+		s.badLines, s.firstBad, s.readErr = scan.Bad, scan.FirstBad, err
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
 }
 
-func summarizeSchemas(key string, events []event.Event, now time.Time) projectSchema {
-	s := projectSchema{key: key}
+// refuseNonRegular is the check doctor makes before it opens a file it reads: an
+// error naming path when something is there that is not a regular file (a FIFO,
+// whose open blocks until a writer appears, a device, a socket, a directory),
+// after following symlinks as the open would. Nothing at the path, or a path that
+// cannot be statted, is not refused here: the open that follows reports that by
+// its own rules, and says it truthfully.
+func refuseNonRegular(path string) error {
+	if fi, err := os.Stat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file (%s)", path, fi.Mode())
+	}
+	return nil
+}
+
+// schemaSummary folds the events of one project log into what doctor reports of
+// it, one event at a time, without keeping them. What it does keep is the id of
+// each schema-1 event dated within the late-write window: whether such a write is
+// late depends on the first schema-2 event, which a later line may still lower, so
+// the verdict is only given in finish.
+type schemaSummary struct {
+	key string
+	now time.Time
+
+	hasV2 bool
+	newer int
 	// firstV2 is the lowest id of a schema-2 or newer event whose id parses: an id
 	// that does not parse has no place in the log's time order (reads never
 	// validate ids), and one that happened to sort lowest would make every recent
 	// schema-1 write look late. Such an event still counts as holding schema 2.
-	firstV2 := ""
+	firstV2 string
+	// recentV1 holds the ids of schema-1 events whose id parses and whose date is
+	// in [now-lateWriteWindow, now]: a write dated in the future is not "in the
+	// last 14 days" (a skewed clock cannot make it recent).
+	recentV1 []string
+}
+
+func newSchemaSummary(key string, now time.Time) *schemaSummary {
+	return &schemaSummary{key: key, now: now}
+}
+
+func (s *schemaSummary) add(ev event.Event) {
+	era := event.Era(ev)
+	at, idErr := id.Time(ev.ID)
+	switch {
+	case era != 1:
+		s.hasV2 = true
+		if era == event.EraNewer {
+			s.newer++
+		}
+		if idErr == nil && (s.firstV2 == "" || ev.ID < s.firstV2) {
+			s.firstV2 = ev.ID
+		}
+	case idErr != nil:
+		// an id that does not parse has no age to bound
+	case at.After(s.now) || s.now.Sub(at) > lateWriteWindow:
+	default:
+		s.recentV1 = append(s.recentV1, ev.ID)
+	}
+}
+
+// finish is the project's summary: the schema-1 events within the window that sort
+// above the first schema-2 event are the late writes, ascending.
+func (s *schemaSummary) finish() projectSchema {
+	out := projectSchema{key: s.key, hasV2: s.hasV2, newer: s.newer}
+	if s.firstV2 == "" {
+		return out
+	}
+	for _, recent := range s.recentV1 {
+		if recent > s.firstV2 {
+			out.lateV1 = append(out.lateV1, recent)
+		}
+	}
+	sort.Strings(out.lateV1)
+	return out
+}
+
+// summarizeSchemas is the summary of events held in memory, for a caller that
+// already has them.
+func summarizeSchemas(key string, events []event.Event, now time.Time) projectSchema {
+	sum := newSchemaSummary(key, now)
 	for _, ev := range events {
-		if era := event.Era(ev); era != 1 {
-			s.hasV2 = true
-			if era == event.EraNewer {
-				s.newer++
-			}
-			if _, err := id.Time(ev.ID); err != nil {
-				continue
-			}
-			if firstV2 == "" || ev.ID < firstV2 {
-				firstV2 = ev.ID
-			}
-		}
+		sum.add(ev)
 	}
-	if firstV2 == "" {
-		return s
-	}
-	for _, ev := range events {
-		if event.Era(ev) != 1 || ev.ID <= firstV2 {
-			continue
-		}
-		at, err := id.Time(ev.ID)
-		if err != nil {
-			continue // an id that does not parse has no age to bound
-		}
-		// The window is [now-14d, now]: a write dated in the future is not "in
-		// the last 14 days" (a skewed clock cannot make it recent).
-		if at.After(now) || now.Sub(at) > lateWriteWindow {
-			continue
-		}
-		s.lateV1 = append(s.lateV1, ev.ID)
-	}
-	sort.Strings(s.lateV1)
-	return s
+	return sum.finish()
 }
 
 // hubHoldsSchemaV2 reports whether any readable project log holds an event
@@ -569,8 +631,12 @@ func copiesChecks(in doctorInputs) []check {
 }
 
 // readAtMost returns the first n bytes of the file at path (fewer if it is
-// shorter).
+// shorter). Anything there that is not a regular file is refused before it is
+// opened (refuseNonRegular).
 func readAtMost(path string, n int64) ([]byte, error) {
+	if err := refuseNonRegular(path); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -654,8 +720,11 @@ func mutesCheck(in doctorInputs) (check, bool) {
 // countMutes reads the tail of the health log at path and counts the muted
 // SessionStart lines by reason from since, the later of now-mutesWindow and the
 // oldest line read. A log that is not there counts nothing; one that cannot be
-// read is an error.
+// read, or that is not a regular file (a FIFO would block the open), is an error.
 func countMutes(path string, now time.Time) (since time.Time, byReason map[string]int, total int, err error) {
+	if err := refuseNonRegular(path); err != nil {
+		return time.Time{}, nil, 0, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if event.PathTrulyAbsent(path, err) {

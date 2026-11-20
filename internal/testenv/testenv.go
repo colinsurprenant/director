@@ -9,8 +9,11 @@ package testenv
 import "os"
 
 // vars are the variables Clear unsets. Every environment variable the non-test
-// code under cmd/ and internal/ reads is either here or in the exclusion table of
-// testenv_test.go, which fails when a new one appears in neither.
+// code under cmd/ and internal/ reads (a Go call that names it, one of the
+// variables os.UserHomeDir and its kin read, a variable a shell shim references
+// or the OpenCode plugin reads) is either here or in the exclusion table of
+// testenv_test.go, which fails when a new one appears in neither. scan_test.go
+// says exactly what counts as a read.
 var vars = []string{
 	// Session recognition and mutes (the harnesses export these).
 	"DIRECTOR_DISABLE",

@@ -539,7 +539,10 @@ func copilotDocumentDrift(path string) string {
 // The plugin's SHAPE is checked first, because nothing downstream matters when
 // the host refuses to load it: see opencodePluginShapeFailure.
 func opencodeHooksCheck(in doctorInputs) (check, bool) {
-	present, perr := install.OpenCodePluginPresent(in.opencodePlugin)
+	// One bounded read of a regular file serves the presence test and the text the
+	// checks below look at: nothing is read twice, and a file that is not a regular
+	// file is refused before it is opened (a FIFO there must not hang doctor).
+	data, present, perr := install.ReadOpenCodePlugin(in.opencodePlugin)
 	if perr != nil {
 		// A plugin file that exists and cannot be read must not vanish from the
 		// report: whether it is Director's, and whether OpenCode can load it, is
@@ -550,15 +553,12 @@ func opencodeHooksCheck(in doctorInputs) (check, bool) {
 	if !present {
 		return check{}, false
 	}
-	data, readErr := os.ReadFile(in.opencodePlugin)
-	if msg := opencodePluginShapeFailure(in, data, readErr); msg != "" {
+	if msg := opencodePluginShapeFailure(in, data, nil); msg != "" {
 		return check{"opencode hooks", levelFail, msg}, true
 	}
 	baked := false
-	if readErr == nil {
-		if lit, err := json.Marshal(in.binPath); err == nil {
-			baked = bytes.Contains(data, lit)
-		}
+	if lit, err := json.Marshal(in.binPath); err == nil {
+		baked = bytes.Contains(data, lit)
 	}
 	envBin := in.directorBin != "" && !in.directorBinFromSettings
 	_, pathHit := in.lookDirector()

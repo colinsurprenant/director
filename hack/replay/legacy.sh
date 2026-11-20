@@ -1,33 +1,64 @@
 #!/usr/bin/env bash
 # legacy.sh — the legacy replay: does a new director binary read every existing
-# log exactly as the old one does?
+# log the way the old one does? By default, exactly except for the permitted deltas
+# listed below; with --mode zero, with no difference at all.
 #
 # Usage:
 #   hack/replay/legacy.sh [--mode wo2|zero] <hub> <old-binary> <new-binary>
 #
-#   --mode wo2     (the default) the permitted deltas of the read-side work order
-#                  (spec 9.5): exactly the changes listed under "Permitted deltas"
-#                  below, each asserted explicitly, and nothing else.
-#   --mode zero    no difference at all (the schema-read-side work order's mode).
+#   --mode wo2     (the default) the old and the new output may differ only by the
+#                  permitted deltas of the read-side work order (spec 9.5), listed
+#                  under "Permitted deltas" below. Each one is asserted explicitly
+#                  against the old output; any other difference fails.
+#   --mode zero    no difference at all: the two outputs must be byte-identical
+#                  (the schema-read-side work order's mode).
 #   <hub>          a Director hub directory (it must hold projects/). It is only
 #                  read: its projects/ tree is copied once and never written.
 #   <old-binary>   a director binary built from commit b41c438 (extract the
 #                  commit with `git archive b41c438` into a temp dir and build
-#                  there; not the installed `director`).
-#   <new-binary>   the build under test.
+#                  there; not the installed `director`). It is the oracle: see
+#                  "The old-binary success check" below.
+#   <new-binary>   the build under test. It must differ from the old binary.
 #
 # Both binaries run, one after the other, against ONE temp hub, so every path
 # that appears in an output (the manifest records the log path) is the same.
-# Their HOME and DIRECTOR_HUB point into temp dirs; nothing here touches the
-# hub you name beyond reading projects/.
+# Each runs with an emptied environment (PATH, TZ=UTC, LC_ALL=C, and HOME and
+# DIRECTOR_HUB pointing into temp dirs); nothing here touches the hub you name
+# beyond reading projects/.
 #
 # Per project (EVERY directory under projects/, dot-prefixed ones and ones with
 # no log yet included): `render`, `render --json`, `show --json` on every
-# handoff, `brief --project <key>`, and the manifest `render` writes. Once per
-# hub: `brief`. Exit code and stderr of every command are compared too. The OLD
-# binary is the oracle: if it exits non-zero or prints nothing on any command,
-# the replay fails and names that command and its project, instead of comparing
-# two identical failures.
+# handoff, `brief --project <key>`, and the manifest each of the two render
+# commands writes. Once per hub: `brief`. Exit code and stderr of every command
+# are compared too.
+#
+# The old-binary success check. The OLD binary is the oracle: if it exits non-zero
+# or prints nothing on any command, the replay fails and names that command and
+# its project, instead of comparing two identical failures. One command is waived:
+# the `show` of a handoff whose id is carried by more than one log line (a REUSED
+# id, below), which the old binary may legitimately fail. It still runs and is
+# still compared old against new.
+#
+# What each mode fails on (exit 1, naming the cause). Both modes fail on: the
+# old-binary success check; a missing render manifest, or a `render: manifest:`
+# line on stderr; a binary that writes anywhere in the temp hub but health/, or
+# alters the copied projects/ tree; a coverage gap (the compared projects are not
+# exactly the directories under projects/, or one lacks a command or a manifest; a
+# handoff line that is not a reused id has no saved show; the shows compared are
+# not the distinct handoff ids); a dangling symlink in projects/; a log line the
+# handoff helper cannot read (not JSON, over the store's length limit, a handoff
+# `show` could never address) or a read error on a log; and any other operational
+# error. A REUSED id never fails the replay by itself. On top of those:
+#   --mode zero  fails on any byte difference between the two passes' files.
+#   --mode wo2   fails on a different set of files between the passes; on any file
+#                that is not the old output with only the permitted deltas
+#                applied (and so on any difference at all in render --json, show
+#                --json, the manifests, the stderr files, exit codes and command
+#                lines); on a hub the deltas cannot be asserted for (a workstream
+#                name holding a newline) or a brief whose frame is not what
+#                brief.go writes; and on a count that does not add up (the
+#                hub-wide header checked other than once, or a different number
+#                of age lines asserted than the projects expected to carry one).
 #
 # The replay must never check less than it reports, so every input is discovered
 # by a method that cannot skip one, and every output is named so that no input
@@ -35,7 +66,7 @@
 #   - projects are the directories under projects/, found with find (a glob skips
 #     dot-prefixed names); after each pass the number of project directories that
 #     were compared must equal the number under projects/, and each must hold its
-#     three project commands;
+#     three project commands and its two manifests;
 #   - handoffs come from a JSON parse of every log line (hack/replay/handoffids,
 #     built from source with the Go toolchain), not from a text match, so
 #     `"type": "handoff"`, reordered keys and the like are found; ids are
@@ -47,12 +78,13 @@
 #     more than one line (a note X, then a handoff X) cannot be covered by it:
 #     every such id, of any type, is named in a REUSED IDS list, its handoffs are
 #     not counted as shown and are left out of the coverage assertion, and the
-#     final line says how many there are. `show` still runs on them and old and
-#     new are still compared (exit code, stdout, stderr), but the old binary may
-#     fail on one (when the first line with the id is a type the fold does not
-#     project, `show --json` exits 1), so a reused id is exempt from the old-binary
-#     success check. A reused id never fails the replay (the fold tests cover
-#     reused-id folding); it only refuses to claim coverage it lacks;
+#     final line says how many there are. `show` still runs on a reused handoff
+#     id and old and new are still compared (exit code, stdout, stderr), but the
+#     old binary may fail on one (when the first line with the id is a type the
+#     fold does not project, `show --json` exits 1), so it is the one command
+#     exempt from the old-binary success check. A reused id never fails the replay
+#     (the fold tests cover reused-id folding); it only refuses to claim coverage
+#     it lacks;
 #   - outputs live under p/<key>/ for a project and hub/ for the hub-wide brief,
 #     so a project named like a hub-wide command (`fleet`) keeps its own files.
 #
@@ -99,8 +131,8 @@
 # the script passes exactly that many lines through untouched. The same helper
 # refuses a hub where an event's workstream name holds a newline (schema 1 allows
 # it): the name is printed raw in the digest and the brief and could forge the
-# lines the rewrites walk, so WO2 mode fails, naming the project, before
-# anything is rewritten.
+# lines the rewrites walk, so WO2 mode fails, naming the project, before either
+# binary runs.
 # Every other file (render --json, show --json, the manifests, every stderr, exit
 # code and command line) must stay byte-identical. An old file transformed by the
 # rules above must equal the new file; if it does not, the first differing lines
@@ -111,7 +143,25 @@ set -euo pipefail
 unset CDPATH
 
 usage() {
-	echo "usage: $0 [--mode wo2|zero] <hub> <old-binary> <new-binary>" >&2
+	cat >&2 <<EOF
+usage: $0 [--mode wo2|zero] <hub> <old-binary> <new-binary>
+
+  --mode wo2    (default) old and new output may differ only by the permitted
+                deltas listed in this script's header; each is asserted against
+                the old output, and any other difference fails
+  --mode zero   old and new output must be byte-identical
+  <hub>         a Director hub directory holding projects/ (only read)
+  <old-binary>  a director built from b41c438; it is the oracle, so it must exit
+                0 and print something on every command, except the show of a
+                handoff id carried by more than one log line (a reused id)
+  <new-binary>  the build under test; it must differ from the old binary
+
+both modes also fail on: a missing render manifest, a write outside health/ in
+the temp hub, a coverage gap (a project, a command or a handoff show left
+unchecked), an unreadable log, and any other operational error. A reused id
+alone never fails the replay.
+exit: 0 as asked, 1 a failure, 2 usage
+EOF
 	exit 2
 }
 
@@ -255,8 +305,8 @@ before_sum=$(tree_sum)
 # parses as a handoff) and, deduped, $work/ids/<key>/ids; the ids carried by more
 # than one line, of any type, go to $work/ids/<key>/reused. The helper fails,
 # naming the line, on a line that is not JSON, one over the store's length limit,
-# or a handoff `show` could never address; any of those ends the replay. A project
-# with no log has no lines.
+# or a handoff `show` could never address, and on a read error (naming the last
+# complete line); any of those ends the replay. A project with no log has no lines.
 total_lines=0
 total_reused=0
 total_reused_handoffs=0
