@@ -1,0 +1,261 @@
+{
+ "harness": "opencode",
+ "version": "2.1.0",
+ "files": [
+  {
+   "src": "oc/top-keys/command.txt",
+   "dst": "top-keys/command.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^env -i",
+     "cites": [
+      "commands"
+     ]
+    },
+    {
+     "item": "^note: ",
+     "cites": [
+      "O-OC1"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-keys/stderr.txt",
+   "dst": "top-keys/stderr.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^SID=ses_",
+     "cites": [
+      "O-OC1"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-keys/payload.execute.after.1.json",
+   "dst": "top-keys/payload.execute.after.1.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC1"
+     ]
+    },
+    {
+     "item": ".sessionID",
+     "cites": [
+      "O-OC1"
+     ]
+    },
+    {
+     "item": ".eventKeys",
+     "cites": [
+      "O-OC1"
+     ]
+    },
+    {
+     "item": ".envSessionID",
+     "cites": [
+      "O-OC1"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-keys/payload.context.1.json",
+   "dst": "top-keys/payload.context.1.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC1"
+     ]
+    },
+    {
+     "item": ".sessionID",
+     "cites": [
+      "O-OC1"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-keys/payload.event.session.created.1.json",
+   "dst": "top-keys/payload.event.session.created.1.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC1",
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.sessionID",
+     "cites": [
+      "O-OC1",
+      "O-OC2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-keys/payload.plugin.init.v2.1.json",
+   "dst": "top-keys/payload.plugin.init.v2.1.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "Version"
+     ]
+    },
+    {
+     "item": ".app.version",
+     "cites": [
+      "Version"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/command.txt",
+   "dst": "top-untitled-child/command.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^env -i",
+     "cites": [
+      "commands"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/stderr.txt",
+   "dst": "top-untitled-child/stderr.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^PARENT_SID=",
+     "cites": [
+      "O-OC2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/stdout.txt",
+   "dst": "top-untitled-child/stdout.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^(CHILD|PARENT)_SID=",
+     "cites": [
+      "O-OC2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/payload.event.session.created.1.json",
+   "dst": "top-untitled-child/payload.event.session.created.1.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.sessionID",
+     "cites": [
+      "O-OC2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/payload.event.session.created.2.json",
+   "dst": "top-untitled-child/payload.event.session.created.2.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.sessionID",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.parentID",
+     "cites": [
+      "O-OC2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/payload.event.shell.created.1.json",
+   "dst": "top-untitled-child/payload.event.shell.created.1.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.info.command",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.info.metadata.sessionID",
+     "cites": [
+      "O-OC2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "oc/top-untitled-child/payload.event.shell.created.2.json",
+   "dst": "top-untitled-child/payload.event.shell.created.2.json",
+   "kind": "json",
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.info.command",
+     "cites": [
+      "O-OC2"
+     ]
+    },
+    {
+     "item": ".data.info.metadata.sessionID",
+     "cites": [
+      "O-OC2"
+     ]
+    }
+   ]
+  }
+ ]
+}

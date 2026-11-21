@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "<redacted>",
+  "session_id": "UUID-2",
+  "timestamp": "<redacted>",
+  "cwd": "<redacted>",
+  "agent_id": "UUID-2",
+  "agent_type": "general-purpose",
+  "parent_agent_id": "UUID-1",
+  "tool_use_id": "<redacted>",
+  "tool_name": "Bash",
+  "tool_input": "<redacted>"
+}

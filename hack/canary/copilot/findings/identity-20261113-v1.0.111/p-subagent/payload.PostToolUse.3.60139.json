@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "<redacted>",
+  "session_id": "UUID-1",
+  "timestamp": "<redacted>",
+  "cwd": "<redacted>",
+  "tool_use_id": "<redacted>",
+  "tool_name": "Bash",
+  "tool_input": "<redacted>",
+  "tool_result": "<redacted>"
+}

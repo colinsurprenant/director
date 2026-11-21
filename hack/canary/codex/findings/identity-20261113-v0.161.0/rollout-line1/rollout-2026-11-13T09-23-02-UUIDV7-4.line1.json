@@ -1,0 +1,51 @@
+{
+  "type": "session_meta",
+  "payload_keys": [
+    "agent_nickname",
+    "base_instructions",
+    "cli_version",
+    "context_window",
+    "creator_account_id",
+    "creator_user_id",
+    "cwd",
+    "git",
+    "history_mode",
+    "id",
+    "model_provider",
+    "multi_agent_version",
+    "originator",
+    "parent_thread_id",
+    "runtime_workspace_roots",
+    "session_id",
+    "source",
+    "thread_source",
+    "timestamp"
+  ],
+  "payload": {
+    "session_id": "UUIDV7-3",
+    "id": "UUIDV7-4",
+    "parent_thread_id": "UUIDV7-3",
+    "timestamp": "<redacted>",
+    "cwd": "<redacted>",
+    "runtime_workspace_roots": "<redacted>",
+    "originator": "codex_exec",
+    "cli_version": "<redacted>",
+    "source": {
+      "subagent": {
+        "thread_spawn": {
+          "parent_thread_id": "UUIDV7-3",
+          "depth": 1,
+          "agent_path": "<redacted>",
+          "agent_nickname": "<redacted>",
+          "agent_role": "<redacted>"
+        }
+      }
+    },
+    "thread_source": "subagent",
+    "agent_nickname": "<redacted>",
+    "model_provider": "<redacted>",
+    "history_mode": "<redacted>",
+    "multi_agent_version": "<redacted>",
+    "context_window": "<redacted>"
+  }
+}

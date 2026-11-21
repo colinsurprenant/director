@@ -1,0 +1,10 @@
+{
+  "sessionId": "<redacted>",
+  "timestamp": "<redacted>",
+  "cwd": "<redacted>",
+  "transcriptPath": "<redacted>",
+  "agentName": "<redacted>",
+  "agent_id": "<redacted>",
+  "agent_type": "<redacted>",
+  "parent_agent_id": "<redacted>"
+}

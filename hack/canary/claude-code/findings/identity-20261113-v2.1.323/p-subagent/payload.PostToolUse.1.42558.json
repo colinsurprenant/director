@@ -1,0 +1,14 @@
+{
+  "session_id": "UUID-5",
+  "transcript_path": "<redacted>",
+  "cwd": "<redacted>",
+  "prompt_id": "<redacted>",
+  "permission_mode": "<redacted>",
+  "effort": "<redacted>",
+  "hook_event_name": "<redacted>",
+  "tool_name": "Agent",
+  "tool_input": "<redacted>",
+  "tool_response": "<redacted>",
+  "tool_use_id": "<redacted>",
+  "duration_ms": "<redacted>"
+}

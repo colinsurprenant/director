@@ -46,6 +46,12 @@ that regression loud.
 - `codex/` — Codex CLI (`codex`).
 - `opencode/` — OpenCode (`opencode`).
 - `cursor-cli/` — Cursor CLI (`cursor-agent`), plus the parked IDE check.
+- `copilot/` (Copilot CLI): a capture script and its own hook logger for the
+  identity canaries. It is not a probe module: no `probe.sh`, no verdicts, no
+  `last-tested.json` entry.
+
+`sanitize.sh` and `leakcheck.sh` sit beside `lib.sh` and serve the identity
+captures, not the probes (see "Identity evidence" below).
 
 `lib.sh` holds the shared helpers (timestamps, results-dir creation, fired-log
 analysis, findings header, version recording) so the modules stay thin. The
@@ -58,7 +64,9 @@ dual-shape recorder plugin).
 
 ## Running a module
 
-Every module has the same interface, from its own directory:
+Every probe module (`claude-code/`, `codex/`, `opencode/`, `cursor-cli/`) has the
+same interface, from its own directory (`copilot/` is the exception: it has no
+`probe.sh`, and `copilot/capture.sh` takes an output dir, see its header):
 
 ```
 ./probe.sh            # full probe (turns 1 and 2, then analysis)
@@ -145,8 +153,24 @@ nothing else is ever deleted.
 Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
 
 - `fired.log` — one `<timestamp> <event>` line per hook firing.
-- `payload.<event>.<n>.json` — the raw payload for each firing (the opencode
-  module caps payload dumps at 5 per hook name; fired.log counts stay exact).
+- `payload.<event>.<n>.<pid>.json` — the raw payload for each firing
+  (`payload.<event>.<n>.json` from the opencode plugin, which has no pid; it
+  caps payload dumps at 5 per hook name; fired.log counts stay exact).
+- `env.<event>.<n>.<pid>.txt` — claude-code and codex loggers: exactly six
+  lines, in this order, `set NAME=<value>` or `unset NAME`, for
+  `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`,
+  `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
+  `DIRECTOR_DISABLE`. Nothing else from the environment is saved. Same
+  `<n>.<pid>` as the payload file of that firing. A probe.sh run now leaves
+  these beside the payloads; no summarizer reads them.
+- `line1.<event>.<n>.<pid>.status` and `.jsonl` — codex logger, opt-in only
+  (the argument `--line1` in the hook command string; probe.sh never passes
+  it): a raw copy of line 1 of the payload's `transcript_path` taken at hook
+  time, and one status line (`absent`, `unparsed`, `unreadable`,
+  `partial <bytes>`, `complete <bytes>`, or `refused-git` when the results dir
+  is inside a git work tree, in which case nothing is copied). The copy is raw
+  (line 1 can hold instructions and account data): it goes through the
+  sanitizer before anything is committed.
 - `turn1.out.*` / `turn1.err`, `turn2.out.*` / `turn2.err` — agent output.
 - `findings.md` — harness and version, date, the verdicts, a fired-event
   count table, per-event payload key listing, and the exact commands used.
@@ -164,6 +188,13 @@ against the current baseline, so old generations are dead weight (and inflate
 the PR file count past review tooling's limits). Prune the previous run when a
 fresh baseline lands.
 
+Exception: `findings/identity-*` dirs are not baselines. Each holds the sanitized
+evidence that the workstream identity design cites (one dir per harness and
+capture set, named `identity-<date>-v<version>`), `last-tested.json` does not
+point at it, and it is never pruned: a later capture set adds a new dir beside the
+old one. The rule above, and the "prune the previous run" step of "When to run
+it", apply to `run-*` and `director-*` dirs only.
+
 The same rule covers what `opencode/` adds: keep the latest `findings/director-*`
 run per OpenCode major and per release tested (`director-live.sh` records one
 per run, and `last-tested.json` does not point at them, so prune superseded ones
@@ -173,6 +204,47 @@ keeping both. `director-live.sh` writes only the text its detectors matched,
 never the model's output (the scratch hub holds a copy of a real project's
 digest), but still read a new `director-*` dir before committing it: no digest
 body, home path or email belongs in the public repo.
+
+## Identity evidence: sanitizer and leak check
+
+The identity canaries record what a harness really passes to a hook (session ids,
+attendance variables, subagent fields). Raw captures hold ids, home and temp
+paths, prompts, model and agent names and, for Codex, account data, so they stay
+outside the repository (`copilot/capture.sh` refuses an output dir inside a git
+work tree). What is committed is a sanitized subset under `<module>/findings/identity-<date>-v<version>/`:
+a `findings.md` (version, sanitized command lines, one entry per observation label
+with the files and fields or lines that show it), a `manifest.json` (the allowlist
+of kept files, fields and lines, each naming the entry that cites it) and only the
+files the entries cite.
+
+- `sanitize.sh RAW_DIR FINDINGS_DIR` writes the sanitized files from the raw
+  captures and prints the kept field and line list per file. Ids are replaced by
+  placeholders keyed by the raw value (`UUID-1`, `UUIDV7-1`, `SES-1`, `AGENT-1`:
+  the same id gets the same placeholder in every file, field, line and file name;
+  different ids get different ones), home, temp and scratch prefixes by `<HOME>`,
+  `<TMP>`, `<SCRATCH>`, and every value no entry cites by `<redacted>` (a JSON
+  file keeps its full key list). It reads both capture layouts (the 2026-11-13
+  one and the one the current loggers write). `--out DIR` writes to a new dir
+  instead, and `diff -r DIR FINDINGS_DIR` is then the reproduction check;
+  `--check FINDINGS_DIR` checks that `findings.md` names every kept item;
+  `--selftest` runs a synthetic sample of the current layout (built in a temp
+  dir, never committed).
+- `leakcheck.sh [PATH...]` fails, naming `file:line` and the class, when a file
+  name or content carries a home or temp path, a tilde or HOME-variable path, the
+  notes dir, the user name, a UUID (full, version 7 or partial), an OpenCode or Claude
+  agent id, an email, a token shape, a credential assignment, a Codex line-1
+  instruction or account key, or a model or agent name. With paths it is strict on
+  every file; with none it checks the new or changed files under `hack/canary/`
+  against `HEAD`, applying the path, credential-assignment, model-name and
+  agent-name classes to evidence files (under a `findings/` dir) only, because
+  scripts and prose name paths, a default model or an auth file on purpose. A value an
+  entry or a command line cites on purpose (`--model haiku`) is let through by
+  `leakcheck.allow`, where each literal names the entry that cites it.
+  `--selftest` builds one positive per class and a clean sample and reports each.
+
+Before committing a capture set: sanitize it, run `sanitize.sh --check`, run
+`leakcheck.sh` on the new dir, and read the sanitized files once. A name or value
+that looks private and matches no class is a gap in the check: fix the check.
 
 ## When to run it
 

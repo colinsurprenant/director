@@ -1,0 +1,1 @@
+env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 claude -p Run the Bash command: <SCRATCH>/canaries/bin/inner.sh p-nested-default-inner  (use a 120000 ms timeout) then reply with the single word ok --model haiku --allowedTools Bash --settings <hooks-><SCRATCH>/canaries/cc/p-nested-default-outer>  (cwd=<SCRATCH>/canaries/ws-cc4)

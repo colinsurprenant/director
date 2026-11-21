@@ -1,0 +1,8 @@
+{
+  "session_id": "UUID-1",
+  "transcript_path": "<redacted>",
+  "cwd": "<redacted>",
+  "hook_event_name": "<redacted>",
+  "source": "startup",
+  "session_title": "canary-named-p"
+}

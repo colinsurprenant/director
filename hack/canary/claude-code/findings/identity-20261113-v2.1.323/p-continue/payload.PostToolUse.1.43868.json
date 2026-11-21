@@ -1,0 +1,20 @@
+{
+  "session_id": "UUID-1",
+  "transcript_path": "<redacted>",
+  "cwd": "<redacted>",
+  "prompt_id": "<redacted>",
+  "permission_mode": "<redacted>",
+  "effort": "<redacted>",
+  "hook_event_name": "<redacted>",
+  "tool_name": "<redacted>",
+  "tool_input": "<redacted>",
+  "tool_response": {
+    "stdout": "SID=UUID-1 ATT=0",
+    "stderr": "<redacted>",
+    "interrupted": "<redacted>",
+    "isImage": "<redacted>",
+    "noOutputExpected": "<redacted>"
+  },
+  "tool_use_id": "<redacted>",
+  "duration_ms": "<redacted>"
+}

@@ -1,0 +1,10 @@
+{
+  "session_id": "<redacted>",
+  "transcript_path": "<redacted>",
+  "cwd": "<redacted>",
+  "prompt_id": "<redacted>",
+  "permission_mode": "<redacted>",
+  "agent_type": "general-purpose",
+  "hook_event_name": "<redacted>",
+  "prompt": "<redacted>"
+}

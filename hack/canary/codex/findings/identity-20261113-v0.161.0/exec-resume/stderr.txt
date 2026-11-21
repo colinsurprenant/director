@@ -1,0 +1,2 @@
+session id: UUIDV7-1
+CODEX_THREAD_ID=UUIDV7-1

@@ -1,0 +1,16 @@
+{
+  "session_id": "UUID-3",
+  "transcript_path": "<redacted>",
+  "cwd": "<redacted>",
+  "scratchpad_dir": "<redacted>",
+  "prompt_id": "<redacted>",
+  "permission_mode": "<redacted>",
+  "agent_id": "AGENT-2",
+  "agent_type": "",
+  "effort": "<redacted>",
+  "hook_event_name": "<redacted>",
+  "stop_hook_active": "<redacted>",
+  "agent_transcript_path": "<redacted>",
+  "background_tasks": "<redacted>",
+  "session_crons": "<redacted>"
+}

@@ -1,0 +1,16 @@
+{
+  "hook_event_name": "<redacted>",
+  "session_id": "UUID-3",
+  "timestamp": "<redacted>",
+  "cwd": "<redacted>",
+  "tool_use_id": "<redacted>",
+  "tool_name": "<redacted>",
+  "tool_input": {
+    "command": "printenv COPILOT_AGENT_SESSION_ID",
+    "description": "<redacted>"
+  },
+  "tool_result": {
+    "result_type": "<redacted>",
+    "text_result_for_llm": "UUID-3\n<shellId: 0 completed with exit code 0>"
+  }
+}

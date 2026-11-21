@@ -1,0 +1,345 @@
+{
+ "harness": "codex",
+ "version": "0.161.0",
+ "files": [
+  {
+   "src": "cx/exec-startup/command.txt",
+   "dst": "exec-startup/command.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^env -i",
+     "cites": [
+      "commands"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-startup/stderr.txt",
+   "dst": "exec-startup/stderr.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^OpenAI Codex v",
+     "cites": [
+      "Version"
+     ]
+    },
+    {
+     "item": "^session id: ",
+     "cites": [
+      "O-CX2",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": "^TID=",
+     "cites": [
+      "O-CX4"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-resume/command.txt",
+   "dst": "exec-resume/command.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^env -i",
+     "cites": [
+      "commands"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-resume/stderr.txt",
+   "dst": "exec-resume/stderr.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^session id: ",
+     "cites": [
+      "O-CX2",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": "^CODEX_THREAD_ID=",
+     "cites": [
+      "O-CX2",
+      "O-CX4"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-fork/command.txt",
+   "dst": "exec-fork/command.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^env -i",
+     "cites": [
+      "commands"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-fork/stderr.txt",
+   "dst": "exec-fork/stderr.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^session id: ",
+     "cites": [
+      "O-CX1",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": "^CODEX_THREAD_ID=",
+     "cites": [
+      "O-CX1",
+      "O-CX4"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-subagent/command.txt",
+   "dst": "exec-subagent/command.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^env -i",
+     "cites": [
+      "commands"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-subagent/stderr.txt",
+   "dst": "exec-subagent/stderr.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^session id: ",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": "^PARENT_TID=",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/exec-subagent/stdout.txt",
+   "dst": "exec-subagent/stdout.txt",
+   "kind": "text",
+   "keep": [
+    {
+     "item": "^(CHILD|PARENT)_TID=",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/rollout-line1/rollout-*.line1.json",
+   "dst": "rollout-line1/rollout-2026-11-13T09-22-27-UUIDV7-1.line1.json",
+   "kind": "line1",
+   "pick": 1,
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-CX2",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.id",
+     "cites": [
+      "O-CX2",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.session_id",
+     "cites": [
+      "O-CX2"
+     ]
+    },
+    {
+     "item": ".payload.source",
+     "cites": [
+      "O-CX2"
+     ]
+    },
+    {
+     "item": ".payload.thread_source",
+     "cites": [
+      "O-CX2"
+     ]
+    },
+    {
+     "item": ".payload.originator",
+     "cites": [
+      "O-CX2"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/rollout-line1/rollout-*.line1.json",
+   "dst": "rollout-line1/rollout-2026-11-13T09-22-49-UUIDV7-2.line1.json",
+   "kind": "line1",
+   "pick": 2,
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-CX1",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.id",
+     "cites": [
+      "O-CX1",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.session_id",
+     "cites": [
+      "O-CX1"
+     ]
+    },
+    {
+     "item": ".payload.forked_from_id",
+     "cites": [
+      "O-CX1"
+     ]
+    },
+    {
+     "item": ".payload.source",
+     "cites": [
+      "O-CX1"
+     ]
+    },
+    {
+     "item": ".payload.thread_source",
+     "cites": [
+      "O-CX1"
+     ]
+    },
+    {
+     "item": ".payload.originator",
+     "cites": [
+      "O-CX1"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/rollout-line1/rollout-*.line1.json",
+   "dst": "rollout-line1/rollout-2026-11-13T09-22-54-UUIDV7-3.line1.json",
+   "kind": "line1",
+   "pick": 3,
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.id",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.session_id",
+     "cites": [
+      "O-CX3"
+     ]
+    }
+   ]
+  },
+  {
+   "src": "cx/rollout-line1/rollout-*.line1.json",
+   "dst": "rollout-line1/rollout-2026-11-13T09-23-02-UUIDV7-4.line1.json",
+   "kind": "line1",
+   "pick": 4,
+   "keep": [
+    {
+     "item": "keys",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.id",
+     "cites": [
+      "O-CX3",
+      "O-CX4"
+     ]
+    },
+    {
+     "item": ".payload.session_id",
+     "cites": [
+      "O-CX3"
+     ]
+    },
+    {
+     "item": ".payload.parent_thread_id",
+     "cites": [
+      "O-CX3"
+     ]
+    },
+    {
+     "item": ".payload.source.subagent.thread_spawn.parent_thread_id",
+     "cites": [
+      "O-CX3"
+     ]
+    },
+    {
+     "item": ".payload.source.subagent.thread_spawn.depth",
+     "cites": [
+      "O-CX3"
+     ]
+    },
+    {
+     "item": ".payload.thread_source",
+     "cites": [
+      "O-CX3"
+     ]
+    },
+    {
+     "item": ".payload.originator",
+     "cites": [
+      "O-CX3"
+     ]
+    }
+   ]
+  }
+ ]
+}

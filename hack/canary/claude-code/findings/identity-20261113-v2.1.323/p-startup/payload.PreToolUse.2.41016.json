@@ -1,0 +1,15 @@
+{
+  "session_id": "<redacted>",
+  "transcript_path": "<redacted>",
+  "cwd": "<SCRATCH>/canaries/ws-cc/sub",
+  "prompt_id": "<redacted>",
+  "permission_mode": "<redacted>",
+  "effort": "<redacted>",
+  "hook_event_name": "<redacted>",
+  "tool_name": "<redacted>",
+  "tool_input": {
+    "command": "pwd",
+    "description": "<redacted>"
+  },
+  "tool_use_id": "<redacted>"
+}

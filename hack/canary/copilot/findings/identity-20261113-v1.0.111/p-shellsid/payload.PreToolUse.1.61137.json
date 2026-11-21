@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "<redacted>",
+  "session_id": "<redacted>",
+  "timestamp": "<redacted>",
+  "cwd": "<redacted>",
+  "tool_use_id": "<redacted>",
+  "tool_name": "<redacted>",
+  "tool_input": {
+    "command": "printenv COPILOT_AGENT_SESSION_ID",
+    "description": "<redacted>"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "<redacted>",
+  "session_id": "<redacted>",
+  "timestamp": "<redacted>",
+  "cwd": "<redacted>",
+  "transcript_path": "<redacted>",
+  "stop_reason": "<redacted>",
+  "stop_hook_active": "<redacted>"
+}

@@ -1,0 +1,17 @@
+{
+  "location": "<redacted>",
+  "data": {
+    "info": {
+      "id": "<redacted>",
+      "status": "<redacted>",
+      "command": "echo CHILD_SID=$OPENCODE_SESSION_ID",
+      "cwd": "<redacted>",
+      "shell": "<redacted>",
+      "file": "<redacted>",
+      "metadata": {
+        "sessionID": "SES-3"
+      },
+      "time": "<redacted>"
+    }
+  }
+}
