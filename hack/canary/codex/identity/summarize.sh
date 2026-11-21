@@ -3,13 +3,18 @@
 # capture, in firing order (fired.log line order; timestamps only have second
 # resolution), then one line for its rollout line-1 copy.
 #
-# Sequence and timestamp come from the fired.log line. The payload (and its env
-# and line-1 files) are attached BY COUNT: the k-th fired.log line of an event gets
-# the k-th payload.<Event>.<n>.<pid>.json of that event, files sorted numerically
-# by <n> and then pid (never by name: concurrent firings can share an <n>, and the
-# logger's counter is only rough arrival order). The pairing is a best reading, not
-# a proof, so a WARNING line heads the run when an event's fired.log line count
-# differs from its payload file count, or when a counter value is repeated.
+# Sequence and timestamp come from the fired.log line, "<ts> <Event> <pid>". The
+# payload (and its env and line-1 files) are attached BY NAME: the line goes to the
+# payload.<Event>.<n>.<pid>.json that carries its event and its pid (the logger writes
+# the line first, with its own pid, then the files of that firing under the same pid).
+# Never by counting files: concurrent firings of one event can take the file counter
+# <n> in the opposite order to their log lines. WARNING lines head the run for a pid
+# repeated within an event, a line whose pid has no payload file, a payload file no
+# line names (an orphan), and a payload name the logger does not write. A line with
+# only two fields (a capture from before the pid was added) falls back to counting,
+# with a warning: the k-th such line of an event gets the k-th payload file no line
+# names, files sorted numerically by <n> and then pid; that pairing is a best
+# reading, not a proof.
 #
 #   <seq> <iso-ts> <Event>  payload: session_id, source, transcript thread id (tp), tool, cwd
 #                           | env ATT EP SID CX OC DIS
@@ -33,13 +38,14 @@ command -v jq >/dev/null 2>&1 || { echo "summarize.sh: needs jq" >&2; exit 1; }
 [ "$#" -ge 1 ] || { echo "usage: summarize.sh <run-dir>..." >&2; exit 2; }
 
 summarize_one() {
-  local d="$1" seq ts ev k p base e psid tp tpraw tpid line l1 l1status l1file l1id l1flag
+  local d="$1" seq ts ev k p base e psid tp tpraw tpid line l1 l1status l1file l1id l1flag tab
+  tab="$(printf '\t')"
   printf '== %s\n' "$d"
   [ -f "$d/fired.log" ] || { echo "(no fired.log: no hook fired)"; return 0; }
   canary_attach_warnings "$d"
-  # k = which firing of this event: the k-th payload file of the event, by <n> then pid
-  while read -r seq ts ev k; do
-    p="$(canary_nth_payload "$d" "$ev" "$k")"
+  # seq = firing order (the fired.log line); k = which firing of this event; p = the
+  # payload attached to the line by name (empty when it has none)
+  while IFS="$tab" read -r seq ts ev k p; do
     if [ -z "$p" ]; then printf '%3d %s %s  (no payload file: firing %s of %s)\n' "$seq" "$ts" "$ev" "$k" "$ev"; continue; fi
     base="${p##*/payload.}"; base="${base%.json}"
     psid="$(jq -r '.session_id // empty' "$p" 2>/dev/null)"
@@ -90,7 +96,7 @@ summarize_one() {
       printf '  | (no line1 status)'
     fi
     printf '\n'
-  done < <(awk 'NF >= 2 { n++; c[$2]++; print n, $1, $2, c[$2] }' "$d/fired.log")
+  done < <(canary_firings "$d")
 }
 
 for d in "$@"; do summarize_one "$d"; done

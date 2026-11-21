@@ -12,15 +12,18 @@
 #   attendance.sh --out DIR --pty-cwd DIR [--model NAME] [--dry-run]
 #     --out      output dir (absolute, no ".." component, outside any git work
 #                tree; created). It may hold other captures; the two below must
-#                be new or empty (refused otherwise: the logger appends)
+#                not exist yet (refused otherwise, empty or not: the logger appends)
 #     --pty-cwd  directory the interactive arm runs in: one Claude Code already
 #                trusts (the interactive arm answers no trust prompt)
 #     --model    default haiku (the cheapest model that answers the row)
 #     --dry-run  print the claude commands, run nothing
 #
 # Writes <out>/cc-e-p/ and <out>/cc-e-i/ (captures) and <out>/cc-e-summary.txt,
-# and prints the summary. Exit 0 when the arms ran, whatever they showed. Every
-# launch is `env -i` with HOME, PATH, USER, TERM and DIRECTOR_DISABLE=1.
+# and prints the summary. Exit 0 when both arms launched and ended cleanly, whatever
+# they showed; exit 1 when a launch failed (the summary says which arm and its
+# status: an interactive run that never reached its Stop line within the cap is one,
+# see common.sh for the launch statuses). Every launch is `env -i` with HOME, PATH,
+# USER, TERM and DIRECTOR_DISABLE=1.
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -51,8 +54,8 @@ trap idc_cleanup EXIT
 trap 'exit 130' INT TERM HUP
 idc_scratch_ws
 
-idc_headless cc-e-p "$IDC_WS" -p "$IDC_PROMPT_ID" --model "$MODEL" --allowedTools Bash
-idc_pty cc-e-i "$PTY_CWD" 120 "$IDC_PROMPT_ID" --model "$MODEL" --allowedTools Bash
+idc_arm idc_headless cc-e-p "$IDC_WS" -p "$IDC_PROMPT_ID" --model "$MODEL" --allowedTools Bash
+idc_arm idc_pty cc-e-i "$PTY_CWD" 120 "$IDC_PROMPT_ID" --model "$MODEL" --allowedTools Bash
 
 [ "$IDC_DRY" = 1 ] && { idc_log "dry run: nothing was run"; exit 0; }
 
@@ -64,6 +67,14 @@ canary_plain_target "$SUM" "summary file" || exit 1
   p_all=yes i_pair=no
   for arm in cc-e-p cc-e-i; do
     printf '  %s\n' "$arm"
+    if ! idc_created "$arm"; then
+      printf '    not run\n'
+      [ "$arm" = cc-e-p ] && p_all=no
+      continue
+    fi
+    if st="$(idc_arm_failed "$arm")"; then
+      printf '    !! LAUNCH FAILED, status %s (command.txt has the details)\n' "$st"
+    fi
     for ev in $IDC_REGISTERED_EVENTS; do
       r="$(idc_pairs "$OUT/$arm" "$ev")"
       printf '    %-13s %s\n' "$ev" "$r"
@@ -83,4 +94,4 @@ canary_plain_target "$SUM" "summary file" || exit 1
   printf '  the interactive CLI shows that pair at a registered event: %s\n' "$i_pair"
   printf 'the row outcome waits for the desktop and IDE arms (m-project.sh).\n'
 } | tee "$SUM"
-exit 0
+idc_exit_status

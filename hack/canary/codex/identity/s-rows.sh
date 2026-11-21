@@ -16,8 +16,8 @@
 #     --out     output dir (absolute, no ".." component, outside any git work
 #               tree; created). The captures are RAW (line 1 can hold
 #               instructions and account data). It may hold other captures; the
-#               four below must be new or empty (refused up front otherwise: the
-#               logger appends, so a reused dir would mix two runs)
+#               four below must not exist yet (refused up front otherwise, empty
+#               or not: the logger appends, so a reused dir would mix two runs)
 #     --model   default gpt-5.6-luna      --effort  default low
 #     --dry-run set up, print the codex commands, run nothing, clean up
 #
@@ -31,8 +31,10 @@
 # Captures: <out>/cx-a  cx-c  cx-d  cx-e  (each: command.txt, stdout.txt,
 # stderr.txt, fired.log, payload.*, env.*, line1.*), <out>/auth-check.txt, and
 # <out>/s-rows-summary.txt, printed at the end: per row the values that select
-# its outcome. The outcome itself is chosen afterwards, against the row's text.
-# Exit 0 when the arms ran, whatever they showed.
+# its outcome, for the arms THIS run created. The outcome itself is chosen
+# afterwards, against the row's text. Exit 0 when every arm launched and ended
+# cleanly, whatever they showed; exit 1 when a launch failed (the summary marks the
+# arm with its status; see common.sh for the launch statuses).
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -73,17 +75,17 @@ P_TID='Run the shell command: echo TID=$CODEX_THREAD_ID  then reply with the sin
 P_SUB='Spawn exactly one subagent. Tell it to run the shell command: echo CHILD_TID=$CODEX_THREAD_ID  and to report the output. Wait for the subagent to finish. Only then reply with the single word ok, followed by any CANARY-TOKEN- string from your context'
 
 # CX-A, CX-B: a fresh exec run.
-cdx_run cx-a "$CDX_WS" exec "$CDX_BYPASS" --sandbox workspace-write -C "$CDX_WS" "$P_TID"
+cdx_arm cdx_run cx-a "$CDX_WS" exec "$CDX_BYPASS" --sandbox workspace-write -C "$CDX_WS" "$P_TID"
 # CX-C (exec parent): a subagent spawn.
-cdx_run cx-c "$CDX_WS" exec "$CDX_BYPASS" --sandbox workspace-write -C "$CDX_WS" "$P_SUB"
+cdx_arm cdx_run cx-c "$CDX_WS" exec "$CDX_BYPASS" --sandbox workspace-write -C "$CDX_WS" "$P_SUB"
 
 # CX-D and CX-G (exec resume), CX-E (exec fork) of cx-a's thread. exec resume and
 # exec fork have no -C: they run from the scratch workspace.
 ID_A="$(cdx_hook_thread "$CDX_OUT/cx-a")"
 [ "$CDX_DRY" = 1 ] && ID_A="<thread of cx-a>"
 if [ -n "$ID_A" ]; then
-  cdx_run cx-d "$CDX_WS" exec resume "$CDX_BYPASS" "$ID_A" "$P_TID"
-  cdx_run cx-e "$CDX_WS" exec fork "$CDX_BYPASS" "$ID_A" "$P_TID"
+  cdx_arm cdx_run cx-d "$CDX_WS" exec resume "$CDX_BYPASS" "$ID_A" "$P_TID"
+  cdx_arm cdx_run cx-e "$CDX_WS" exec fork "$CDX_BYPASS" "$ID_A" "$P_TID"
 else
   cdx_log "cx-a captured no SessionStart: no thread id to resume or fork; cx-d and cx-e are skipped"
 fi
@@ -135,14 +137,16 @@ canary_plain_target "$SUMMARY" "summary file" || exit 1
   printf 'Codex %s, model %s (%s)\n' "$CODEX_VERSION" "$MODEL" "$EFFORT"
   printf 'thread of cx-a (the id cx-d and cx-e resume and fork): %s\n\n' "${ID_A:-none}"
   for arm in cx-a cx-c cx-d cx-e; do
-    [ -d "$CDX_OUT/$arm" ] || { printf '== %s: not run\n\n' "$arm"; continue; }
+    cdx_created "$arm" || { printf '== %s: not run\n\n' "$arm"; continue; }
     "$CDX_DIR/summarize.sh" "$CDX_OUT/$arm"
     printf '  %s\n' "$(grep -E '^rc:' "$CDX_OUT/$arm/command.txt" | tr '\n' ' ')"
+    if st="$(cdx_arm_failed "$arm")"; then printf '  !! LAUNCH FAILED, status %s\n' "$st"; fi
     printed_tids "$CDX_OUT/$arm"
     line1_facts "$CDX_OUT/$arm"
     printf '\n'
   done
   printf '== rollouts in the scratch CODEX_HOME (line-1 selection fields)\n'
   rollout_table
+  if [ -n "$CDX_FAILED" ]; then printf '!! launch failed for (arm:status): %s\n' "$(cdx_failed_list)"; fi
 } | tee "$SUMMARY"
-exit 0
+cdx_exit_status

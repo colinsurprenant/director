@@ -14,8 +14,8 @@
 #     --out    output dir (absolute, no ".." component, outside any git work
 #              tree; created). RAW. It may hold other captures; this arm's
 #              (cx-k-<arm>, and cx-k-<arm>-trust-round with --trust in-product)
-#              must be new or empty, refused otherwise (the logger appends, so a
-#              reused dir would mix two runs)
+#              must not exist yet, refused otherwise, empty or not (the logger
+#              appends, so a reused dir would mix two runs)
 #     --arm    service-exports | client-exports
 #     --trust  bypass (default): the client gets --dangerously-bypass-hook-trust.
 #                Whether a remote client's flag reaches the service's hook
@@ -43,6 +43,13 @@
 # string from your context), wait for the reply, exit the client. The service is
 # then stopped, the scratch home and the socket dir are removed, and the capture
 # is summarized. The dummy id is canary-cxk-dummy-<arm>.
+#
+# Exit status: you end the client, so its status is recorded (client rc: N in
+# command.txt, and the trust round's rc: N in its own command.txt) and never fails
+# the script: it exits 0 once the client ran. It exits nonzero for a refusal, or a
+# service that did not start (that capture dir is kept: service.err says why); a
+# refusal before the service starts removes the capture dir this run made, so the
+# same --arm can be tried again.
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -128,6 +135,7 @@ cdx_new_capture "cx-k-$ARM" "capture"
 } >"$D/command.txt"
 
 cdx_log "starting the isolated service (arm $ARM)"
+cdx_launched "$D"
 env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM=xterm CODEX_HOME="$CDX_HOME_DIR" CANARY_RESULTS_DIR="$D" \
   ${SVC_ENV[@]+"${SVC_ENV[@]}"} \
   codex app-server --listen "unix://$SOCK" </dev/null >"$D/service.out" 2>"$D/service.err" &
@@ -144,12 +152,17 @@ CLIENT_ARGS=(--remote "unix://$SOCK" --sandbox workspace-write --ask-for-approva
 [ "$TRUST" = bypass ] && CLIENT_ARGS=("$CDX_BYPASS" "${CLIENT_ARGS[@]}")
 [ -n "$PROMPT" ] && CLIENT_ARGS+=("$PROMPT")
 cdx_log "starting the client in the foreground: send one shell-command prompt, wait for the reply, exit"
+# A ^C meant for the client is the person's: the script records the status and goes on.
+trap ':' INT
 (
   CDPATH= cd -- "$CDX_WS" || exit 97
   env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM="${TERM:-xterm}" CODEX_HOME="$CDX_HOME_DIR" CANARY_RESULTS_DIR="$D" \
     ${CLI_ENV[@]+"${CLI_ENV[@]}"} \
     codex "${CLIENT_ARGS[@]}"
 )
-printf 'client rc: %s\n' "$?" >>"$D/command.txt"
+client_rc=$?
+trap 'exit 130' INT
+printf 'client rc: %s\n' "$client_rc" >>"$D/command.txt"
+cdx_log "the client ended with status $client_rc (recorded in $D/command.txt)"
 "$CDX_DIR/summarize.sh" "$D"
 exit 0

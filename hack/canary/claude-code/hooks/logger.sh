@@ -13,9 +13,14 @@
 #
 # Capture layout (one run dir; <n>.<pid> is the same for both files of one
 # firing):
-#   fired.log                          "<ISO-UTC-seconds> <Event>", one per firing
+#   fired.log                          "<ISO-UTC-seconds> <Event> <pid>", one per firing
 #   payload.<Event>.<n>.<pid>.json     the raw payload
 #   env.<Event>.<n>.<pid>.txt          the six allowlisted variables (see ENV_NAMES)
+#
+# The fired.log line is appended FIRST, so line order is firing order. <pid> is this
+# logger process's own id, the pid in the names of the payload and env file of that
+# firing: a reader attaches a line to its payload by event and pid, never by counting
+# files (<n> is only a rough arrival order and concurrent firings can cross).
 #
 # Arguments: argv[1] is the event name; any further argument is ignored.
 #
@@ -89,12 +94,13 @@ record() {
 
   # ISO 8601 UTC timestamp. date failure must not abort.
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)"
-  printf '%s %s\n' "$ts" "$EVENT" >>"$RESULTS_DIR/fired.log" 2>/dev/null || true
+  printf '%s %s %s\n' "$ts" "$EVENT" "$$" >>"$RESULTS_DIR/fired.log" 2>/dev/null || true
 
   # Per-event counter plus PID: the count alone has a read-then-write window,
   # and harnesses DO fire the same event concurrently (parallel hooks,
   # subagents) — two firings would land on the same n and clobber a payload.
-  # The PID makes the name unique per firing; n keeps rough arrival order.
+  # The PID makes the name unique per firing and is the key of the fired.log line
+  # (same $$); n keeps rough arrival order.
   n="$(ls "$RESULTS_DIR"/payload."$EVENT".*.json 2>/dev/null | wc -l | tr -d ' ')"
   [ -z "$n" ] && n=0
   n=$((n + 1))

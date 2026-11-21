@@ -25,9 +25,16 @@
 #       a failure leaves the target exactly as it was.
 #   sanitize.sh --check FINDINGS_DIR
 #       Check that findings.md cites every kept file, field and line under the
-#       O-label that the manifest names, quotes every kept command line, and that
-#       the dir holds no file or dir the manifest does not produce (findings.md
-#       and manifest.json aside).
+#       O-label that the manifest names, quotes every kept command line, that every
+#       file the manifest produces is there (a regular file), that the dir holds no
+#       file or dir the manifest does not produce (findings.md and manifest.json
+#       aside), that nothing in the dir (nor FINDINGS_DIR itself) is a symbolic
+#       link (a link is never accepted, whatever its name, and this script never
+#       writes one: a manifest.json or findings.md that is a link is refused), and
+#       that findings.md cites no script internals: outside its "## Commands"
+#       section (the sanitized command lines, quoted verbatim) it names no .sh, .py,
+#       .js or .go file and no canary_ function except sanitize.sh and leakcheck.sh
+#       (the commands a reader runs) and the files of its own dir.
 #   sanitize.sh --selftest
 #       Run a synthetic sample of the NEW capture layout (built in a temp dir,
 #       never committed) through the sanitizer, the check and the leak check.
@@ -39,15 +46,21 @@
 # per line). The placeholder is one of <HOME> <TMP> <SCRATCH> <PROJECT>. Never put a
 # prefix in manifest.json or findings.md (findings.md may say that a prefix was
 # replaced, not what it was); the sanitizer never prints one. leakcheck.sh's abs-path
-# class catches an absolute path that was not replaced.
+# class catches an absolute path that was not replaced. A prefix is replaced where a
+# path starts, by the rule of that class: its "/" comes after a character outside
+# [A-Za-z0-9_.] that is not the ">" closing a named placeholder (so --opt=/p, a,/p,
+# 2>/p, x@/p, ${X:-/p} and an attached option -I/p are replaced, and <scratch>/p, p
+# under a placeholder, is not), and it ends at a path component boundary.
 #
 # Capture layouts it accepts (kinds below; a manifest entry names one):
 #   old (2026-11-13)  fired.log "<epoch.ms> <Event> pid=.. ppid=.. cwd=..";
 #                     env.<Event>.<n>.<pid>.txt as sorted NAME=value lines
 #                     (absent name = not set); rollout-*.line1.json extracts.
-#   new               fired.log "<ISO-UTC-seconds> <Event>"; env.* with six
-#                     "set NAME=<value>" or "unset NAME" lines; Codex
-#                     line1.<Event>.<n>.<pid>.jsonl (raw first line) plus a
+#   new               fired.log "<ISO-UTC-seconds> <Event> <pid>" (the Claude Code,
+#                     Codex and Copilot loggers; the pid names the payload file of
+#                     the line) or "<ISO-UTC-seconds> <Event>" (older captures);
+#                     env.* with six "set NAME=<value>" or "unset NAME" lines;
+#                     Codex line1.<Event>.<n>.<pid>.jsonl (raw first line) plus a
 #                     .status line; Copilot envnames.* (names only).
 #
 # Manifest (JSON):
@@ -70,7 +83,10 @@
 #                              "set NAME=<value>" or "unset NAME", in item order.
 #                  envnames    an ERE on variable names; output is the sorted names.
 #                  firedlog    an ERE on the event name; output is "<ISO> <Event>"
-#                              (milliseconds kept when the raw stamp has them).
+#                              (milliseconds kept when the raw stamp has them), plus
+#                              " <pid>" when the raw line has exactly three fields and
+#                              the third is all digits; any other line (the old layout's
+#                              pid=.. ppid=.. cwd=.. fields) gives the two fields only.
 #   cites          the findings.md entries (### O-XX1) that name this item, or
 #                  "commands" for the sanitized command lines.
 #
@@ -103,6 +119,7 @@ for _t in jq grep sed awk mktemp sort head cut paste; do need "$_t"; done
 # leakcheck.sh keeps the full list (these plus the capture-time ones) for its abs-path class.
 SANITIZER_PLACEHOLDERS="<HOME> <TMP> <SCRATCH> <PROJECT>"
 
+SENTINEL="$(printf '\001')"   # masks the "/" after a placeholder while the --map rules run
 STAGE=""          # working dir for the run (scrub temp files, the new generation before it is staged)
 NEWDIR=""         # the new generation, staged beside the target; renamed in when complete
 OLDHOLD=""        # for an in-place run: a dir that holds the old generation as OLDHOLD/prev
@@ -161,16 +178,28 @@ load_env_maps() {
 # letters ([s], [r], [m]...) keep this file itself clear of the literal prefixes
 # that hack/canary/leakcheck.sh looks for.
 write_path_rules() {
-  local rules="$1" user prefix ph esc
+  local rules="$1" user prefix ph esc mask hi="" i oct ch
   : > "$rules"
-  # Extra prefixes first, longest first, at path-component boundaries.
+  # The bytes above 0x7F, as characters of a bracket expression (the rules run under
+  # LC_ALL=C): they count like letters, as they do in leakcheck.sh's abs-path class.
+  for ((i = 128; i < 256; i++)); do printf -v oct '%03o' "$i"; printf -v ch "\\$oct"; hi="$hi$ch"; done
+  # Extra prefixes first, longest first. A prefix starts a path where leakcheck.sh's
+  # abs-path class says one starts: after a character outside [A-Za-z0-9_.] that is not
+  # the ">" closing a named placeholder, or as the "/" of an attached option (-I/p). The
+  # "/" after a placeholder is masked (one control byte, SENTINEL) for the duration of
+  # the map rules, so <scratch>/p is left alone; an unmasking rule follows the last map.
+  mask="s#(<[^<>/[:space:]]+>)/#\\1$SENTINEL#g"
   while IFS=$'\t' read -r prefix ph; do
     [ -n "$prefix" ] || continue
     esc="${prefix//./\\.}"
     # Twice: the boundary character after one occurrence is also the one before the next.
-    printf 's#(^|[^A-Za-z0-9_./-])%s([^A-Za-z0-9_.-]|$)#\\1%s\\2#g\n' "$esc" "$ph" >> "$rules"
-    printf 's#(^|[^A-Za-z0-9_./-])%s([^A-Za-z0-9_.-]|$)#\\1%s\\2#g\n' "$esc" "$ph" >> "$rules"
+    for _ in 1 2; do
+      printf '%s\n' "$mask" >> "$rules"
+      printf 's#(^|[^A-Za-z0-9_.%s])%s([^A-Za-z0-9_.%s-]|$)#\\1%s\\2#g\n' "$hi" "$esc" "$hi" "$ph" >> "$rules"
+      printf 's#(^|[^-A-Za-z0-9_./<>+@%%~$%s])(-+[A-Za-z]*)%s([^A-Za-z0-9_.%s-]|$)#\\1\\2%s\\3#g\n' "$hi" "$esc" "$hi" "$ph" >> "$rules"
+    done
   done < <(printf '%s' "$MAP_PAIRS" | awk -F'\t' '{ print length($1) "\t" $0 }' | LC_ALL=C sort -rn | cut -f2-)
+  [ -z "$MAP_PAIRS" ] || printf 's#%s#/#g\n' "$SENTINEL" >> "$rules"
   cat >> "$rules" <<'EOF'
 s#/\.claude/projects/[^/[:space:]"']+#/.claude/projects/<PROJECT>#g
 s#(/p[r]ivate)?/t[m]p/claude-[0-9]+/[^[:space:]"']*/scratchpad#<SCRATCH>#g
@@ -205,7 +234,8 @@ ph_for() {
 scrub() {
   local in="$STAGE/scrub.in" tok cls ph script="$STAGE/scrub.sed"
   cat > "$in"
-  sed -E -f "$RULES" "$in" > "$in.p"
+  if [ -n "$MAP_PAIRS" ] && grep -q "$SENTINEL" "$in"; then die "an input holds the control byte (0x01) that the --map rules use as a mask"; fi
+  LC_ALL=C sed -E -f "$RULES" "$in" > "$in.p"
   : > "$script"
   while IFS= read -r tok; do
     [ -n "$tok" ] || continue
@@ -344,7 +374,9 @@ kind_firedlog() {
       if (t ~ /^[0-9]+\.[0-9]+$/ || t ~ /^[0-9]+$/) t = iso(t)
       else if (t !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?Z$/) { bad = NR; exit 2 }
       if (ev == "") { bad = NR; exit 2 }
-      if (ev ~ pats) { print t " " ev; kept++ }
+      pid = ""
+      if (NF == 3 && $3 ~ /^[0-9]+$/) pid = " " $3
+      if (ev ~ pats) { print t " " ev pid; kept++ }
     }
     END { if (bad) { print "bad line " bad > "/dev/stderr"; exit 2 } if (!kept) exit 3 }' "$raw")" || rc=$?
   case "$rc" in
@@ -381,6 +413,8 @@ run_manifest() {
   local raw="$1" find="$2" out="$3" manifest entry i=0 count src pick kind dst srcfile want
   manifest="$find/manifest.json"
   [ -f "$manifest" ] || die "no $manifest"
+  [ ! -L "$manifest" ] || die "$manifest is a symbolic link; refusing"
+  [ ! -L "$find/findings.md" ] || die "$find/findings.md is a symbolic link; refusing"
   jq -e '.files | type == "array"' "$manifest" >/dev/null 2>&1 || die "$manifest: no files array"
   # Every kept item must name the entry that cites it.
   jq -e '[.files[] | (.keep // [])[] | (.cites // []) | length] | all(. > 0)' "$manifest" >/dev/null \
@@ -468,6 +502,8 @@ publish() {
   cp -R -- "$STAGE/out/." "$NEWDIR/"
   cp -p -- "$manifest" "$NEWDIR/manifest.json"
   [ ! -f "$find/findings.md" ] || cp -p -- "$find/findings.md" "$NEWDIR/findings.md"
+  # This script never writes a symbolic link: nothing above can make one, and this says so.
+  [ -z "$(find "$NEWDIR" -type l -print -quit)" ] || die "the new generation holds a symbolic link; refusing"
   if [ "$target" = "$find" ]; then
     OLDHOLD="$(mktemp -d "$parent/.$base.old.XXXXXX")"
     mv -- "$target" "$OLDHOLD/prev"
@@ -498,7 +534,11 @@ section_of() { # section_of <findings.md> <heading>: text under "### <heading>" 
 check_findings() {
   local find="$1" manifest fm bad=0 labels lab sec dst item line
   manifest="$find/manifest.json"; fm="$find/findings.md"
+  [ ! -L "$find" ] || die "$find is a symbolic link; give the real findings dir"
   [ -f "$manifest" ] && [ -f "$fm" ] || die "need manifest.json and findings.md in $find"
+  while IFS= read -r dst; do
+    valid_dst "$dst" || die "$manifest: an unusable dst name in the files array"
+  done < <(jq -r '.files[].dst // ""' "$manifest")
   labels="$(jq -r '[.files[] | (.keep // [])[] | .cites[]] | unique[]' "$manifest")"
   for lab in $labels; do
     case "$lab" in commands) sec="$(section_of "$fm" Commands | tr -d '\r')" ;; *) sec="$(section_of "$fm" "$lab" | tr -d '\r')" ;; esac
@@ -512,14 +552,37 @@ check_findings() {
     done < <(jq -r --arg lab "$lab" '
       .files[] | . as $f | (.keep // [])[] | select(.cites | index($lab)) | [$f.dst, .item] | @tsv' "$manifest")
   done
+  # Every file the manifest produces is there and is a regular file: evidence an entry
+  # cites must be in the dir, not only named by the manifest. A link is reported with the
+  # other links below and never read.
+  while IFS= read -r dst; do
+    [ ! -L "$find/$dst" ] || continue
+    [ -f "$find/$dst" ] || { printf 'check: %s is produced by manifest.json but is absent or not a regular file (run the sanitizer)\n' "$dst" >&2; bad=1; }
+  done < <(jq -r '.files[].dst' "$manifest")
+  # No symbolic link anywhere in the dir, whatever its name.
+  while IFS= read -r line; do
+    printf 'check: %s is a symbolic link (a findings dir holds regular files only)\n' "$line" >&2; bad=1
+  done < <(cd -- "$find" && find . -type l | sed 's#^\./##' | LC_ALL=C sort)
   # Every kept command line is quoted verbatim in findings.md.
   while IFS= read -r dst; do
-    [ -f "$find/$dst" ] || { printf 'check: %s is not written yet (run the sanitizer)\n' "$dst" >&2; bad=1; continue; }
+    [ -f "$find/$dst" ] && [ ! -L "$find/$dst" ] || continue
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       grep -qF -- "$line" "$fm" || { printf 'check: findings.md does not quote the line of %s: %s\n' "$dst" "$(printf '%s' "$line" | cut -c1-60)" >&2; bad=1; }
     done < "$find/$dst"
   done < <(jq -r '.files[] | select((.keep // []) | any(.cites | index("commands"))) | .dst' "$manifest")
+  # findings.md cites only files of its own dir and the commands to run: no script or
+  # function internals (those can change or not exist), outside the verbatim command lines.
+  if ! awk -v dsts="$(jq -r '[.files[].dst] | join(" ")' "$manifest")" '
+      BEGIN { n = split(dsts, a, " "); for (i = 1; i <= n; i++) { own[a[i]] = 1; b = a[i]; sub(/.*\//, "", b); own[b] = 1 }
+              own["sanitize.sh"] = 1; own["leakcheck.sh"] = 1; own["hack/canary/sanitize.sh"] = 1; own["hack/canary/leakcheck.sh"] = 1 }
+      { sub(/\r$/, "") }
+      /^#+ / { cmd = ($0 ~ /^## Commands/) }
+      cmd { next }
+      { line = $0; gsub("[^A-Za-z0-9_./-]", " ", line); m = split(line, t, " ")
+        for (i = 1; i <= m; i++) { tok = t[i]; sub(/[.]+$/, "", tok)
+          if ((tok ~ /\.(sh|py|js|go)$/ || tok ~ /^canary_/) && !(tok in own)) { printf "check: findings.md line %d cites %s: script internals are not evidence; cite only files of this dir and the sanitize.sh and leakcheck.sh commands\n", NR, tok > "/dev/stderr"; bad = 1 } } }
+      END { exit bad }' "$fm"; then bad=1; fi
   # The dir holds nothing the manifest does not produce (findings.md and manifest.json
   # aside): a stale file would be evidence no entry cites.
   local want_f have_f want_d have_d extra
@@ -538,7 +601,7 @@ check_findings() {
     bad=1
   fi
   [ "$bad" -eq 0 ] || return 1
-  printf 'check: findings.md cites every kept item (%s) of %s, and the dir holds nothing else\n' "$(jq '[.files[] | (.keep // [])[]] | length' "$manifest")" "$find"
+  printf 'check: findings.md cites every kept item (%s) of %s, every produced file is there, the dir holds nothing else (no link, no stale file), and findings.md cites no script internals\n' "$(jq '[.files[] | (.keep // [])[]] | length' "$manifest")" "$find"
 }
 
 # ---------------------------------------------------------------------------
@@ -637,6 +700,9 @@ EOF
     expect_eq "leakcheck fails on the raw sample" "$([ "$rc" -ne 0 ] && echo yes || echo no)" yes
   fi
   selftest_regen "$t" "$raw" "$find" "$out1" "$SUT"
+  selftest_links "$t" "$raw" "$find" "$out1" "$SUT"
+  selftest_prose "$t" "$out1" "$SUT"
+  selftest_fired "$t" "$SUT"
   selftest_map "$t" "$SUT"
   expect_ok "leakcheck accepts every placeholder this script emits" selftest_placeholders
   [ "$fails" -eq 0 ] || die "selftest failed"
@@ -686,6 +752,109 @@ selftest_regen() {
   expect_fail "--check fails on a dir that holds no produced file" bash "$sut" --check "$ck"
 }
 
+# selftest_links <tmp> <raw> <findings> <good-out> <sut>: --check fails when a file the
+# manifest produces is absent, and on any symbolic link (also one with an expected name, a
+# dir link, a dangling one, or the findings dir itself being a link); the sanitizer never
+# writes a link and refuses a manifest.json or findings.md that is one.
+selftest_links() {
+  local t="$1" raw="$2" find="$3" good="$4" sut="$5" ck="$1/lnk" ip="$1/lnk-ip" n
+  cp -R -- "$good" "$ck"
+  expect_ok "--check passes on the clean generation (before the link and absence cases)" bash "$sut" --check "$ck"
+  rm -f -- "$ck/run/fired.log"
+  expect_fail "--check fails when a file the manifest produces (not a command file) is absent" bash "$sut" --check "$ck"
+  cp -- "$good/run/fired.log" "$ck/run/fired.log"
+  rm -f -- "$ck/run/command.txt"
+  expect_fail "--check fails when a command file the manifest produces is absent" bash "$sut" --check "$ck"
+  cp -- "$good/run/command.txt" "$ck/run/command.txt"
+
+  # A link with an expected name: the target is a copy of the right content outside the dir.
+  cp -- "$good/run/payload.SessionStart.1.4242.json" "$t/lnk-target.json"
+  rm -f -- "$ck/run/payload.SessionStart.1.4242.json"
+  ln -s "$t/lnk-target.json" "$ck/run/payload.SessionStart.1.4242.json"
+  expect_fail "--check fails on a symbolic link that carries an expected file name" bash "$sut" --check "$ck"
+  rm -f -- "$ck/run/payload.SessionStart.1.4242.json"
+  cp -- "$t/lnk-target.json" "$ck/run/payload.SessionStart.1.4242.json"
+  expect_ok "--check passes again with the regular file back" bash "$sut" --check "$ck"
+  ln -s "$t/lnk-target.json" "$ck/run/extra-link.json"
+  expect_fail "--check fails on a stale symbolic link" bash "$sut" --check "$ck"
+  rm -f -- "$ck/run/extra-link.json"
+  ln -s "$t/no-such-target" "$ck/run/dangling.json"
+  expect_fail "--check fails on a dangling symbolic link" bash "$sut" --check "$ck"
+  rm -f -- "$ck/run/dangling.json"
+  mkdir -p "$t/lnk-dir-target"; ln -s "$t/lnk-dir-target" "$ck/linked-dir"
+  expect_fail "--check fails on a symbolic link to a dir" bash "$sut" --check "$ck"
+  rm -f -- "$ck/linked-dir"
+  ln -s "$ck" "$t/lnk-root"
+  expect_fail "--check fails when the findings dir itself is a symbolic link" bash "$sut" --check "$t/lnk-root"
+  expect_ok "--check passes on the real dir after the link cases" bash "$sut" --check "$ck"
+
+  # In-place regeneration drops a stale link and replaces a link that carries an expected
+  # name by a regular file; no link is written.
+  mkdir -p "$ip"
+  cp -p -- "$find/manifest.json" "$find/findings.md" "$ip/"
+  mkdir -p "$ip/run"; ln -s "$t/lnk-target.json" "$ip/run/payload.SessionStart.1.4242.json"; ln -s "$t/lnk-target.json" "$ip/stale-link.json"
+  expect_ok "in-place run succeeds over a dir that holds links" bash "$sut" "$raw" "$ip"
+  n="$(find "$ip" -type l | wc -l | tr -d ' ')"
+  expect_eq "in-place run: no symbolic link is left in the dir" "$n" 0
+  expect_ok "in-place run: the link with an expected name became the regular file of the --out run" diff -r "$good" "$ip"
+  n="$(find "$good" -type l | wc -l | tr -d ' ')"
+  expect_eq "the --out generation holds no symbolic link" "$n" 0
+  expect_ok "--check passes on the regenerated dir" bash "$sut" --check "$ip"
+
+  # A manifest.json or findings.md that is a link is refused (the new generation would copy
+  # its target's content and hide that the source was a link).
+  cp -R -- "$find" "$t/lnk-m"; cp -p -- "$find/manifest.json" "$t/lnk-m.json"
+  rm -f -- "$t/lnk-m/manifest.json"; ln -s "$t/lnk-m.json" "$t/lnk-m/manifest.json"
+  expect_fail "a manifest.json that is a symbolic link is refused" bash "$sut" --out "$t/lnk-m-out" "$raw" "$t/lnk-m"
+  cp -R -- "$find" "$t/lnk-f"; cp -p -- "$find/findings.md" "$t/lnk-f.md"
+  rm -f -- "$t/lnk-f/findings.md"; ln -s "$t/lnk-f.md" "$t/lnk-f/findings.md"
+  expect_fail "a findings.md that is a symbolic link is refused" bash "$sut" --out "$t/lnk-f-out" "$raw" "$t/lnk-f"
+}
+
+# selftest_prose <tmp> <good-out> <sut>: --check fails on a findings.md that cites script
+# internals outside its command lines, and passes when it names only sanitize.sh,
+# leakcheck.sh and files of its own dir.
+selftest_prose() {
+  local t="$1" good="$2" sut="$3" pr="$1/prose"
+  cp -R -- "$good" "$pr"
+  printf 'See `hack/canary/sanitize.sh` and `hack/canary/leakcheck.sh`, and `run/command.txt` of this dir.\n' >> "$pr/findings.md"
+  expect_ok "--check passes when findings.md names only sanitize.sh, leakcheck.sh and files of its dir" bash "$sut" --check "$pr"
+  printf 'The summarizers (`lib.sh`, `canary_firing_payload`) attach a line to the payload with its pid.\n' >> "$pr/findings.md"
+  expect_fail "--check fails on findings.md prose that cites lib.sh and a function of it" bash "$sut" --check "$pr"
+  cp -- "$good/findings.md" "$pr/findings.md"
+  printf 'The logger (`hooks/logger.sh`) writes it, see `internal/install/copilot.go`.\n' >> "$pr/findings.md"
+  expect_fail "--check fails on findings.md prose that cites a logger script and a Go file" bash "$sut" --check "$pr"
+  cp -- "$good/findings.md" "$pr/findings.md"
+  expect_ok "--check passes again with the prose back" bash "$sut" --check "$pr"
+}
+
+# selftest_fired <tmp> <sut>: the firedlog kind keeps a third field only when the line has
+# exactly three fields and the third is all digits (the pid the logger wrote); any other
+# line gives today's output.
+selftest_fired() {
+  local t="$1" sut="$2" fraw="$1/fraw" ffind="$1/ffind" rc=0 got
+  mkdir -p "$fraw/run" "$ffind"
+  {
+    printf '2026-11-20T10:00:01Z SessionStart 4242\n'
+    printf '2026-11-20T10:00:02Z Stop 4243\n'
+    printf '2026-11-20T10:00:03Z Stop pid=77\n'
+    printf '2026-11-20T10:00:04Z Stop 12 extra\n'
+    printf '2026-11-20T10:00:05Z Stop\n'
+    printf '1794580017.442 SessionStart pid=59777 ppid=59722 cwd=/x/y\n'
+  } > "$fraw/run/fired.log"
+  cat > "$ffind/manifest.json" <<'EOF'
+{ "harness": "selftest", "version": "0",
+  "files": [ { "src": "run/fired.log", "dst": "run/fired.log", "kind": "firedlog", "keep": [ { "item": ".*", "cites": ["O-FL1"] } ] } ] }
+EOF
+  printf '### O-FL1\n- `run/fired.log`: all lines (`.*`)\n' > "$ffind/findings.md"
+  bash "$sut" --out "$t/fout" "$fraw" "$ffind" > /dev/null 2>&1 || rc=$?
+  expect_eq "firedlog: the run succeeds" "$rc" 0
+  got="$(sed -n 1,2p "$t/fout/run/fired.log" 2>/dev/null)"
+  expect_eq "firedlog: a three-field line with a numeric third field keeps the pid" "$got" "$(printf '2026-11-20T10:00:01Z SessionStart 4242\n2026-11-20T10:00:02Z Stop 4243')"
+  got="$(sed -n 3,6p "$t/fout/run/fired.log" 2>/dev/null | awk '{ print NF }' | paste -sd, -)"
+  expect_eq "firedlog: a non-numeric third field, four fields, two fields and the old layout give two fields" "$got" "2,2,2,2"
+}
+
 # selftest_map <tmp> <sut>: extra prefixes come from --map or CANARY_SANITIZE_MAP only,
 # replace a private root at component boundaries (also next to each other), and are
 # never echoed; a private root left unmapped is caught by leakcheck's abs-path class.
@@ -694,13 +863,16 @@ selftest_map() {
   priv="/s""rv/priv-builds"
   mkdir -p "$mraw/run" "$mfind"
   printf 'env TMPDIR=%s/work build\nPATH=%s/bin:%s/bin2:/usr/bin tool\nunrelated %s-other /x%s/y\n' "$priv" "$priv" "$priv" "$priv" "$priv" > "$mraw/run/command.txt"
+  # A prefix after a character that starts a path (an attached option, a default in ${X:-},
+  # a dash, a redirect), and one that does not (under a placeholder, after a letter).
+  printf 'cc -I%s/include main.c\nsh ${X:-%s/dflt} -%s/x 2>%s/log\nunder <scratch>%s/x and glued x%s/y\n' "$priv" "$priv" "$priv" "$priv" "$priv" "$priv" >> "$mraw/run/command.txt"
   cat > "$mfind/manifest.json" <<'EOF'
 { "harness": "selftest", "version": "0",
   "files": [ { "src": "run/command.txt", "dst": "run/command.txt", "kind": "text",
-               "keep": [ { "item": "^env |^PATH=", "cites": ["commands"] } ] } ] }
+               "keep": [ { "item": "^env |^PATH=|^cc |^sh |^under ", "cites": ["commands"] } ] } ] }
 EOF
-  printf '## Commands\n```\nenv TMPDIR=<PROJECT>/work build\nPATH=<PROJECT>/bin:<PROJECT>/bin2:/usr/bin tool\n```\n' > "$mfind/findings.md"
-  want="$(printf 'env TMPDIR=<PROJECT>/work build\nPATH=<PROJECT>/bin:<PROJECT>/bin2:/usr/bin tool')"
+  printf '## Commands\n```\nenv TMPDIR=<PROJECT>/work build\nPATH=<PROJECT>/bin:<PROJECT>/bin2:/usr/bin tool\ncc -I<PROJECT>/include main.c\nsh ${X:-<PROJECT>/dflt} -<PROJECT>/x 2><PROJECT>/log\nunder <scratch>%s/x and glued x%s/y\n```\n' "$priv" "$priv" > "$mfind/findings.md"
+  want="$(printf 'env TMPDIR=<PROJECT>/work build\nPATH=<PROJECT>/bin:<PROJECT>/bin2:/usr/bin tool\ncc -I<PROJECT>/include main.c\nsh ${X:-<PROJECT>/dflt} -<PROJECT>/x 2><PROJECT>/log\nunder <scratch>%s/x and glued x%s/y' "$priv" "$priv")"
 
   bash "$sut" --out "$t/m-none" "$mraw" "$mfind" > /dev/null 2>&1 || true
   expect_fail "without a map the private root survives and leakcheck's abs-path class catches it" bash "$SELF_DIR/leakcheck.sh" --summary "$t/m-none"
@@ -711,6 +883,19 @@ EOF
   expect_eq "--map: the sanitizer never prints the prefix" "$(grep -cF -- "$priv" "$t/m-opt.log" || true)" 0
   rc=0; CANARY_SANITIZE_MAP="$priv=<PROJECT>" bash "$sut" --out "$t/m-env" "$mraw" "$mfind" > /dev/null 2>&1 || rc=$?
   expect_eq "CANARY_SANITIZE_MAP: the same result" "$([ "$rc" -eq 0 ] && cat "$t/m-env/run/command.txt" 2>/dev/null)" "$want"
+  # A byte above 0x7F counts like a letter, as in leakcheck's abs-path class: a name that
+  # continues the prefix with one is a different path (so it is left, and leakcheck then
+  # catches it), and the prefix glued after one is not a path start.
+  mkdir -p "$t/mraw2/run" "$t/mfind2"
+  printf 'under \303\251%s/z and %s\303\251/y and %s/ok\n' "$priv" "$priv" "$priv" > "$t/mraw2/run/command.txt"
+  cat > "$t/mfind2/manifest.json" <<'EOF'
+{ "harness": "selftest", "version": "0",
+  "files": [ { "src": "run/command.txt", "dst": "run/command.txt", "kind": "text",
+               "keep": [ { "item": "^under ", "cites": ["commands"] } ] } ] }
+EOF
+  : > "$t/mfind2/findings.md"
+  rc=0; bash "$sut" --out "$t/m-hi" --map "$priv=<PROJECT>" "$t/mraw2" "$t/mfind2" > /dev/null 2>&1 || rc=$?
+  expect_eq "--map: a byte above 0x7F before or after the prefix makes it another path (left alone)" "$([ "$rc" -eq 0 ] && cat "$t/m-hi/run/command.txt" 2>/dev/null)" "$(printf 'under \303\251%s/z and %s\303\251/y and <PROJECT>/ok' "$priv" "$priv")"
   expect_fail "--map refuses a relative prefix" bash "$sut" --out "$t/m-bad1" --map "relative/dir=<HOME>" "$mraw" "$mfind"
   expect_fail "--map refuses a placeholder this script does not emit" bash "$sut" --out "$t/m-bad2" --map "/x=<BOGUS>" "$mraw" "$mfind"
   expect_fail "--map refuses a .. component" bash "$sut" --out "$t/m-bad3" --map "/a/../b=<HOME>" "$mraw" "$mfind"

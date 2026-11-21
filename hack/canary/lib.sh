@@ -297,10 +297,12 @@ canary_no_dotdot() {
 
 # canary_check_capture_dir <out-dir> <name> <what> — return 1 (message on stderr)
 # unless <out-dir>/<name> may become a capture dir: <name> is one safe path
-# component, the path is not a symlink, and it does not exist or is an EMPTY
-# directory. The loggers append, so a non-empty dir would mix this run with an
-# earlier one. <out-dir> itself may hold any number of other captures. Creates
-# nothing.
+# component and NOTHING exists at <out-dir>/<name>: not a directory (empty or not,
+# readable or not: an unreadable one reads as empty, so it cannot be told apart from
+# a fresh one), not a file, not a symlink (dangling or not). The loggers append, so a
+# reused dir would mix this run with an earlier one. <out-dir> itself may hold any
+# number of other captures. Creates nothing; canary_make_capture_dir is what
+# reserves the name.
 canary_check_capture_dir() {
   local out="$1" name="$2" what="$3" d
   canary_safe_component "$name" "$what" || return 1
@@ -312,39 +314,45 @@ canary_check_capture_dir() {
   if [ -e "$d" ]; then
     if [ ! -d "$d" ]; then
       printf 'canary: %s %s exists and is not a directory\n' "$what" "$d" >&2
-      return 1
+    else
+      printf 'canary: %s %s already exists; a capture dir must be created by the run that uses it, empty or not (the logger appends, so a reused dir mixes runs). Pick another name or another --out\n' "$what" "$d" >&2
     fi
-    if [ -n "$(ls -A -- "$d" 2>/dev/null)" ]; then
-      printf 'canary: %s %s already holds files; a capture dir must be new or empty (the logger appends, so a reused dir mixes runs). Pick another name or another --out\n' "$what" "$d" >&2
-      return 1
-    fi
+    return 1
   fi
   return 0
 }
 
-# canary_make_capture_dir <out-dir> <name> <what> — create <out-dir>/<name> as a
-# capture dir (canary_check_capture_dir first), private (0700), and recheck the
-# created path: it must resolve to itself (no symlink anywhere on it) and lie
-# outside every git work tree. On a failed recheck a dir this call created is
-# removed again. Prints the path on stdout (nothing else), so call it as
-# d="$(canary_make_capture_dir ...)" || exit 1.
+# canary_make_capture_dir <out-dir> <name> <what> — reserve <out-dir>/<name> as a
+# capture dir (canary_check_capture_dir first) with ONE atomic mkdir, private (0700):
+# of two runs that pass the check at the same moment, exactly one creates it and the
+# other is refused. <out-dir> must exist (the scripts make it, and check it outside
+# git, first). The created path is then rechecked: it must resolve to itself (no
+# symlink anywhere on it) and lie outside every git work tree; on a failed recheck
+# the dir this call created is removed again. Prints the path on stdout (nothing
+# else), so call it as d="$(canary_make_capture_dir ...)" || exit 1 when the path is
+# wanted.
 canary_make_capture_dir() {
-  local out="$1" name="$2" what="$3" d real created=0
+  local out="$1" name="$2" what="$3" d real
   canary_check_capture_dir "$out" "$name" "$what" || return 1
   d="$out/$name"
-  [ -e "$d" ] || created=1
-  mkdir -p -- "$d" || { printf 'canary: cannot create %s\n' "$d" >&2; return 1; }
+  if ! mkdir -m 700 -- "$d" 2>/dev/null; then
+    if [ -e "$d" ] || [ -L "$d" ]; then
+      printf 'canary: %s %s already exists (another run reserved it first); pick another name or another --out\n' "$what" "$d" >&2
+    else
+      printf 'canary: cannot create %s\n' "$d" >&2
+    fi
+    return 1
+  fi
   real="$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P)"
   if [ "$real" != "$d" ]; then
     printf 'canary: %s %s resolves to %s; a capture dir must not be reached through a symlink\n' "$what" "$d" "${real:-nowhere}" >&2
-    [ "$created" = 1 ] && rmdir -- "$d" 2>/dev/null
+    rmdir -- "$d" 2>/dev/null
     return 1
   fi
   if ! canary_require_outside_git "$real" "$what"; then
-    [ "$created" = 1 ] && rmdir -- "$d" 2>/dev/null
+    rmdir -- "$d" 2>/dev/null
     return 1
   fi
-  chmod 700 "$d" 2>/dev/null || true
   printf '%s' "$d"
 }
 
@@ -359,59 +367,187 @@ canary_plain_target() {
   return 0
 }
 
-# canary_payload_files <capture-dir> <Event> — the payload.<Event>.<n>.<pid>.json
-# files of one event, one path per line, sorted numerically by <n> and then pid.
-# Only names of exactly that shape count. The logger numbers a firing by counting
-# the files already there, so concurrent firings can share an <n>, and a plain
-# glob (lexicographic: 10 before 2) is not firing order either.
-canary_payload_files() {
-  local dir="$1" ev="$2" f b tab
+
+# --- fired.log attachment ------------------------------------------------------
+# The claude-code and codex loggers append one line per firing BEFORE they write its
+# payload:
+#   fired.log                         "<ISO-UTC-seconds> <Event> <pid>"  (line order is firing order)
+#   payload.<Event>.<n>.<pid>.json    the payload of that firing
+# <pid> is the logger process: the third field of the line and the last number in the
+# payload's name, so a line is attached to its payload BY NAME (event and pid), never
+# by counting: concurrent firings of one event can take the file counter in the
+# opposite order to their log lines, and the <n> of a payload says nothing about
+# which line is its own. A line with only two fields (a capture from before the pid
+# was added) falls back to counting: the k-th such line of an event takes the k-th
+# payload file of that event that no line names, sorted by <n> and then pid, with a
+# warning. Only identity captures are read this way; the probes read just the second
+# field (canary_fired_summary) and are the same for both line forms.
+#
+# canary__attach <capture-dir> rows|warn: the attachment table, or its warnings.
+# rows: one line per fired.log line, in log order, tab-separated:
+#   <seq> <ts> <Event> <k> <payload path, empty when the line has none>
+# (<k>: this is the k-th line of its event). The path is last so an empty one does
+# not disturb the tab splitting of `IFS=<tab> read`.
+CANARY_ATTACH_AWK='
+BEGIN { FS = "\t" }
+$1 == "X" { nx++; xname[nx] = $2; next }
+$1 == "P" {
+  ev = $2; np[ev]++; k = np[ev]
+  ppath[ev, k] = $5; pn[ev, k] = $3; ppid[ev, k] = $4
+  key = ev SUBSEP $4; gc[key]++; gp[key, gc[key]] = $5
+  if (!(ev in pseen)) { pseen[ev] = 1; pev[++npev] = ev }
+  next
+}
+$1 == "L" { nl++; lseq[nl] = $2; lts[nl] = $3; lev[nl] = $4; lpid[nl] = $5; next }
+function base(p) { sub(/^.*\//, "", p); return p }
+END {
+  for (i = 1; i <= nl; i++) if (!(lev[i] in oseen)) { oseen[lev[i]] = 1; order[++no] = lev[i] }
+  for (i = 1; i <= npev; i++) if (!(pev[i] in oseen)) { oseen[pev[i]] = 1; order[++no] = pev[i] }
+  for (i = 1; i <= nl; i++) {
+    e = lev[i]; kfire[i] = ++fc[e]
+    if (lpid[i] != "-") {
+      key = e SUBSEP lpid[i]; lc[key]++
+      if (lc[key] <= gc[key]) { att[i] = gp[key, lc[key]]; used[att[i]] = 1 }
+      else att[i] = ""
+    } else {
+      nof[e]++; fbl[e, nof[e]] = i
+    }
+  }
+  for (oi = 1; oi <= no; oi++) {
+    e = order[oi]
+    if (nof[e] > 0) {
+      m = 0
+      for (k = 1; k <= np[e]; k++) if (lc[e SUBSEP ppid[e, k]] == 0) { m++; elig[e, m] = ppath[e, k]; en[e, m] = pn[e, k] }
+      for (j = 1; j <= nof[e]; j++) {
+        i = fbl[e, j]
+        if (j <= m) { att[i] = elig[e, j]; used[att[i]] = 1 } else att[i] = ""
+      }
+      fbm[e] = m
+    }
+  }
+  if (mode == "rows") {
+    for (i = 1; i <= nl; i++) printf "%d\t%s\t%s\t%d\t%s\n", lseq[i], lts[i], lev[i], kfire[i], att[i]
+    exit
+  }
+  for (i = 1; i <= nx; i++)
+    printf "  !! WARNING payload file %s does not have the <Event>.<n>.<pid> name the logger writes; it cannot be attached\n", xname[i]
+  for (oi = 1; oi <= no; oi++) {
+    e = order[oi]
+    # a pid repeated within one event: two lines, or two payload files, of one pid
+    for (k = 1; k <= np[e]; k++) {
+      p = ppid[e, k]; key = e SUBSEP p
+      if (!(key in rep) && (lc[key] > 1 || gc[key] > 1)) {
+        rep[key] = 1
+        printf "  !! WARNING %s: pid %s is repeated within this event (%d fired.log line(s), %d payload file(s)); the lines of that pid attach to its payload files in <n> order, so the pairing is unsure\n", e, p, lc[key], gc[key]
+      }
+    }
+    for (i = 1; i <= nl; i++) if (lev[i] == e && lpid[i] != "-") {
+      key = e SUBSEP lpid[i]
+      if (lc[key] > 1 && !(key in rep)) {
+        rep[key] = 1
+        printf "  !! WARNING %s: pid %s is repeated within this event (%d fired.log line(s), %d payload file(s)); the lines of that pid attach to its payload files in <n> order, so the pairing is unsure\n", e, lpid[i], lc[key], gc[key]
+      }
+      if (lc[key] > gc[key] && !(key in missw)) {
+        missw[key] = 1
+        printf "  !! WARNING %s: fired.log names pid %s %d time(s) but %d payload file(s) carry that pid (the payload was not written, or the name was changed)\n", e, lpid[i], lc[key], gc[key]
+      }
+    }
+    if (nof[e] > 0) {
+      printf "  !! WARNING %s: %d fired.log line(s) carry no pid (a capture from before the logger wrote one, or a malformed line); attachment for them is by count over the payload files no line names, by <n> then pid, so the pairing is a best reading\n", e, nof[e]
+      if (nof[e] != fbm[e])
+        printf "  !! WARNING %s: fired.log has %d line(s) without a pid but %d payload file(s) no line names; attachment is by count, so the pairing is incomplete or unsure\n", e, nof[e], fbm[e]
+      dups = ""
+      for (j = 1; j <= fbm[e]; j++) cn[e, en[e, j]]++
+      for (j = 1; j <= fbm[e]; j++) if (cn[e, en[e, j]] > 1 && !((e, en[e, j]) in cnw)) { cnw[e, en[e, j]] = 1; dups = dups (dups == "" ? "" : " ") en[e, j] }
+      if (dups != "")
+        printf "  !! WARNING %s: the counter value(s) %s appear in more than one payload file (concurrent firings); attachment is by order of <n> then pid, not by name\n", e, dups
+    }
+    for (k = 1; k <= np[e]; k++) if (!(ppath[e, k] in used))
+      printf "  !! WARNING %s: payload file %s is named by no fired.log line (an orphan: a firing whose line is missing, or a payload from another run)\n", e, base(ppath[e, k])
+  }
+}'
+
+canary__attach() {
+  local dir="$1" mode="$2" tab f b ev n pid rest
+  [ -f "$dir/fired.log" ] || return 0
   tab="$(printf '\t')"
-  for f in "$dir"/payload."$ev".*.json; do
-    [ -f "$f" ] || continue
-    b="${f##*/}"; b="${b#payload."$ev".}"; b="${b%.json}"
-    case "$b" in
-      ''|*[!0-9.]*|.*|*.|*.*.*) continue ;;
-      *.*) : ;;
-      *) continue ;;
-    esac
-    printf '%s\t%s\t%s\n' "${b%%.*}" "${b#*.}" "$f"
-  done | LC_ALL=C sort -t "$tab" -k1,1n -k2,2n | cut -f3-
-}
-
-# canary_nth_payload <capture-dir> <Event> <k> — the k-th (1-based) file of
-# canary_payload_files, or nothing. The summarizers attach the k-th fired.log line
-# of an event to the k-th payload file of that event: by count, not by <n>.
-canary_nth_payload() {
-  canary_payload_files "$1" "$2" | sed -n "${3}p"
-}
-
-# canary_attach_warnings <capture-dir> — print a WARNING line for each event whose
-# fired.log line count differs from its payload file count, and for each repeated
-# <Event>.<n> (two firings that shared a counter value: attachment by count still
-# pairs them, but not by name). Prints nothing when every event pairs cleanly.
-canary_attach_warnings() {
-  local dir="$1" log ev fired files dup f b
-  log="$dir/fired.log"
-  [ -f "$log" ] || return 0
   {
-    awk 'NF >= 2 { print $2 }' "$log"
     for f in "$dir"/payload.*.json; do
       [ -f "$f" ] || continue
       b="${f##*/payload.}"; b="${b%.json}"
       case "$b" in
-        *.*.*) b="${b%.*}"; printf '%s\n' "${b%.*}" ;;
+        *.*.*) : ;;
+        *) printf 'X\t%s\n' "${f##*/}"; continue ;;
       esac
-    done
-  } | sort -u | while read -r ev; do
-    fired="$(awk -v e="$ev" 'NF >= 2 && $2 == e { c++ } END { print c + 0 }' "$log")"
-    files="$(canary_payload_files "$dir" "$ev" | wc -l | tr -d ' ')"
-    if [ "$fired" != "$files" ]; then
-      printf '  !! WARNING %s: fired.log has %s line(s) but %s payload file(s); attachment is by count, so the pairing is incomplete or unsure\n' "$ev" "$fired" "$files"
-    fi
-    dup="$(canary_payload_files "$dir" "$ev" | sed -E 's#^.*\.([0-9]+)\.[0-9]+\.json$#\1#' | sort -n | uniq -d | tr '\n' ' ' | sed 's/ $//')"
-    if [ -n "$dup" ]; then
-      printf '  !! WARNING %s: the counter value(s) %s appear in more than one payload file (concurrent firings); attachment is by order of <n> then pid, not by name\n' "$ev" "$dup"
-    fi
-  done
+      pid="${b##*.}"; rest="${b%.*}"; n="${rest##*.}"; ev="${rest%.*}"
+      case "$n$pid" in
+        ''|*[!0-9]*) printf 'X\t%s\n' "${f##*/}"; continue ;;
+      esac
+      case "$n" in '') printf 'X\t%s\n' "${f##*/}"; continue ;; esac
+      case "$ev" in ''|*[!A-Za-z0-9._-]*) printf 'X\t%s\n' "${f##*/}"; continue ;; esac
+      printf 'P\t%s\t%s\t%s\t%s\n' "$ev" "$n" "$pid" "$f"
+    done | LC_ALL=C sort -t "$tab" -k1,1 -k2,2 -k3,3n -k4,4n
+    awk 'NF >= 2 { n++; p = ($3 ~ /^[0-9]+$/) ? $3 : "-"; printf "L\t%d\t%s\t%s\t%s\n", n, $1, $2, p }' "$dir/fired.log"
+  } | awk -v mode="$mode" "$CANARY_ATTACH_AWK"
+}
+
+# canary_firings <capture-dir> — the rows of canary__attach, for the summarizers:
+#   while IFS="$(printf '\t')" read -r seq ts ev k p; do ... done < <(canary_firings "$d")
+canary_firings() { canary__attach "$1" rows; }
+
+# canary_attach_warnings <capture-dir> — a WARNING line for: a pid repeated within one
+# event, a fired.log line whose pid has no payload file, a payload file no line names
+# (an orphan), a payload name the logger does not write, and, for two-field lines
+# (older captures), the fallback to counting and what is unsure about it. Prints
+# nothing when every line is attached by name.
+canary_attach_warnings() { canary__attach "$1" warn; }
+
+# canary_firing_payload <capture-dir> <Event> <k> — the payload file attached to the
+# k-th (1-based) fired.log line of <Event>, or nothing: the first SessionStart is the
+# payload of the first SessionStart LINE, not of the lowest-numbered file.
+canary_firing_payload() {
+  canary_firings "$1" | awk -F'\t' -v e="$2" -v k="$3" '$3 == e && $4 == k && !done { print $5; done = 1 }'
+}
+
+# --- a portable cap ----------------------------------------------------------------
+# canary_run_capped <seconds> <cmd...> — run <cmd> under a hard cap without timeout or
+# gtimeout (stock macOS has neither). <cmd> runs in its own process group (job control
+# in a subshell); a background watchdog sends TERM to the whole group at the cap (KILL
+# 2 s later if anything is left) and the function returns 124. Otherwise it returns
+# <cmd>'s own status. stdin, stdout and stderr are the caller's; the watchdog's own are
+# closed, so a sleep it leaves behind cannot hold a pipe (a $(...) capture) open. A
+# signal to the caller (INT, TERM, HUP) takes the group down too. <cmd> may be a shell
+# function. The cap is a count of whole seconds.
+canary_run_capped() {
+  local secs="$1"
+  shift
+  case "$secs" in ''|*[!0-9]*) printf 'canary: cap %s is not a number of seconds\n' "$secs" >&2; return 2 ;; esac
+  (
+    set -m
+    "$@" &
+    cpid=$!
+    (
+      fired=0 sp=""
+      trap 'kill "$sp" 2>/dev/null; [ "$fired" = 1 ] && exit 124; exit 0' USR1
+      sleep "$secs" &
+      sp=$!
+      wait "$sp"
+      fired=1
+      kill -s TERM -- "-$cpid" 2>/dev/null
+      sleep 2 &
+      sp=$!
+      wait "$sp"
+      kill -s KILL -- "-$cpid" 2>/dev/null
+      exit 124
+    ) >/dev/null 2>&1 </dev/null &
+    wdpid=$!
+    trap 'kill -s TERM -- "-$cpid" 2>/dev/null; kill -s USR1 "$wdpid" 2>/dev/null; exit 130' INT TERM HUP
+    wait "$cpid" 2>/dev/null
+    crc=$?
+    kill -s USR1 "$wdpid" 2>/dev/null
+    wait "$wdpid" 2>/dev/null
+    wrc=$?
+    [ "$wrc" = 124 ] && exit 124
+    exit "$crc"
+  )
 }

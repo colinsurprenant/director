@@ -15,10 +15,11 @@
 #                           `codex resume` of it (CX-G's interactive arm)
 #     --label  capture dir name under --out (default = the mode): one path
 #              component of A-Za-z0-9._- (no "/", no ".."). A label whose dir
-#              already holds files is refused (the logger appends, so a reused
-#              dir would mix two runs): pick another label. The exec parent of
-#              the last two modes is captured in <label>-exec-parent, held to
-#              the same rule.
+#              already exists, empty or not, is refused (the logger appends, so a
+#              reused dir would mix two runs): pick another label. The exec parent
+#              of the last two modes is captured in <label>-exec-parent, held to
+#              the same rule (with `fresh` that name is not used, so a dir already
+#              there is left alone and not summarized).
 #     --prompt TEXT given to the interactive session as its first prompt (default:
 #              none, you type it)
 #     --model  default gpt-5.6-luna      --effort  default low
@@ -36,6 +37,14 @@
 # string from your context", or it may answer with the token alone. Every launch
 # is `env -i` with HOME, PATH, USER, TERM, DIRECTOR_DISABLE=1, CODEX_HOME and
 # CANARY_RESULTS_DIR.
+#
+# At the end it prints the summary (summarize.sh) of the capture dirs THIS run
+# created: <label>, and <label>-exec-parent in the exec modes. Exit status: you end
+# the interactive session, so Codex's own status is recorded (rc: N in command.txt)
+# and never fails the script; the exec parent is a scripted arm, so a failed launch
+# of it is marked in its summary and the script exits 1 at the end. A refusal or
+# setup failure before the first launch exits nonzero and removes the capture dirs
+# this run made, so the same --label can be tried again.
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -84,7 +93,7 @@ case "$MODE" in
     cdx_interactive "$LABEL" "$CDX_WS" "${COMMON[@]}" ${PROMPT:+"$PROMPT"}
     ;;
   exec-fork|exec-resume)
-    cdx_run "$LABEL-exec-parent" "$CDX_WS" exec "$CDX_BYPASS" --sandbox workspace-write -C "$CDX_WS" "$P_TID"
+    cdx_arm cdx_run "$LABEL-exec-parent" "$CDX_WS" exec "$CDX_BYPASS" --sandbox workspace-write -C "$CDX_WS" "$P_TID"
     ID="$(cdx_hook_thread "$CDX_OUT/$LABEL-exec-parent")"
     [ "$CDX_DRY" = 1 ] && ID="<thread of the exec parent>"
     [ -n "$ID" ] || cdx_die "the exec parent captured no SessionStart: no thread to ${MODE#exec-} (see $CDX_OUT/$LABEL-exec-parent/stderr.txt)"
@@ -95,7 +104,10 @@ case "$MODE" in
 esac
 
 [ "$CDX_DRY" = 1 ] && { cdx_log "dry run: nothing was run"; exit 0; }
-for d in "$CDX_OUT/$LABEL-exec-parent" "$CDX_OUT/$LABEL"; do
-  [ -d "$d" ] && "$CDX_DIR/summarize.sh" "$d"
-done
-exit 0
+# only the capture dirs this run created, in the order it made them
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  "$CDX_DIR/summarize.sh" "$CDX_OUT/$name"
+  if st="$(cdx_arm_failed "$name")"; then printf '  !! LAUNCH FAILED, status %s (command.txt has the details)\n' "$st"; fi
+done <<<"$CDX_CREATED"
+cdx_exit_status

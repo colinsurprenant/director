@@ -28,9 +28,26 @@
 #     (reporting any difference, which can happen when codex rotates a token),
 #     then removes the scratch home.
 #   - the output dir has no ".." component and is outside every git work tree. A
-#     capture dir (<out>/<name>) is one safe path component, new or empty (a
-#     reused dir would mix two runs: the logger appends), and is rechecked
-#     outside git once created. <out> may hold any number of other captures.
+#     capture dir (<out>/<name>) is one safe path component that does NOT EXIST yet
+#     (a reused dir, empty or not, would mix two runs: the logger appends); it is
+#     reserved with one atomic mkdir and rechecked outside git once created. <out>
+#     may hold any number of other captures. A run that stops before its first
+#     launch removes every capture dir it created (cdx_undo_fresh), so a retry with
+#     the same name works.
+#   - paths spliced into a hook command string come from cdx_safe_path's charset
+#     (A-Za-z0-9._/@+:=,- only: "~" is out, since a shell expands it after a ":"
+#     in an assignment).
+#
+# Launch status. Every launch helper returns the status of what it launched, and the
+# capture's command.txt records it (rc: N):
+#   cdx_run          the child's own exit status; 124 when the 300 s cap ended it
+#                    (canary_run_capped: a portable watchdog, no timeout/gtimeout
+#                    needed; CDX_RUN_CAP shortens it for tests); 97 when the cwd
+#                    cannot be entered;
+#   cdx_interactive  the child's own exit status: a person ends that session, so
+#                    its callers record the status and never fail on it.
+# A row script runs its arms through cdx_arm, which records a failed arm; the summary
+# marks it and the script exits 1 at the end (cdx_exit_status).
 
 [ -n "${CDX_COMMON_LOADED:-}" ] && return 0
 CDX_COMMON_LOADED=1
@@ -58,11 +75,12 @@ cdx_die() { printf '[identity] ERROR: %s\n' "$*" >&2; exit "${2:-1}"; }
 # Call it as `cdx_val "$#" "$1"` before reading "$2" and shifting two.
 cdx_val() { [ "$1" -ge 2 ] || cdx_die "$2 needs a value (try --help)" 2; }
 
-# cdx_safe_path <path> <label>: paths end up inside a hooks.json command string.
+# cdx_safe_path <path> <label>: paths end up inside a hooks.json command string. "~"
+# is not accepted: a shell expands it after a ":" in an assignment.
 cdx_safe_path() {
   case "$1" in
-    ''|*[!A-Za-z0-9._/@+:=,~-]*)
-      cdx_die "$2 '$1' has characters outside A-Za-z0-9._/@+:=,~- (it is spliced into a hook command string)" ;;
+    ''|*[!A-Za-z0-9._/@+:=,-]*)
+      cdx_die "$2 '$1' has characters outside A-Za-z0-9._/@+:=,- (it is spliced into a hook command string)" ;;
   esac
 }
 
@@ -90,12 +108,86 @@ cdx_prepare_out() {
 }
 
 # cdx_check_capture <name> <what>: <name> must be one safe path component, and
-# <out>/<name> a new or empty dir (not a symlink). Creates nothing.
+# nothing may exist at <out>/<name> (a dir, empty or not, readable or not, a file, a
+# symlink). Creates nothing.
 cdx_check_capture() { canary_check_capture_dir "$CDX_OUT" "$1" "$2" || exit 1; }
 
-# cdx_new_capture <name> <what>: create <out>/<name> (private, rechecked outside
-# git after creation).
-cdx_new_capture() { canary_make_capture_dir "$CDX_OUT" "$1" "$2" >/dev/null || exit 1; }
+# The capture dirs this run created. The lists are newline-separated: CDX_CREATED
+# holds their names in creation order (an end-of-run summary covers only these, never
+# a dir that was there before), CDX_FRESH their paths until the run launches into
+# them (cdx_launched); cdx_undo_fresh, from the EXIT trap, removes what is still in it.
+CDX_NL=$'\n'
+CDX_CREATED="" CDX_FRESH=""
+
+# cdx_new_capture <name> <what>: reserve <out>/<name> with one atomic mkdir (private,
+# rechecked outside git after creation), and register it.
+cdx_new_capture() {
+  canary_make_capture_dir "$CDX_OUT" "$1" "$2" >/dev/null || exit 1
+  CDX_CREATED="$CDX_CREATED$1$CDX_NL"
+  CDX_FRESH="$CDX_FRESH$CDX_OUT/$1$CDX_NL"
+}
+
+# cdx_created <name>: true when this run created capture dir <name>.
+cdx_created() { case "$CDX_NL$CDX_CREATED" in *"$CDX_NL$1$CDX_NL"*) return 0 ;; esac; return 1; }
+
+# cdx_launched <dir>: the run is about to launch into <dir>: it is no longer removed
+# when the run stops.
+cdx_launched() {
+  local x keep=""
+  while IFS= read -r x; do
+    [ -n "$x" ] && [ "$x" != "$1" ] && keep="$keep$x$CDX_NL"
+  done <<<"$CDX_FRESH"
+  CDX_FRESH="$keep"
+  return 0
+}
+
+# cdx_undo_fresh: remove every capture dir this run created and has not launched
+# into (each made by an atomic mkdir of this process a moment ago; a path that is not
+# a real directory any more, a symlink say, is left alone).
+cdx_undo_fresh() {
+  local x
+  while IFS= read -r x; do
+    case "$x" in /?*) : ;; *) continue ;; esac
+    if [ -d "$x" ] && [ ! -L "$x" ]; then
+      rm -rf -- "$x"
+      cdx_log "removed $x: the run stopped before its first launch"
+    fi
+  done <<<"$CDX_FRESH"
+  CDX_FRESH=""
+}
+
+# cdx_arm <helper> <arm> <args...>: run a launch helper (cdx_run) for <arm> and record
+# a nonzero status in CDX_FAILED ("<arm>:<status>", one per line); the script goes on.
+CDX_FAILED=""
+cdx_arm() {
+  local rc
+  "$@"
+  rc=$?
+  [ "$rc" -eq 0 ] || CDX_FAILED="$CDX_FAILED$2:$rc$CDX_NL"
+  return 0
+}
+
+# cdx_arm_failed <arm>: true when <arm> is in CDX_FAILED; prints its status.
+cdx_arm_failed() {
+  local x
+  while IFS= read -r x; do
+    if [ -n "$x" ] && [ "${x%%:*}" = "$1" ]; then printf '%s' "${x#*:}"; return 0; fi
+  done <<<"$CDX_FAILED"
+  return 1
+}
+
+# cdx_failed_list: CDX_FAILED on one line ("arm:status arm:status").
+cdx_failed_list() { printf '%s' "$CDX_FAILED" | tr '\n' ' ' | sed 's/ $//'; }
+
+# cdx_exit_status: the end of a script: exit 1, naming the arms, when a launch failed;
+# otherwise exit 0.
+cdx_exit_status() {
+  if [ -n "$CDX_FAILED" ]; then
+    cdx_log "launch failed for: $(cdx_failed_list) (arm:status; see the summary and each command.txt)"
+    exit 1
+  fi
+  exit 0
+}
 
 # cdx_preflight <name>...: check every capture dir a script is about to use,
 # before the scratch home is made and before the first run.
@@ -117,9 +209,11 @@ cdx_own_tmp() {
   esac
 }
 
-# cdx_cleanup: the trap body. Never leaves the scratch home behind.
+# cdx_cleanup: the trap body. Never leaves the scratch home behind, and removes the
+# capture dirs a run made but never launched into.
 cdx_cleanup() {
   local rc=$? note
+  cdx_undo_fresh
   if [ -n "$CDX_HOME_DIR" ] && [ -d "$CDX_HOME_DIR" ]; then
     if [ -f "$CDX_HOME_DIR/auth.json" ] && [ -f "$CDX_REAL_AUTH" ]; then
       if cmp -s "$CDX_REAL_AUTH" "$CDX_HOME_DIR/auth.json"; then
@@ -234,11 +328,13 @@ cdx_note() {
 }
 
 # cdx_run <arm> <cwd> <codex args...>: a non-interactive run, stdin closed (codex
-# exec also reads stdin: an inherited open stdin would stall it), 300 s cap. The
-# capture dir <out>/<arm> must be new or empty (refused even under --dry-run).
+# exec also reads stdin: an inherited open stdin would stall it), 300 s cap
+# (CDX_RUN_CAP seconds if set). The capture dir <out>/<arm> must not exist (refused
+# even under --dry-run). Returns the status of the launch: see the header.
 cdx_run() {
-  local arm="$1" cwd="$2" d rc to=()
+  local arm="$1" cwd="$2" d rc cap="${CDX_RUN_CAP:-300}"
   shift 2
+  case "$cap" in ''|*[!0-9]*) cdx_die "CDX_RUN_CAP '$cap' is not a number of seconds" 2 ;; esac
   cdx_check_capture "$arm" "capture"
   d="$CDX_OUT/$arm"
   if [ "$CDX_DRY" = 1 ]; then
@@ -247,15 +343,16 @@ cdx_run() {
   fi
   cdx_new_capture "$arm" "capture"
   cdx_note "$d" "$cwd" xterm "$@"
-  if canary_have timeout; then to=(timeout 300); elif canary_have gtimeout; then to=(gtimeout 300); fi
-  cdx_log "run $arm (cwd $cwd)"
+  cdx_log "run $arm (cwd $cwd, cap ${cap}s)"
+  cdx_launched "$d"
   (
     CDPATH= cd -- "$cwd" || exit 97
-    cdx_launch xterm "$d" ${to[@]+"${to[@]}"} codex "$@"
+    canary_run_capped "$cap" cdx_launch xterm "$d" codex "$@"
   ) </dev/null >"$d/stdout.txt" 2>"$d/stderr.txt"
   rc=$?
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"
-  return 0
+  [ "$rc" = 124 ] && printf 'cap: the %ss watchdog ended the run\n' "$cap" >>"$d/command.txt"
+  return "$rc"
 }
 
 # cdx_rollout_id <file>: the thread id a rollout file name ends with.
@@ -265,12 +362,12 @@ cdx_rollout_id() {
   printf '%s' "${b: -36}"
 }
 
-# cdx_hook_thread <arm-dir>: the rollout-file thread id named by the first
-# SessionStart payload's transcript_path (first by <n>, then pid); falls back to
-# its session_id.
+# cdx_hook_thread <arm-dir>: the rollout-file thread id named by the transcript_path
+# of the payload of the FIRST SessionStart fired.log line (attached by name,
+# canary_firing_payload); falls back to its session_id.
 cdx_hook_thread() {
   local f tp
-  f="$(canary_nth_payload "$1" SessionStart 1)"
+  f="$(canary_firing_payload "$1" SessionStart 1)"
   [ -n "$f" ] || return 0
   tp="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
   if [ -n "$tp" ]; then cdx_rollout_id "$tp"; else jq -r '.session_id // empty' "$f"; fi
@@ -278,7 +375,9 @@ cdx_hook_thread() {
 
 # cdx_interactive <arm> <cwd> <codex args...>: an interactive run in the
 # foreground of the caller's terminal (a person types). Hooks log to <out>/<arm>,
-# which must be new or empty (refused even under --dry-run).
+# which must not exist (refused even under --dry-run). Returns Codex's own exit
+# status, recorded as rc: N in command.txt; the person ended the session, so the
+# callers (m-session.sh, m-service.sh) record it and never fail on it.
 cdx_interactive() {
   local arm="$1" cwd="$2" d rc term="${TERM:-xterm}"
   shift 2
@@ -291,11 +390,15 @@ cdx_interactive() {
   cdx_new_capture "$arm" "capture"
   cdx_note "$d" "$cwd" "$term" "$@"
   cdx_log "start $arm (interactive, cwd $cwd): exit Codex when done"
+  cdx_launched "$d"
+  # A ^C meant for the session is the person's: the caller records the status and goes on.
+  trap ':' INT
   (
     CDPATH= cd -- "$cwd" || exit 97
     cdx_launch "$term" "$d" codex "$@"
   )
   rc=$?
+  trap 'exit 130' INT
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"
-  return 0
+  return "$rc"
 }

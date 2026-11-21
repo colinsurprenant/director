@@ -15,13 +15,33 @@
 #   - the logging hooks arrive through --settings, per run, so no settings file
 #     is edited; the results dir rides in the hook command string, not in the
 #     environment. That string is parsed by a shell, so the logger's dir and the
-#     results dir must be plain paths (idc_safe_path) or the run is refused;
+#     results dir must be plain paths (idc_safe_path: A-Za-z0-9._/@+:=,- only; "~"
+#     is out, since a shell expands it after a ":" in an assignment) or the run is
+#     refused;
 #   - the output dir must be outside every git work tree (raw payloads carry
 #     prompts, paths and ids; they go through the sanitizer before anything is
 #     committed), and has no ".." component. A capture dir (<out>/<name>) is one
-#     safe path component, new or empty (a reused dir would mix two runs: the
-#     logger appends), and is rechecked outside git once created. <out> may hold
-#     any number of other captures.
+#     safe path component that does NOT EXIST yet (a reused dir, empty or not,
+#     would mix two runs: the logger appends); it is reserved with one atomic mkdir
+#     and rechecked outside git once created. <out> may hold any number of other
+#     captures. A run that stops before its first launch removes every capture dir
+#     it created (idc_undo_fresh), so a retry with the same name works.
+#
+# Launch status. Every launch helper returns the status of what it launched, and
+# the capture's command.txt records it (rc: N):
+#   idc_headless  the child's own exit status; 124 when the 180 s cap ended it
+#                 (canary_run_capped: a portable watchdog, no timeout/gtimeout
+#                 needed; IDC_HEADLESS_CAP shortens it for tests); 97 when the cwd
+#                 cannot be entered;
+#   idc_pty       ptyrun.py's exit table: 0 when ptyrun ended the session after the
+#                 Stop line (the child then dies of the SIGHUP, by design), 124 when
+#                 it had to end it at the cap, the child's own code when the child
+#                 exited first (128+signal for a signal), 127 when it cannot be
+#                 executed, 125 when the pty could not be set up; 97 as above.
+# A row script runs its arms through idc_arm, which records a failed arm; the
+# summary marks it and the script exits 1 at the end (idc_exit_status). A session
+# the maintainer ends from the keyboard (m-session.sh) records its status and never
+# fails the script.
 # Claude Code still writes its own session transcripts under ~/.claude/projects.
 
 [ -n "${IDC_COMMON_LOADED:-}" ] && return 0
@@ -51,11 +71,13 @@ idc_die() { printf '[identity] ERROR: %s\n' "$*" >&2; exit "${2:-1}"; }
 idc_val() { [ "$1" -ge 2 ] || idc_die "$2 needs a value (try --help)" 2; }
 
 # idc_safe_path <path> <label>: paths end up inside hook command strings that a
-# shell parses, so only a conservative character set is accepted.
+# shell parses, so only a conservative character set is accepted. "~" is not in it:
+# a shell expands it after a ":" in the CANARY_RESULTS_DIR=<dir> assignment of a hook
+# command, so an accepted path would change under expansion.
 idc_safe_path() {
   case "$1" in
-    ''|*[!A-Za-z0-9._/@+:=,~-]*)
-      idc_die "$2 '$1' has characters outside A-Za-z0-9._/@+:=,~- (it is spliced into shell-form hook commands)" ;;
+    ''|*[!A-Za-z0-9._/@+:=,-]*)
+      idc_die "$2 '$1' has characters outside A-Za-z0-9._/@+:=,- (it is spliced into shell-form hook commands)" ;;
   esac
 }
 
@@ -99,12 +121,89 @@ idc_launch() {
 }
 
 # idc_check_capture <name> <what>: <name> must be one safe path component, and
-# <out>/<name> a new or empty dir (not a symlink). Creates nothing.
+# nothing may exist at <out>/<name> (a dir, empty or not, readable or not, a file, a
+# symlink). Creates nothing.
 idc_check_capture() { canary_check_capture_dir "$OUT" "$1" "$2" || exit 1; }
 
-# idc_new_capture <name> <what>: create <out>/<name> (private, rechecked outside
-# git after creation).
-idc_new_capture() { canary_make_capture_dir "$OUT" "$1" "$2" >/dev/null || exit 1; }
+# The capture dirs this run created. The lists are newline-separated: IDC_CREATED
+# holds their names (an end-of-run summary covers only these, never a dir that was
+# there before), IDC_FRESH their paths until the run launches into them
+# (idc_launched) or finishes preparing them; idc_undo_fresh, from the caller's EXIT
+# trap, removes what is still in it.
+IDC_NL=$'\n'
+IDC_CREATED="" IDC_FRESH=""
+
+# idc_new_capture <name> <what>: reserve <out>/<name> with one atomic mkdir (private,
+# rechecked outside git after creation), and register it.
+idc_new_capture() {
+  canary_make_capture_dir "$OUT" "$1" "$2" >/dev/null || exit 1
+  IDC_CREATED="$IDC_CREATED$1$IDC_NL"
+  IDC_FRESH="$IDC_FRESH$OUT/$1$IDC_NL"
+}
+
+# idc_created <name>: true when this run created capture dir <name>.
+idc_created() { case "$IDC_NL$IDC_CREATED" in *"$IDC_NL$1$IDC_NL"*) return 0 ;; esac; return 1; }
+
+# idc_launched <dir>: the run is about to launch into <dir> (or has finished
+# preparing it): it is no longer removed when the run stops.
+idc_launched() {
+  local x keep=""
+  while IFS= read -r x; do
+    [ -n "$x" ] && [ "$x" != "$1" ] && keep="$keep$x$IDC_NL"
+  done <<<"$IDC_FRESH"
+  IDC_FRESH="$keep"
+  return 0
+}
+
+# idc_undo_fresh: remove every dir this run created and has not launched into. The
+# paths come from idc_new_capture (and m-project.sh's project dir), each made by an
+# atomic mkdir of this process a moment ago; a path that is not a real directory any
+# more (a symlink, say) is left alone.
+idc_undo_fresh() {
+  local x
+  while IFS= read -r x; do
+    case "$x" in /?*) : ;; *) continue ;; esac
+    if [ -d "$x" ] && [ ! -L "$x" ]; then
+      rm -rf -- "$x"
+      idc_log "removed $x: the run stopped before its first launch"
+    fi
+  done <<<"$IDC_FRESH"
+  IDC_FRESH=""
+}
+
+# idc_arm <helper> <arm> <args...>: run a launch helper (idc_headless, idc_pty) for
+# <arm> and record a nonzero status in IDC_FAILED ("<arm>:<status>", one per line);
+# the script goes on with its other arms.
+IDC_FAILED=""
+idc_arm() {
+  local rc
+  "$@"
+  rc=$?
+  [ "$rc" -eq 0 ] || IDC_FAILED="$IDC_FAILED$2:$rc$IDC_NL"
+  return 0
+}
+
+# idc_arm_failed <arm>: true when <arm> is in IDC_FAILED; prints its status.
+idc_arm_failed() {
+  local x
+  while IFS= read -r x; do
+    if [ -n "$x" ] && [ "${x%%:*}" = "$1" ]; then printf '%s' "${x#*:}"; return 0; fi
+  done <<<"$IDC_FAILED"
+  return 1
+}
+
+# idc_failed_list: IDC_FAILED on one line ("arm:status arm:status").
+idc_failed_list() { printf '%s' "$IDC_FAILED" | tr '\n' ' ' | sed 's/ $//'; }
+
+# idc_exit_status: the end of a row script: exit 1, naming the arms, when a launch
+# failed; otherwise exit 0.
+idc_exit_status() {
+  if [ -n "$IDC_FAILED" ]; then
+    idc_log "launch failed for: $(idc_failed_list) (arm:status; see the summary and each command.txt)"
+    exit 1
+  fi
+  exit 0
+}
 
 # idc_preflight <arm>...: check every capture dir a script is about to use, before
 # the first live run, so a reused --out is refused before it costs a turn.
@@ -144,12 +243,14 @@ idc_note() {
   } >"$d/command.txt"
 }
 
-# idc_headless <arm> <cwd> <claude args...>: a print-mode run (stdin closed,
-# 180 s cap). Output: <out>/<arm>/{command.txt,stdout.txt,stderr.txt,...}. The
-# capture dir must be new or empty (refused even under --dry-run).
+# idc_headless <arm> <cwd> <claude args...>: a print-mode run (stdin closed, 180 s
+# cap, IDC_HEADLESS_CAP seconds if set). Output:
+# <out>/<arm>/{command.txt,stdout.txt,stderr.txt,...}. The capture dir must not exist
+# (refused even under --dry-run). Returns the status of the launch: see the header.
 idc_headless() {
-  local arm="$1" cwd="$2" d rc settings to=()
+  local arm="$1" cwd="$2" d rc settings cap="${IDC_HEADLESS_CAP:-180}"
   shift 2
+  case "$cap" in ''|*[!0-9]*) idc_die "IDC_HEADLESS_CAP '$cap' is not a number of seconds" 2 ;; esac
   idc_check_capture "$arm" "arm"
   d="$OUT/$arm"
   settings="$(idc_settings "$d")" || exit 1
@@ -159,21 +260,24 @@ idc_headless() {
   fi
   idc_new_capture "$arm" "arm"
   idc_note "$d" "$cwd" print "$@"
-  if canary_have timeout; then to=(timeout 180); elif canary_have gtimeout; then to=(gtimeout 180); fi
-  idc_log "run $arm (print mode, cwd $cwd)"
+  idc_log "run $arm (print mode, cwd $cwd, cap ${cap}s)"
+  idc_launched "$d"
   (
     CDPATH= cd -- "$cwd" || exit 97
-    idc_launch ${to[@]+"${to[@]}"} claude "$@" --settings "$settings"
+    canary_run_capped "$cap" idc_launch claude "$@" --settings "$settings"
   ) </dev/null >"$d/stdout.txt" 2>"$d/stderr.txt"
   rc=$?
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"
-  return 0
+  [ "$rc" = 124 ] && printf 'cap: the %ss watchdog ended the run\n' "$cap" >>"$d/command.txt"
+  return "$rc"
 }
 
 # idc_pty <arm> <cwd> <max-seconds> <claude args...>: an interactive run on a
-# fresh pty with no keystrokes (ptyrun.py). It ends 6 s after the first Stop
-# (SubagentStop and SessionEnd have then fired), or at the cap. The capture dir
-# must be new or empty (refused even under --dry-run).
+# fresh pty with no keystrokes (ptyrun.py). It ends 6 s after the first Stop line of
+# fired.log ("<ts> Stop" or "<ts> Stop <pid>"; SubagentStop and SessionEnd have then
+# fired), or at the cap. The capture dir must not exist (refused even under
+# --dry-run). Returns ptyrun's exit status (header: 0 after a Stop, 124 at the cap,
+# the child's own code, 127, 125).
 idc_pty() {
   local arm="$1" cwd="$2" max="$3" d rc settings
   shift 3
@@ -187,22 +291,24 @@ idc_pty() {
   idc_new_capture "$arm" "arm"
   idc_note "$d" "$cwd" interactive-pty "$@"
   idc_log "run $arm (interactive on a pty, cwd $cwd, cap ${max}s)"
+  idc_launched "$d"
   (
     CDPATH= cd -- "$cwd" || exit 97
-    idc_launch python3 -I "$IDC_DIR/ptyrun.py" --wait-for "$d/fired.log" '^[^ ]+ Stop$' 6 "$max" -- \
+    idc_launch python3 -I "$IDC_DIR/ptyrun.py" --wait-for "$d/fired.log" '^[^ ]+ Stop( |$)' 6 "$max" -- \
       claude "$@" --settings "$settings"
   ) </dev/null >"$d/pty.raw" 2>"$d/pty.err"
   rc=$?
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"
   printf 'ptyrun: %s\n' "$(tr '\n' ' ' <"$d/pty.err")" >>"$d/command.txt"
-  return 0
+  return "$rc"
 }
 
 # idc_sid <results-dir> [event]: the session_id of the first firing of <event>
-# (default SessionStart) in the capture: the first payload file by <n>, then pid.
+# (default SessionStart) in the capture: the payload of the first fired.log line of
+# that event (attached by name, canary_firing_payload).
 idc_sid() {
   local f
-  f="$(canary_nth_payload "$1" "${2:-SessionStart}" 1)"
+  f="$(canary_firing_payload "$1" "${2:-SessionStart}" 1)"
   [ -n "$f" ] || return 0
   jq -r '.session_id // empty' "$f" 2>/dev/null
 }
@@ -222,6 +328,7 @@ idc_scratch_ws() {
   canary_require_outside_git "$IDC_WS" "scratch workspace" || exit 1
 }
 idc_cleanup() {
+  idc_undo_fresh
   [ -n "$IDC_WS" ] || return 0
   if idc_own_tmp "$IDC_WS" canary-cc-identity-ws; then
     rm -rf -- "$IDC_WS"

@@ -12,12 +12,13 @@
 #     --out      output dir (absolute, no ".." component, outside any git work
 #                tree). It may hold other captures
 #     --project  the scratch project dir to create (absolute, no ".." component,
-#                outside any git work tree, must not exist yet or be empty)
+#                outside any git work tree, must not exist yet: an existing one is
+#                refused, empty or not). Its parents are made if missing
 #     --surface  a short label: desktop, ide-vscode, ... One path component of
 #                A-Za-z0-9._- (no "/", no ".."). The capture dir is
-#                <out>/cc-e-<surface>: prepare refuses one that already holds
-#                files (the logger appends, so a reused dir would mix two runs),
-#                --summarize only reads it
+#                <out>/cc-e-<surface>: prepare refuses one that already exists,
+#                empty or not (the logger appends, so a reused dir would mix two
+#                runs), --summarize only reads it
 #
 # Prepare writes <project>/.claude/settings.json: hooks for the events of the
 # scripted arms (logger.sh, results dir inlined in each command, so nothing
@@ -29,6 +30,10 @@
 #
 # The hook command does NOT set DIRECTOR_DISABLE itself: the capture must show
 # what the surface passes.
+#
+# Both dirs are made with one atomic mkdir each. If prepare stops before it has
+# finished (a refusal, a failed write), it removes the project dir and the capture
+# dir it made, so the same --surface and --project can be tried again.
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -69,22 +74,23 @@ case "$PROJECT" in /*) : ;; *) idc_die "--project must be an absolute path" ;; e
 canary_no_dotdot "$PROJECT" "--project" || exit 1
 idc_safe_path "$PROJECT" "--project"
 canary_require_outside_git "$PROJECT" "--project" || exit 1
-PROJECT_EXISTED=0
-if [ -e "$PROJECT" ]; then
-  PROJECT_EXISTED=1
-  [ -d "$PROJECT" ] && [ -z "$(ls -A -- "$PROJECT" 2>/dev/null)" ] || idc_die "--project $PROJECT exists and is not an empty directory"
+if [ -e "$PROJECT" ] || [ -L "$PROJECT" ]; then
+  idc_die "--project $PROJECT already exists (empty or not, a dir, a file or a link); give a path that does not exist yet"
 fi
 idc_check_capture "cc-e-$SURFACE" "--surface"
 SETTINGS="$(idc_settings "$D")" || exit 1
+# From here every dir this run makes is removed again unless prepare finishes.
+trap idc_undo_fresh EXIT
+trap 'exit 130' INT TERM HUP
 idc_new_capture "cc-e-$SURFACE" "--surface"
-mkdir -p -- "$PROJECT/.claude" || idc_die "cannot create the project"
+# The parents may be made with -p (outside git: checked above); the project dir
+# itself, like the capture dir, with one atomic mkdir.
+mkdir -p -- "$(dirname -- "$PROJECT")" || idc_die "cannot create the parent of $PROJECT"
+mkdir -- "$PROJECT" || idc_die "cannot create $PROJECT (another run may have made it first)"
+IDC_FRESH="$IDC_FRESH$PROJECT$IDC_NL"
+mkdir -- "$PROJECT/.claude" || idc_die "cannot create the project"
 PROJECT_REAL="$(idc_abs_dir "$PROJECT")" || idc_die "cannot resolve $PROJECT"
-if ! canary_require_outside_git "$PROJECT_REAL" "--project (resolved)"; then
-  # undo what this run created, so a refusal leaves nothing behind
-  rmdir -- "$PROJECT/.claude" 2>/dev/null
-  [ "$PROJECT_EXISTED" = 0 ] && rmdir -- "$PROJECT" 2>/dev/null
-  exit 1
-fi
+canary_require_outside_git "$PROJECT_REAL" "--project (resolved)" || exit 1
 PROJECT="$PROJECT_REAL"
 
 printf '%s\n' "$SETTINGS" | jq --indent 2 '. + {env: {DIRECTOR_DISABLE: "1"}}' >"$PROJECT/.claude/settings.json" || idc_die "cannot write the settings file"
@@ -101,4 +107,6 @@ a Bash call (for example: Run the Bash command: echo hello  then reply ok), wait
 the reply, then close the session (a SessionEnd needs the session to end). Then:
   $IDC_DIR/m-project.sh --out $OUT --surface $SURFACE --summarize
 MSG
+# prepared: keep both dirs
+IDC_FRESH=""
 exit 0

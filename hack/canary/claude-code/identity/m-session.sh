@@ -16,8 +16,8 @@
 #              belongs to its cwd)
 #     --label  capture dir name under --out (default m-session): one path
 #              component of A-Za-z0-9._- (no "/", no ".."). A label whose dir
-#              already holds files is refused (the logger appends, so a reused
-#              dir would mix two runs): pick another label
+#              already exists, empty or not, is refused (the logger appends, so a
+#              reused dir would mix two runs): pick another label
 #     --model  default haiku
 #     --dry-run print the claude command, run nothing
 #     --       everything after goes to claude as is (e.g. --resume <id>)
@@ -25,6 +25,12 @@
 # The capture (<out>/<label>/) has the layout of hooks/logger.sh, with PreCompact
 # and PostCompact wired as well. Order the hooks by fired.log LINE order, not by
 # timestamp: two firings in the same second have no timestamp order.
+#
+# Exit status: you end the session, so Claude Code's own status is recorded (rc: N
+# in command.txt, and in the log line) and never fails the script: it exits 0 once
+# the session was launched. It exits nonzero only for a refusal or a setup failure
+# before the launch, and then the capture dir this run made is removed again, so the
+# same --label can be tried again.
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -52,6 +58,8 @@ idc_need claude jq
 CWD="$(idc_abs_dir "$CWD")"
 idc_prepare_out "$OUT_ARG"
 idc_check_capture "$LABEL" "--label"
+trap idc_undo_fresh EXIT
+trap 'exit 130' INT TERM HUP
 CLAUDE_VERSION="$(idc_claude_version)"
 D="$OUT/$LABEL"
 IDC_EVENTS="$IDC_EVENTS PreCompact PostCompact"
@@ -65,11 +73,16 @@ idc_new_capture "$LABEL" "--label"
 
 idc_note "$D" "$CWD" interactive-keyboard --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"}
 idc_log "claude $CLAUDE_VERSION; capture dir $D; starting in $CWD (exit Claude Code to get the summary)"
+idc_launched "$D"
+# A ^C meant for the session is the person's: the script records the status and goes on.
+trap ':' INT
 (
   CDPATH= cd -- "$CWD" || exit 97
   idc_launch claude --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} --settings "$SETTINGS"
 )
 rc=$?
+trap 'exit 130' INT
 printf 'rc: %s\n' "$rc" >>"$D/command.txt"
+idc_log "claude ended with status $rc (recorded in $D/command.txt)"
 "$IDC_DIR/summarize.sh" "$D"
 exit 0

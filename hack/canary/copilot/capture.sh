@@ -13,7 +13,8 @@
 #   command.txt                        the command line (placeholders for scratch paths)
 #                                      and, last, "rc=<exit status>"
 #   stdout.txt  stderr.txt             Copilot's output
-#   fired.log                          "<ISO-UTC-seconds> <Event>", firing order
+#   fired.log                          "<ISO-UTC-seconds> <Event> <pid>", firing order; the
+#                                      pid is the hook's, the <pid> of its payload file
 #   payload.<Event>.<n>.<pid>.json     each hook's raw payload
 #   env.<Event>.<n>.<pid>.txt          the six allowlisted variables (set NAME=<value> /
 #                                      unset NAME); see hooks/logger.sh
@@ -32,16 +33,22 @@
 #
 # Usage:
 #   capture.sh [--keep] [--dry-run] OUTDIR [copilot args...]
-#     OUTDIR  a new (or empty) directory outside any git work tree. A path with a ..
-#             component is refused outright (a lexically checked path can name a place
-#             a symlink or a later mkdir resolves into a repo). The parent is resolved
-#             (symlinks) and checked again once it exists, and once more right before
-#             the capture is renamed into place; any doubt refuses.
+#     OUTDIR  a directory that does not exist yet, outside any git work tree: one that
+#             exists is refused, empty or not (a reused dir would mix two captures, and
+#             an unreadable one reads as empty). A path with a .. component is refused
+#             outright (a lexically checked path can name a place a symlink or a later
+#             mkdir resolves into a repo). The parent is resolved (symlinks) and checked
+#             again once it exists; OUTDIR is then reserved with one atomic mkdir (so of
+#             two runs for one OUTDIR exactly one gets it), the check runs once more
+#             before anything is copied into it, and a dir this run made is removed again
+#             if the run stops before the capture is complete; any doubt refuses.
 #     --keep      keep the scratch COPILOT_HOME and workspace
 #     --dry-run   set everything up, print the command it would run, run nothing
 #   capture.sh --selftest
-#     Run the OUTDIR refusal cases (a temp git repo, built and removed here).
-#     CANARY_SELFTEST_SUT=<path to another copy of this script> runs them against that
+#     Run the OUTDIR refusal cases (a temp git repo, built and removed here) and the
+#     logger cases (hooks/logger.sh beside the script under test: the fired.log line, the
+#     owner-only modes under a permissive umask). CANARY_SELFTEST_SUT=<path to another
+#     copy of this script, with its hooks/logger.sh beside it> runs them against that
 #     copy, to show that a case fails on an older version.
 #   Examples (RAWROOT is a plain directory of yours, outside any repository):
 #     capture.sh "$RAWROOT/cp-startup" -p 'Run exactly this shell command: echo hello' \
@@ -110,7 +117,7 @@ jsonstr() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"
 # selftest: the OUTDIR refusal cases, against a temp git repo. Each refusal must also
 # leave nothing behind: no dir created by the refused run, in or beside the repo.
 selftest() {
-  local sut="${CANARY_SELFTEST_SUT:-${BASH_SOURCE[0]}}" t fails=0 rc fake
+  local sut="${CANARY_SELFTEST_SUT:-${BASH_SOURCE[0]}}" t fails=0 rc fake slow e n
   [ -f "$sut" ] || die "no such script under test: $sut"
   t="$(mktemp -d "${TMPDIR:-/tmp}/canary-copilot-selftest.XXXXXX")"
   SELFTEST_TMP="$t"
@@ -139,11 +146,75 @@ selftest() {
   rc=0; COPILOT_BIN="$fake" bash "$sut" --dry-run "$t/plain/raw" > "$t/out.log" 2>&1 || rc=$?
   if [ "$rc" -eq 0 ]; then printf 'PASS  --dry-run: a plain OUTDIR outside any repo is accepted\n'; else printf 'FAIL  --dry-run: a plain OUTDIR outside any repo was refused (exit %s)\n' "$rc"; fails=1; fi
   rc=0; COPILOT_BIN="$fake" bash "$sut" "$t/plain/real" "$t/none" > "$t/out.log" 2>&1 || rc=$?
-  if [ "$rc" -eq 0 ] && [ -f "$t/plain/real/command.txt" ] && [ -z "$(find "$t/plain" -maxdepth 1 -name '.canary-copilot-out.*')" ]; then
-    printf 'PASS  run: a capture outside any repo is published, with no staging dir left\n'
+  if [ "$rc" -eq 0 ] && [ -f "$t/plain/real/command.txt" ] && [ "$(ls -ld "$t/plain/real" | awk '{ print substr($1, 1, 10) }')" = "drwx------" ]; then
+    printf 'PASS  run: a capture outside any repo is published, in an owner-only dir\n'
   else printf 'FAIL  run: a capture outside any repo was not published cleanly (exit %s)\n' "$rc"; fails=1; fi
+
+  # An OUTDIR that exists is refused, empty or not, readable or not, and left as it was.
+  mkdir -p -- "$t/plain/empty" "$t/plain/full" "$t/plain/closed"
+  printf 'keep\n' > "$t/plain/full/keep.txt"
+  chmod 311 "$t/plain/closed"
+  for e in empty full closed; do
+    rc=0; COPILOT_BIN="$fake" bash "$sut" --dry-run "$t/plain/$e" > "$t/out.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ] && grep -q 'already exists' "$t/out.log"; then printf 'PASS  --dry-run: an existing %s OUTDIR is refused\n' "$e"; else printf 'FAIL  --dry-run: an existing %s OUTDIR was not refused (exit %s)\n' "$e" "$rc"; fails=1; fi
+    rc=0; COPILOT_BIN="$fake" bash "$sut" "$t/plain/$e" "$t/none" > "$t/out.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -e "$t/plain/$e/command.txt" ]; then printf 'PASS  run: an existing %s OUTDIR is refused and left alone\n' "$e"; else printf 'FAIL  run: an existing %s OUTDIR was used (exit %s)\n' "$e" "$rc"; fails=1; fi
+  done
+  chmod 755 "$t/plain/closed"
+  [ "$(cat "$t/plain/full/keep.txt")" = keep ] && [ -z "$(ls -A -- "$t/plain/empty")" ] || { printf 'FAIL  run: an existing OUTDIR was changed\n'; fails=1; }
+
+  # Two runs for one OUTDIR: exactly one gets it, and it holds a whole capture.
+  slow="$t/slow-copilot"
+  printf '#!/bin/sh\nsleep 2\nexit 0\n' > "$slow"; chmod +x "$slow"
+  ( r=0; COPILOT_BIN="$slow" bash "$sut" "$t/plain/race" "$t/none" > "$t/race1.log" 2>&1 || r=$?; echo "$r" > "$t/race1.rc" ) &
+  ( r=0; COPILOT_BIN="$slow" bash "$sut" "$t/plain/race" "$t/none" > "$t/race2.log" 2>&1 || r=$?; echo "$r" > "$t/race2.rc" ) &
+  wait
+  n=0; for e in 1 2; do [ "$(cat "$t/race$e.rc")" = 0 ] && n=$((n + 1)); done
+  if [ "$n" -eq 1 ] && [ -f "$t/plain/race/command.txt" ] && [ -f "$t/plain/race/hooks.json" ]; then printf 'PASS  run: of two runs for one OUTDIR exactly one wins, with a whole capture\n'
+  else printf 'FAIL  run: %s of two runs for one OUTDIR succeeded (command.txt %s)\n' "$n" "$([ -f "$t/plain/race/command.txt" ] && echo present || echo absent)"; fails=1; fi
+  [ -z "$(find "$t/plain" -maxdepth 1 -name 'race' -type d -empty)" ] || { printf 'FAIL  run: a losing run left an empty dir\n'; fails=1; }
+  selftest_logger "$t" "$sut"
   [ "$fails" -eq 0 ] || die "selftest failed"
   printf 'capture.sh: selftest passed\n'
+}
+
+# selftest_logger <tmp> <sut>: the logger beside the script under test. It appends the
+# fired.log line first as "<ISO> <Event> <pid>" with the pid of its payload file, and
+# creates env.*, envnames.* and an output dir it has to create under umask 077 whatever
+# umask the harness runs it with. (Sets fails in selftest's scope.)
+selftest_logger() {
+  local t="$1" sut="$2" lg out fl line pf pid m rc
+  lg="$(dirname -- "$sut")/hooks/logger.sh"
+  [ -f "$lg" ] || { printf 'FAIL  no logger beside the script under test (%s)\n' "$lg"; fails=1; return 0; }
+  out="$t/logger-out"
+  rc=0
+  ( umask 022; printf '{"session_id":"s1"}' | sh "$lg" SessionStart "$out" > "$t/logger.stdout" 2>&1 ) || rc=$?
+  if [ "$rc" -eq 0 ] && [ ! -s "$t/logger.stdout" ]; then printf 'PASS  logger: exits 0 and writes nothing to stdout\n'; else printf 'FAIL  logger: exit %s, stdout %s bytes\n' "$rc" "$(wc -c < "$t/logger.stdout" | tr -d ' ')"; fails=1; fi
+  fl="$out/fired.log"
+  line="$(sed -n 1p "$fl" 2>/dev/null || true)"
+  pf="$(ls "$out"/payload.SessionStart.1.*.json 2>/dev/null | sed -n 1p || true)"
+  pid="${pf##*payload.SessionStart.1.}"; pid="${pid%.json}"
+  case "$line" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\ SessionStart\ [0-9]*)
+      if [ -n "$pid" ] && [ "${line##* }" = "$pid" ] && [ "$(printf '%s\n' "$line" | awk '{ print NF }')" = 3 ]; then
+        printf 'PASS  logger: fired.log line is "<ISO> <Event> <pid>" and the pid is the <pid> of the payload file\n'
+      else printf 'FAIL  logger: fired.log third field %s is not the payload pid %s\n' "${line##* }" "$pid"; fails=1; fi ;;
+    *) printf 'FAIL  logger: fired.log line is not "<ISO> <Event> <pid>" (%s)\n' "$line"; fails=1 ;;
+  esac
+  m="$(ls -ld "$out" | awk '{ print substr($1, 1, 10) }')"
+  if [ "$m" = "drwx------" ]; then printf 'PASS  logger: an output dir it creates is owner-only under umask 022\n'; else printf 'FAIL  logger: the output dir it created has mode %s under umask 022\n' "$m"; fails=1; fi
+  for pf in "$out"/env.SessionStart.1.*.txt "$out"/envnames.SessionStart.1.*.txt; do
+    m="$(ls -l "$pf" 2>/dev/null | awk '{ print substr($1, 1, 10) }')"
+    if [ "$m" = "-rw-------" ]; then printf 'PASS  logger: %s is owner-only under umask 022\n' "$(basename -- "$pf" | sed 's/\.[0-9]*\.[0-9]*\.txt$//')"
+    else printf 'FAIL  logger: %s has mode %s under umask 022\n' "$(basename -- "$pf")" "${m:-<missing>}"; fails=1; fi
+  done
+  # A second firing appends a second line, after the first.
+  ( umask 022; printf '{}' | sh "$lg" Stop "$out" > /dev/null 2>&1 ) || true
+  line="$(sed -n 2p "$fl" 2>/dev/null || true)"
+  case "$line" in
+    *\ Stop\ [0-9]*) printf 'PASS  logger: a second firing is the second line of fired.log\n' ;;
+    *) printf 'FAIL  logger: second line of fired.log is %s\n' "$line"; fails=1 ;;
+  esac
 }
 
 KEEP=0
@@ -172,22 +243,27 @@ COPILOT_BIN="${COPILOT_BIN:-$(command -v copilot 2>/dev/null || true)}"
 [ -n "$COPILOT_BIN" ] || [ "$DRY" -eq 1 ] || die "copilot not found on PATH (set COPILOT_BIN)"
 [ -f "$LOGGER" ] || die "missing $LOGGER"
 
-# The output dir: new or empty, not a link, and provably outside any git work tree.
+# The output dir: provably outside any git work tree, and nothing there yet (not a link,
+# not a dir, empty or not, not a file).
 if in_git_worktree "$OUT"; then
   die "OUTDIR $OUT is inside a git work tree (or cannot be shown to be outside one); raw captures never go there"
 fi
-[ ! -L "$OUT" ] || die "OUTDIR $OUT is a symbolic link; give the real directory"
-if [ -e "$OUT" ]; then
-  [ -d "$OUT" ] || die "OUTDIR $OUT exists and is not a directory"
-  [ -z "$(ls -A -- "$OUT")" ] || die "OUTDIR $OUT is not empty"
-fi
+[ ! -L "$OUT" ] || die "OUTDIR $OUT is a symbolic link; give a path that does not exist yet"
+[ ! -e "$OUT" ] || die "OUTDIR $OUT already exists (empty or not); give a path that does not exist yet"
 
 # Scratch COPILOT_HOME and workspace, and the staging dir the logger writes into.
 # Nothing reaches OUTDIR until the run is over, so a failure leaves no partial dir.
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/canary-copilot.XXXXXX")"
-PUB=""   # the capture copied beside OUTDIR, renamed to OUTDIR when every guard passed
+MADE=""        # OUTDIR as this run created it, until the capture in it is complete
+OUT_CANON=""   # the resolved parent of OUTDIR, once it has been resolved
 cleanup() {
-  case "$PUB" in */.canary-copilot-out.*) rm -rf -- "$PUB" ;; esac
+  local now
+  if [ -n "$MADE" ]; then
+    # Only the dir this run made, and only while its parent still resolves as the guard saw it.
+    now="$(CDPATH='' cd -- "$(dirname -- "$MADE")" 2>/dev/null && pwd -P)" || now=""
+    if [ -n "$OUT_CANON" ] && [ "$now" = "$OUT_CANON" ] && [ ! -L "$MADE" ]; then rm -rf -- "$MADE"
+    else rmdir -- "$MADE" 2>/dev/null || log "left $MADE in place (its parent no longer resolves as before)"; fi
+  fi
   if [ "$KEEP" -eq 1 ]; then
     log "keeping scratch dir: $SCRATCH"
     return 0
@@ -252,10 +328,11 @@ rc=0
 ) || rc=$?
 printf 'rc=%s\n' "$rc" >> "$STAGE/command.txt"
 
-# Publish: the output dir appears in one rename. The parent is created and resolved
-# (symlinks) now that it exists in full, and refused if it is, or cannot be shown not to
-# be, inside a git work tree; the capture is copied to a hidden dir beside OUTDIR (same
-# filesystem), and the same checks run once more right before the rename.
+# Publish: the parent is created and resolved (symlinks) now that it exists in full, and
+# refused if it is, or cannot be shown not to be, inside a git work tree; OUTDIR is then
+# reserved with one atomic mkdir (private, 0700; it fails when anything is there, so of two
+# runs for one OUTDIR one gets it and the other stops), the same checks run once more
+# before anything is copied into it, and the cleanup removes the dir if the copy fails.
 OUT_BASE="$(basename -- "$OUT")"
 case "$OUT_BASE" in .|..|'') die "OUTDIR $OUT has no usable last component" ;; esac
 mkdir -p -- "$(dirname -- "$OUT")"
@@ -270,15 +347,9 @@ publish_guard() { # publish_guard: refuse (die) on any doubt about where OUTDIR 
   [ ! -L "$OUT_CANON/$OUT_BASE" ] || die "OUTDIR $OUT is a symbolic link; refusing"
 }
 publish_guard
-PUB="$(mktemp -d "$OUT_CANON/.canary-copilot-out.XXXXXX")"
-cp -R -- "$STAGE/." "$PUB/"
+( umask 077; mkdir -- "$OUT_CANON/$OUT_BASE" ) 2>/dev/null || die "OUTDIR $OUT already exists (or cannot be created); nothing was written"
+MADE="$OUT_CANON/$OUT_BASE"
 publish_guard
-if [ -d "$OUT_CANON/$OUT_BASE" ]; then
-  [ -z "$(ls -A -- "$OUT_CANON/$OUT_BASE")" ] || die "OUTDIR $OUT is not empty"
-  rmdir -- "$OUT_CANON/$OUT_BASE"
-elif [ -e "$OUT_CANON/$OUT_BASE" ]; then
-  die "OUTDIR $OUT exists and is not a directory"
-fi
-mv -- "$PUB" "$OUT_CANON/$OUT_BASE"
-PUB=""
+cp -R -- "$STAGE/." "$MADE/"
+MADE=""
 log "captured into $OUT_CANON/$OUT_BASE (copilot exit status $rc)"

@@ -8,8 +8,8 @@
 #   s-rows.sh --out DIR --pty-cwd DIR [--model NAME] [--dry-run]
 #     --out      output dir (absolute, no ".." component, outside any git work
 #                tree; created). It may hold other captures; every arm below
-#                must be new or empty (refused up front otherwise: the logger
-#                appends, so a reused dir would mix two runs)
+#                must not exist yet (refused up front otherwise, empty or not: the
+#                logger appends, so a reused dir would mix two runs)
 #     --pty-cwd  a directory Claude Code already trusts: the interactive arms
 #                run there, and so does the print-mode resume of the id the
 #                interactive start created (a session belongs to its cwd)
@@ -27,8 +27,10 @@
 # CC-E's own arms are attendance.sh (separate, every release).
 #
 # Every launch is `env -i` with HOME, PATH, USER, TERM and DIRECTOR_DISABLE=1.
-# Exit 0 when the arms ran, whatever they showed. Prints, and saves to
-# <out>/s-rows-summary.txt, the firing-by-firing summary (summarize.sh) and the
+# Exit 0 when every arm launched and ended cleanly, whatever they showed; exit 1
+# when a launch failed (the summary marks the arm with its status; see common.sh for
+# the launch statuses). Prints, and saves to <out>/s-rows-summary.txt, the
+# firing-by-firing summary (summarize.sh) of the arms THIS run created, and the
 # per-arm facts (shell id against payload id, stderr placement, agent_id).
 set -uo pipefail
 unset CDPATH
@@ -70,31 +72,31 @@ P_STDERR='Run the Bash command: echo STDERR-CANARY-91C4 1>&2 ; echo STDOUT-CANAR
 BASH_ONLY=(--model "$MODEL" --allowedTools Bash)
 
 # --- print mode, scratch cwd -------------------------------------------------
-idc_headless p-startup "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}"
+idc_arm idc_headless p-startup "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}"
 SID1="$(idc_sid "$OUT/p-startup")"
 [ "$IDC_DRY" = 1 ] && SID1="<id of p-startup>"
 if [ -n "$SID1" ]; then
-  idc_headless p-resume "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$SID1"
-  idc_headless p-continue "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --continue
-  idc_headless p-resume-fork "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$SID1" --fork-session
+  idc_arm idc_headless p-resume "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$SID1"
+  idc_arm idc_headless p-continue "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --continue
+  idc_arm idc_headless p-resume-fork "$IDC_WS" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$SID1" --fork-session
 else
   idc_log "p-startup captured no session id: the resume, continue and fork arms are skipped"
 fi
-idc_headless p-subagent "$IDC_WS" -p "$P_SUBAGENT" --model "$MODEL" --allowedTools Bash,Agent,Task
-idc_headless p-stderr "$IDC_WS" -p "$P_STDERR" "${BASH_ONLY[@]}"
+idc_arm idc_headless p-subagent "$IDC_WS" -p "$P_SUBAGENT" --model "$MODEL" --allowedTools Bash,Agent,Task
+idc_arm idc_headless p-stderr "$IDC_WS" -p "$P_STDERR" "${BASH_ONLY[@]}"
 
 # --- interactive, trusted cwd ------------------------------------------------
-idc_pty i-startup "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}"
+idc_arm idc_pty i-startup "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}"
 ISID="$(idc_sid "$OUT/i-startup")"
 [ "$IDC_DRY" = 1 ] && ISID="<id of i-startup>"
 if [ -n "$ISID" ]; then
-  idc_headless p-resume-of-interactive "$PTY_CWD" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$ISID"
-  idc_pty i-resume "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$ISID"
-  idc_pty i-resume-fork "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$ISID" --fork-session
+  idc_arm idc_headless p-resume-of-interactive "$PTY_CWD" -p "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$ISID"
+  idc_arm idc_pty i-resume "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$ISID"
+  idc_arm idc_pty i-resume-fork "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --resume "$ISID" --fork-session
 else
   idc_log "i-startup captured no session id: the interactive resume and fork arms and p-resume-of-interactive are skipped"
 fi
-idc_pty i-agent "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --agent general-purpose
+idc_arm idc_pty i-agent "$PTY_CWD" 120 "$IDC_PROMPT_ID" "${BASH_ONLY[@]}" --agent general-purpose
 
 [ "$IDC_DRY" = 1 ] && { idc_log "dry run: nothing was run"; exit 0; }
 
@@ -147,9 +149,10 @@ canary_plain_target "$SUMMARY" "summary file" || exit 1
 {
   printf 'Claude Code %s, model %s\n\n' "$CLAUDE_VERSION" "$MODEL"
   for arm in $S_ARMS; do
-    [ -d "$OUT/$arm" ] || { printf '== %s: not run\n\n' "$arm"; continue; }
+    idc_created "$arm" || { printf '== %s: not run\n\n' "$arm"; continue; }
     "$IDC_DIR/summarize.sh" "$OUT/$arm"
     printf '  %s\n' "$(grep -E '^(rc|ptyrun):' "$OUT/$arm/command.txt" | tr '\n' ' ')"
+    if st="$(idc_arm_failed "$arm")"; then printf '  !! LAUNCH FAILED, status %s\n' "$st"; fi
     case "$arm" in
       p-stderr) marker_places "$OUT/$arm" STDERR-CANARY-91C4 ;;
       i-agent) agent_id_payloads "$OUT/$arm" ;;
@@ -157,5 +160,6 @@ canary_plain_target "$SUMMARY" "summary file" || exit 1
     esac
     printf '\n'
   done
+  if [ -n "$IDC_FAILED" ]; then printf '!! launch failed for (arm:status): %s\n' "$(idc_failed_list)"; fi
 } | tee "$SUMMARY"
-exit 0
+idc_exit_status

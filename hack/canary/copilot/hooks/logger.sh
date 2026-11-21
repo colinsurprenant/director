@@ -5,8 +5,10 @@
 # (the output dir is argv[2], or CANARY_RESULTS_DIR) and the JSON payload on
 # stdin. It writes, per firing, into the output dir:
 #
-#   fired.log                          "<ISO-UTC-seconds> <Event>", one per firing,
-#                                      in firing order
+#   fired.log                          "<ISO-UTC-seconds> <Event> <pid>", one per firing,
+#                                      in firing order: the line is appended first, before
+#                                      anything else is written, and its third field is this
+#                                      hook's pid, the <pid> of its payload.<Event>.<n>.<pid>.json
 #   payload.<Event>.<n>.<pid>.json     the raw payload
 #   env.<Event>.<n>.<pid>.txt          six lines, in this order, each "set NAME=<value>"
 #                                      or "unset NAME": CLAUDE_CODE_SESSION_ATTENDED,
@@ -25,6 +27,9 @@
 # The files are raw captures (payloads hold prompts, paths and ids): keep the
 # output dir out of any git work tree, and run hack/canary/sanitize.sh before
 # anything is committed. capture.sh refuses an output dir inside a work tree.
+# env.* and envnames.* (the files that can hold a session id or the names of the
+# login environment) and an output dir this logger has to create are created under
+# umask 077 (owner only), whatever umask the harness runs the hook with.
 #
 # CONTRACT INVARIANT: this hook must NEVER fail or slow a session. Every path is
 # best-effort, the exit status is always 0, nothing is written to stdout. POSIX
@@ -83,10 +88,12 @@ put_file() {
 }
 
 record() {
-  mkdir -p "$OUT" 2>/dev/null || return 0
+  [ -d "$OUT" ] || ( umask 077; mkdir -p "$OUT" ) 2>/dev/null || return 0
 
+  # The line goes in first, so fired.log order is firing order, and it carries this
+  # hook's pid: a reader attaches it to the payload whose name has that event and pid.
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)"
-  printf '%s %s\n' "$ts" "$EVENT" >>"$OUT/fired.log" 2>/dev/null || true
+  printf '%s %s %s\n' "$ts" "$EVENT" "$$" >>"$OUT/fired.log" 2>/dev/null || true
 
   # n is the per-event arrival count; the pid makes the name unique when two
   # firings of one event overlap (subagents).
@@ -96,8 +103,8 @@ record() {
   base="$EVENT.$n.$$"
 
   put_file "$OUT/payload.$base.json" "$PAYLOAD"
-  put_file "$OUT/env.$base.txt" "$(env_lines)"
-  put_file "$OUT/envnames.$base.txt" "$(env_names)"
+  ( umask 077; put_file "$OUT/env.$base.txt" "$(env_lines)" )
+  ( umask 077; put_file "$OUT/envnames.$base.txt" "$(env_names)" )
 }
 
 record || true

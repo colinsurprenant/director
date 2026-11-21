@@ -14,11 +14,16 @@
 #
 # Capture layout (one run dir; <n>.<pid> is the same for every file of one
 # firing):
-#   fired.log                          "<ISO-UTC-seconds> <Event>", one per firing
+#   fired.log                          "<ISO-UTC-seconds> <Event> <pid>", one per firing
 #   payload.<Event>.<n>.<pid>.json     the raw payload
 #   env.<Event>.<n>.<pid>.txt          the six allowlisted variables (see ENV_NAMES)
 #   line1.<Event>.<n>.<pid>.status     opt-in, see below
 #   line1.<Event>.<n>.<pid>.jsonl      opt-in, the bytes read
+#
+# The fired.log line is appended FIRST, so line order is firing order. <pid> is this
+# logger process's own id, the pid in the names of every file of that firing: a
+# reader attaches a line to its payload by event and pid, never by counting files
+# (<n> is only a rough arrival order and concurrent firings can cross).
 #
 # Arguments: argv[1] is the event name; every argument after it is read, in any
 # order, and the ones this logger does not know are ignored.
@@ -112,26 +117,82 @@ in_git_worktree() {
   done
 }
 
-# l1_ws: drop leading JSON whitespace (space, tab, CR, LF) from $l1_rest.
-l1_ws() {
-  while [ -n "$l1_rest" ]; do
-    case "$l1_rest" in
-      ' '*|"$l1_tab"*|"$l1_cr"*|"$l1_nl"*) l1_rest=${l1_rest#?} ;;
-      *) break ;;
-    esac
-  done
+# L1_AWK: finds the value of the FIRST "transcript_path" key at depth 1 of the payload
+# (the top-level object) and prints "path:<value>", "absent" (no such key) or
+# "unparsed" (the key is there but its value is not a plain string: not a string at
+# all, empty, holding a backslash escape, or never closed). POSIX awk, run with
+# LC_ALL=C (bytes). It reads the payload split at every double quote (RS), so a
+# string is the records between two quotes: a quote preceded by an odd number of
+# backslashes is part of the string, and anything inside a string (a key text, an
+# escaped key text, a value equal to the key name, text in a nested object) is never
+# taken for a key. Depth is tracked over { } [ ] outside strings; a string at depth 1
+# is a key only where one is expected (after the opening brace or a comma).
+L1_AWK='
+function fin() {
+  if (buf == "" || index(buf, "\n")) res = "unparsed"; else res = "path:" buf
+  exit
 }
+BEGIN { RS = "\""; stk = ""; instr = 0; expk = 0; want = ""; tgt = 0; iskey = 0; esc = 0; buf = ""; bad = 0; res = "" }
+{
+  rec = $0
+  if (NR > 1) {
+    if (instr) {
+      if (esc) { if (tgt || iskey) buf = buf "\"" }
+      else {
+        instr = 0
+        if (tgt) fin()
+        if (iskey && !bad && buf == "transcript_path") want = "colon"
+        iskey = 0; tgt = 0
+      }
+    } else {
+      instr = 1; buf = ""; bad = 0; esc = 0; iskey = 0; tgt = 0
+      if (want == "value") { tgt = 1; want = "" }
+      else if (stk == "o" && expk) { iskey = 1; expk = 0 }
+    }
+  }
+  if (instr) {
+    if (tgt) { if (index(rec, "\\")) { res = "unparsed"; exit } buf = buf rec }
+    else if (iskey) { if (index(rec, "\\")) bad = 1; buf = buf rec }
+    esc = 0
+    if (match(rec, /\\+$/)) esc = RLENGTH % 2
+    next
+  }
+  esc = 0
+  n = length(rec)
+  for (i = 1; i <= n; i++) {
+    c = substr(rec, i, 1)
+    if (want != "") {
+      if (c == " " || c == "\t" || c == "\r" || c == "\n") continue
+      if (want == "colon" && c == ":") { want = "value"; continue }
+      res = "unparsed"; exit
+    }
+    if (c == "{") { stk = stk "o"; if (length(stk) == 1) expk = 1 }
+    else if (c == "[") stk = stk "a"
+    else if (c == "}" || c == "]") stk = substr(stk, 1, length(stk) - 1)
+    else if (c == "," && stk == "o") expk = 1
+  }
+}
+END {
+  if (res == "") {
+    if (want != "" || tgt || (instr && iskey && !bad && buf == "transcript_path")) res = "unparsed"
+    else res = "absent"
+  }
+  print res
+}'
 
 # line1_copy <Event>.<n>.<pid>: the opt-in raw copy of rollout line 1, taken
 # NOW (hook time), because CX-B asks whether line 1 is readable at SessionStart.
 # Writes line1.<base>.status (one line) and, when bytes were read,
 # line1.<base>.jsonl. Status values:
 #   refused-git        the results dir is inside a git work tree: nothing copied
-#   absent             the payload has no transcript_path key
-#   unparsed           the FIRST "transcript_path" key's value is not a plain
-#                      string (null, empty, a number, an object, a JSON escape
-#                      in the path, no closing quote): nothing later in the
-#                      payload (a nested transcript_path) is looked at
+#   absent             the payload has no transcript_path key at depth 1 (the
+#                      top-level object): a transcript_path nested in another
+#                      object or array, or the key name inside a string, is never
+#                      looked at
+#   unparsed           the FIRST depth-1 "transcript_path" key's value is not a plain
+#                      string (null, empty, a number, an object, a JSON escape in the
+#                      path, no closing quote), or the scanner (L1_AWK) failed:
+#                      nothing later in the payload is looked at
 #   unreadable         the path is not a readable regular file
 #   partial <bytes>    bytes read, no trailing newline yet (line 1 incomplete)
 #   complete <bytes>   line 1 read up to and including its newline
@@ -151,30 +212,11 @@ line1_copy() {
     *"$l1_key"*) : ;;
     *) put_file "$l1_status" "absent"; return 0 ;;
   esac
-  # The value of the FIRST "transcript_path" key: drop everything up to and
-  # including the first occurrence of the key text (shortest-prefix removal), then
-  # expect optional JSON whitespace, a colon, optional whitespace and a string.
-  l1_tab="$(printf '\t')"
-  l1_cr="$(printf '\r')"
-  l1_nl='
-'
-  l1_rest=${PAYLOAD#*"$l1_key"}
-  l1_ws
-  case "$l1_rest" in
-    :*) l1_rest=${l1_rest#:} ;;
+  l1_out="$(printf '%s' "$PAYLOAD" | LC_ALL=C awk "$L1_AWK" 2>/dev/null)" || l1_out=unparsed
+  case "$l1_out" in
+    absent) put_file "$l1_status" "absent"; return 0 ;;
+    path:?*) l1_tp=${l1_out#path:} ;;
     *) put_file "$l1_status" "unparsed"; return 0 ;;
-  esac
-  l1_ws
-  case "$l1_rest" in
-    '"'*) l1_rest=${l1_rest#'"'} ;;
-    *) put_file "$l1_status" "unparsed"; return 0 ;;
-  esac
-  case "$l1_rest" in
-    *'"'*) l1_tp=${l1_rest%%'"'*} ;;
-    *) put_file "$l1_status" "unparsed"; return 0 ;;
-  esac
-  case "$l1_tp" in
-    ''|*'\'*) put_file "$l1_status" "unparsed"; return 0 ;;
   esac
   if [ ! -f "$l1_tp" ] || [ ! -r "$l1_tp" ]; then
     put_file "$l1_status" "unreadable"
@@ -212,12 +254,13 @@ record() {
 
   # ISO 8601 UTC timestamp. date failure must not abort.
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)"
-  printf '%s %s\n' "$ts" "$EVENT" >>"$RESULTS_DIR/fired.log" 2>/dev/null || true
+  printf '%s %s %s\n' "$ts" "$EVENT" "$$" >>"$RESULTS_DIR/fired.log" 2>/dev/null || true
 
   # Per-event counter plus PID: the count alone has a read-then-write window,
   # and codex launches multiple matching hooks for one event concurrently —
   # two firings would land on the same n and clobber a payload. The PID makes
-  # the name unique per firing; n keeps rough arrival order.
+  # the name unique per firing and is the key of the fired.log line (same $$);
+  # n keeps rough arrival order.
   n="$(ls "$RESULTS_DIR"/payload."$EVENT".*.json 2>/dev/null | wc -l | tr -d ' ')"
   [ -z "$n" ] && n=0
   n=$((n + 1))
