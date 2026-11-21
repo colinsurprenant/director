@@ -13,15 +13,20 @@
 #
 # Usage:
 #   s-rows.sh --out DIR [--model NAME] [--effort LEVEL] [--dry-run]
-#     --out     output dir (absolute, outside any git work tree; created). The
-#               captures are RAW (line 1 can hold instructions and account data).
+#     --out     output dir (absolute, no ".." component, outside any git work
+#               tree; created). The captures are RAW (line 1 can hold
+#               instructions and account data). It may hold other captures; the
+#               four below must be new or empty (refused up front otherwise: the
+#               logger appends, so a reused dir would mix two runs)
 #     --model   default gpt-5.6-luna      --effort  default low
 #     --dry-run set up, print the codex commands, run nothing, clean up
 #
 # Needs a Codex whose exec, exec resume, exec fork, resume and fork accept
 # --dangerously-bypass-hook-trust (it checks), and ~/.codex/auth.json. The flag
 # is in every codex command below by design: a permission layer that refuses it
-# refuses this script; run it from a shell that allows it.
+# refuses this script; run it from a shell that allows it. Every launch is
+# `env -i` with HOME, PATH, USER, TERM, DIRECTOR_DISABLE=1, CODEX_HOME and
+# CANARY_RESULTS_DIR.
 #
 # Captures: <out>/cx-a  cx-c  cx-d  cx-e  (each: command.txt, stdout.txt,
 # stderr.txt, fired.log, payload.*, env.*, line1.*), <out>/auth-check.txt, and
@@ -36,9 +41,9 @@ unset CDPATH
 OUT_ARG="" MODEL=gpt-5.6-luna EFFORT=low
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out) OUT_ARG="${2:-}"; shift 2 ;;
-    --model) MODEL="${2:-}"; shift 2 ;;
-    --effort) EFFORT="${2:-}"; shift 2 ;;
+    --out) cdx_val "$#" "$1"; OUT_ARG="$2"; shift 2 ;;
+    --model) cdx_val "$#" "$1"; MODEL="$2"; shift 2 ;;
+    --effort) cdx_val "$#" "$1"; EFFORT="$2"; shift 2 ;;
     --dry-run) CDX_DRY=1; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | grep -E '^#' | sed -E 's/^# ?//'; exit 0 ;;
     *) cdx_die "unknown argument: $1 (try --help)" 2 ;;
@@ -50,6 +55,7 @@ cdx_safe_path "$EFFORT" "--effort"
 cdx_need codex jq
 CODEX_VERSION="$(codex --version 2>/dev/null | awk '{print $NF; exit}')"
 cdx_prepare_out "$OUT_ARG"
+cdx_preflight cx-a cx-c cx-d cx-e
 cdx_check_flags
 
 trap cdx_cleanup EXIT
@@ -124,6 +130,7 @@ rollout_table() {
 }
 
 SUMMARY="$CDX_OUT/s-rows-summary.txt"
+canary_plain_target "$SUMMARY" "summary file" || exit 1
 {
   printf 'Codex %s, model %s (%s)\n' "$CODEX_VERSION" "$MODEL" "$EFFORT"
   printf 'thread of cx-a (the id cx-d and cx-e resume and fork): %s\n\n' "${ID_A:-none}"

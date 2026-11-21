@@ -12,16 +12,15 @@ Harness version: Codex CLI 0.161.0 (the banner line of `exec-startup/stderr.txt`
 
 ## Runs
 
-No hook fired in these runs: the scratch hooks were untrusted. Every fact below comes from rollout line 1 (the session metadata line of each rollout file) and from the output of commands the agent ran in its tool shell. Runs used a scratch `CODEX_HOME` and a clean environment. A rollout line 1 file keeps the type and `payload_keys` always: `payload_keys` lists the payload's key names (the instruction and account fields among them are listed by name only; their values are not in the files and the committed files never hold them).
+The committed files hold no hook capture (no `fired.log`, no payload, no env file); by the run notes, which are not committed, no hook fired because the scratch hooks were untrusted. Every fact below comes from rollout line 1 (the session metadata line of each rollout file) or from the output of commands the agent ran in its tool shell (lines of `stderr.txt` and `stdout.txt`). Runs used a scratch `CODEX_HOME` and a clean environment. A rollout line 1 file keeps the type and `payload_keys` always: `payload_keys` lists the payload's key names (the instruction and account fields among them are listed by name only; their values are not in the files and the committed files never hold them).
 
 ## How to read the files
 
-- Files live at `<run>/<file>`; the run name is the name of the capture run's directory.
-- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes.
+- A file is named `RUN/FILE`; RUN is the name of the capture run's directory (the rollout line 1 files sit in `rollout-line1/`).
+- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes. The only absolute paths left start with a placeholder (the capture-time `<scratch>`, `<private>`, `<ws>`, `<sandbox>` and `<iso>` are the same kind) or with a public system root (`/opt/homebrew`, `/usr`, `/bin`, `/sbin`, `/System`, as in a `PATH`); `hack/canary/leakcheck.sh` fails on any other absolute path and on any parent-directory (two-dot) path component.
 - A JSON file keeps its full top-level key list. A value that no entry cites is `<redacted>`, so a missing key (no `agent_id`, no `session_title`) is read from the key list.
-- `fired.log` has one `<ISO UTC> <Event>` line per firing, in firing order; a stamp with milliseconds comes from a capture that had them. The Nth line of an event is the file `payload.<Event>.N.*` of that run.
-- An env file lists only the names an entry cites, as `set NAME=<value>` or `unset NAME`.
-- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item. The raw captures are private and are not in the repository.
+- This directory holds no `fired.log`, hook payload or env file, so there is no firing order to read here.
+- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte (all or nothing, and any other file in this directory is removed) and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item and that the directory holds no file the manifest does not produce. The raw captures are private and are not in the repository.
 
 ## Commands
 
@@ -55,7 +54,7 @@ env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 CODEX_HOME
 
 ### O-CX1
 
-**Observed.** `codex exec fork <id>` exists. The fork's own rollout line 1 has `source` `exec`, `thread_source` `user`, `originator` `codex_exec`, a new `id` equal to `session_id`, and `forked_from_id`.
+**Observed.** `codex exec fork <id>` ran (the command line of exec-fork, and a `session id:` line of its own). The fork's own rollout line 1 has `source` `exec`, `thread_source` `user`, `originator` `codex_exec`, a new `id` equal to `session_id`, and `forked_from_id`.
 
 **Check.** In the fork's line-1 file `.payload.id` and `.payload.session_id` are one placeholder, different from the original thread's; `.payload.forked_from_id` is the original thread's placeholder (the `.payload.id` of the startup line-1 file). `.payload.source`, `.payload.thread_source` and `.payload.originator` read `exec`, `user`, `codex_exec`. The fork run's `session id:` line is the fork's placeholder, and its command line is `codex exec fork` followed by the original id.
 
@@ -66,7 +65,7 @@ env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 CODEX_HOME
 
 ### O-CX2
 
-**Observed.** `codex exec resume <id>` appends to the same rollout; line 1 and the thread id are unchanged.
+**Observed.** `codex exec resume <id>` keeps the thread id: the run reports the original id. By the run notes it also appended to the same rollout, with line 1 and the thread id unchanged; the committed files show the id and the intact line 1 of the original rollout, not the append.
 
 **Check.** The resume run's `session id:` line and its shell's `CODEX_THREAD_ID` are the original thread's placeholder (the startup run's), and its command line names that id after `exec resume`. Line 1 of the original rollout, in the startup line-1 file, still has `.payload.id` and `.payload.session_id` equal, and `.payload.source` `exec`.
 

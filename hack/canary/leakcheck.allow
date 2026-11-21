@@ -1,9 +1,14 @@
 # leakcheck.allow: values a findings.md entry or a sanitized command line cites on purpose.
 # One "<literal><TAB><entry>" line each; the entry is an O-label heading of an identity
 # findings.md, or "commands" for the sanitized command lines. leakcheck.sh checks that
-# the entry exists. A hit is let through when its matched text contains the literal.
+# the entry exists. The match is exact and applies to model-name and agent-name hits
+# only: a hit is let through when its value (the whole model or agent name) equals the
+# literal, never when the literal is only a part of the value or of the line, and never
+# for any other class.
 haiku	commands
-big-pickle	commands
+opencode/big-pickle	commands
+auto	commands
+general-purpose	commands
 general-purpose	O-CC6
 general-purpose	O-CC7
 general-purpose	O-CP1

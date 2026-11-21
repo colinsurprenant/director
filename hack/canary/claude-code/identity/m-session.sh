@@ -9,12 +9,15 @@
 #
 # Usage:
 #   m-session.sh --out DIR --cwd DIR [--label NAME] [--model NAME] [--dry-run] [-- CLAUDE_ARGS...]
-#     --out    output dir (absolute, outside any git work tree; created)
+#     --out    output dir (absolute, no ".." component, outside any git work
+#              tree; created). It may hold other captures
 #     --cwd    directory to start Claude Code in: one it already trusts. A later
 #              `-- --resume <id>` launch must use the same --cwd (a session
 #              belongs to its cwd)
-#     --label  capture dir name under --out (default m-session); a label that
-#              already holds a capture is refused (the logger appends)
+#     --label  capture dir name under --out (default m-session): one path
+#              component of A-Za-z0-9._- (no "/", no ".."). A label whose dir
+#              already holds files is refused (the logger appends, so a reused
+#              dir would mix two runs): pick another label
 #     --model  default haiku
 #     --dry-run print the claude command, run nothing
 #     --       everything after goes to claude as is (e.g. --resume <id>)
@@ -30,10 +33,10 @@ unset CDPATH
 OUT_ARG="" CWD="" LABEL=m-session MODEL=haiku EXTRA=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out) OUT_ARG="${2:-}"; shift 2 ;;
-    --cwd) CWD="${2:-}"; shift 2 ;;
-    --label) LABEL="${2:-}"; shift 2 ;;
-    --model) MODEL="${2:-}"; shift 2 ;;
+    --out) idc_val "$#" "$1"; OUT_ARG="$2"; shift 2 ;;
+    --cwd) idc_val "$#" "$1"; CWD="$2"; shift 2 ;;
+    --label) idc_val "$#" "$1"; LABEL="$2"; shift 2 ;;
+    --model) idc_val "$#" "$1"; MODEL="$2"; shift 2 ;;
     --dry-run) IDC_DRY=1; shift ;;
     --) shift; EXTRA=("$@"); break ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | grep -E '^#' | sed -E 's/^# ?//'; exit 0 ;;
@@ -43,27 +46,28 @@ done
 [ -n "$OUT_ARG" ] || idc_die "--out is required" 2
 [ -n "$CWD" ] || idc_die "--cwd is required" 2
 [ -d "$CWD" ] || idc_die "--cwd '$CWD' is not a directory"
-idc_safe_path "$LABEL" "--label"
+canary_safe_component "$LABEL" "--label" || exit 2
 idc_safe_path "$MODEL" "--model"
 idc_need claude jq
 CWD="$(idc_abs_dir "$CWD")"
 idc_prepare_out "$OUT_ARG"
+idc_check_capture "$LABEL" "--label"
 CLAUDE_VERSION="$(idc_claude_version)"
 D="$OUT/$LABEL"
+IDC_EVENTS="$IDC_EVENTS PreCompact PostCompact"
+SETTINGS="$(idc_settings "$D")" || exit 1
+IDC_TERM="${TERM:-xterm}"
 if [ "$IDC_DRY" = 1 ]; then
-  printf 'dry-run: (cd %s) env -i HOME PATH USER TERM DIRECTOR_DISABLE=1 claude --model %s' "$CWD" "$MODEL"; printf ' %q' ${EXTRA[@]+"${EXTRA[@]}"}; printf ' --settings <hooks -> %s>\n' "$D"
+  printf 'dry-run: (cd %s) env -i HOME PATH USER TERM=%s DIRECTOR_DISABLE=1 claude --model %s' "$CWD" "$IDC_TERM" "$MODEL"; printf ' %q' ${EXTRA[@]+"${EXTRA[@]}"}; printf ' --settings <hooks -> %s>\n' "$D"
   exit 0
 fi
-[ -e "$D/fired.log" ] && idc_die "$D already holds a capture; pick another --label"
-mkdir -p -- "$D"
-IDC_EVENTS="$IDC_EVENTS PreCompact PostCompact"
+idc_new_capture "$LABEL" "--label"
 
 idc_note "$D" "$CWD" interactive-keyboard --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"}
 idc_log "claude $CLAUDE_VERSION; capture dir $D; starting in $CWD (exit Claude Code to get the summary)"
 (
   CDPATH= cd -- "$CWD" || exit 97
-  env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM="${TERM:-xterm}" DIRECTOR_DISABLE=1 \
-    claude --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} --settings "$(idc_settings "$D")"
+  idc_launch claude --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} --settings "$SETTINGS"
 )
 rc=$?
 printf 'rc: %s\n' "$rc" >>"$D/command.txt"

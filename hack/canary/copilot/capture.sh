@@ -32,9 +32,17 @@
 #
 # Usage:
 #   capture.sh [--keep] [--dry-run] OUTDIR [copilot args...]
-#     OUTDIR  a new (or empty) directory outside any git work tree
+#     OUTDIR  a new (or empty) directory outside any git work tree. A path with a ..
+#             component is refused outright (a lexically checked path can name a place
+#             a symlink or a later mkdir resolves into a repo). The parent is resolved
+#             (symlinks) and checked again once it exists, and once more right before
+#             the capture is renamed into place; any doubt refuses.
 #     --keep      keep the scratch COPILOT_HOME and workspace
 #     --dry-run   set everything up, print the command it would run, run nothing
+#   capture.sh --selftest
+#     Run the OUTDIR refusal cases (a temp git repo, built and removed here).
+#     CANARY_SELFTEST_SUT=<path to another copy of this script> runs them against that
+#     copy, to show that a case fails on an older version.
 #   Examples (RAWROOT is a plain directory of yours, outside any repository):
 #     capture.sh "$RAWROOT/cp-startup" -p 'Run exactly this shell command: echo hello' \
 #         --allow-tool='shell(echo:*)' --model auto
@@ -99,12 +107,53 @@ shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # jsonstr <string>: the string as a JSON string literal (backslash and quote escaped).
 jsonstr() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"; }
 
+# selftest: the OUTDIR refusal cases, against a temp git repo. Each refusal must also
+# leave nothing behind: no dir created by the refused run, in or beside the repo.
+selftest() {
+  local sut="${CANARY_SELFTEST_SUT:-${BASH_SOURCE[0]}}" t fails=0 rc fake
+  [ -f "$sut" ] || die "no such script under test: $sut"
+  t="$(mktemp -d "${TMPDIR:-/tmp}/canary-copilot-selftest.XXXXXX")"
+  SELFTEST_TMP="$t"
+  trap 'rm -rf -- "$SELFTEST_TMP"' EXIT
+  git init -q -- "$t/repo" || die "selftest needs git"
+  mkdir -p -- "$t/plain"
+  ln -s "$t/repo" "$t/link"
+  ln -s "$t/repo" "$t/linkout"
+  fake="$t/fake-copilot"
+  # A stand-in binary that, mid-run, turns the OUTDIR parent into a link into the repo.
+  printf '#!/bin/sh\nrm -rf "$1/par"; ln -s "$1/repo" "$1/par"\nexit 0\n' > "$fake"; chmod +x "$fake"
+
+  case_refused() { # case_refused <message> <must-not-exist> <args...>
+    local msg="$1" gone="$2" rc=0; shift 2
+    COPILOT_BIN="$fake" bash "$sut" "$@" > "$t/out.log" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ] && [ ! -e "$gone" ]; then printf 'PASS  %s\n' "$msg"
+    else printf 'FAIL  %s (exit %s, %s %s)\n' "$msg" "$rc" "$gone" "$([ -e "$gone" ] && echo 'was created' || echo 'absent')"; fails=1; fi
+  }
+  case_refused "--dry-run: OUTDIR with a .. component into a repo, parent not yet existing, is refused" "$t/repo/raw" --dry-run "$t/new/../repo/raw"
+  case_refused "... and the parent it named is not created" "$t/new" --dry-run "$t/new/../repo/raw"
+  case_refused "--dry-run: a plain OUTDIR in the repo is refused" "$t/repo/raw" --dry-run "$t/repo/raw"
+  case_refused "--dry-run: an OUTDIR under a link into the repo is refused" "$t/repo/raw2" --dry-run "$t/link/raw2"
+  case_refused "--dry-run: an OUTDIR that is itself a link is refused" "$t/linkout/x" --dry-run "$t/linkout"
+  case_refused "--dry-run: a .. component outside any repo is refused too" "$t/plain2" --dry-run "$t/plain/../plain2"
+  case_refused "run: a parent turned into a link into the repo during the run is refused before the move" "$t/repo/raw3" "$t/par/raw3" "$t"
+  rc=0; COPILOT_BIN="$fake" bash "$sut" --dry-run "$t/plain/raw" > "$t/out.log" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then printf 'PASS  --dry-run: a plain OUTDIR outside any repo is accepted\n'; else printf 'FAIL  --dry-run: a plain OUTDIR outside any repo was refused (exit %s)\n' "$rc"; fails=1; fi
+  rc=0; COPILOT_BIN="$fake" bash "$sut" "$t/plain/real" "$t/none" > "$t/out.log" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] && [ -f "$t/plain/real/command.txt" ] && [ -z "$(find "$t/plain" -maxdepth 1 -name '.canary-copilot-out.*')" ]; then
+    printf 'PASS  run: a capture outside any repo is published, with no staging dir left\n'
+  else printf 'FAIL  run: a capture outside any repo was not published cleanly (exit %s)\n' "$rc"; fails=1; fi
+  [ "$fails" -eq 0 ] || die "selftest failed"
+  printf 'capture.sh: selftest passed\n'
+}
+
 KEEP=0
 DRY=0
+SELFTEST_TMP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --selftest) selftest; exit 0 ;;
     -h|--help) usage ;;
     --) shift; break ;;
     -*) die "unknown option $1 (see --help)" 2 ;;
@@ -113,15 +162,21 @@ while [ $# -gt 0 ]; do
 done
 [ $# -ge 1 ] || usage
 OUT="$1"; shift
+[ -n "$OUT" ] || die "OUTDIR is empty" 2
+# A .. component is refused outright: the checks below read the path lexically, and a
+# path like /tmp/new/../repo/raw is judged from /tmp but created inside the repo.
+case "/$OUT/" in */../*) die "OUTDIR $OUT has a .. component; give a plain path" 2 ;; esac
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 
 COPILOT_BIN="${COPILOT_BIN:-$(command -v copilot 2>/dev/null || true)}"
 [ -n "$COPILOT_BIN" ] || [ "$DRY" -eq 1 ] || die "copilot not found on PATH (set COPILOT_BIN)"
 [ -f "$LOGGER" ] || die "missing $LOGGER"
 
-# The output dir: new or empty, and provably outside any git work tree.
+# The output dir: new or empty, not a link, and provably outside any git work tree.
 if in_git_worktree "$OUT"; then
   die "OUTDIR $OUT is inside a git work tree (or cannot be shown to be outside one); raw captures never go there"
 fi
+[ ! -L "$OUT" ] || die "OUTDIR $OUT is a symbolic link; give the real directory"
 if [ -e "$OUT" ]; then
   [ -d "$OUT" ] || die "OUTDIR $OUT exists and is not a directory"
   [ -z "$(ls -A -- "$OUT")" ] || die "OUTDIR $OUT is not empty"
@@ -130,7 +185,9 @@ fi
 # Scratch COPILOT_HOME and workspace, and the staging dir the logger writes into.
 # Nothing reaches OUTDIR until the run is over, so a failure leaves no partial dir.
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/canary-copilot.XXXXXX")"
+PUB=""   # the capture copied beside OUTDIR, renamed to OUTDIR when every guard passed
 cleanup() {
+  case "$PUB" in */.canary-copilot-out.*) rm -rf -- "$PUB" ;; esac
   if [ "$KEEP" -eq 1 ]; then
     log "keeping scratch dir: $SCRATCH"
     return 0
@@ -195,8 +252,33 @@ rc=0
 ) || rc=$?
 printf 'rc=%s\n' "$rc" >> "$STAGE/command.txt"
 
-# Publish: the output dir appears in one move.
-[ ! -d "$OUT" ] || rmdir -- "$OUT"
+# Publish: the output dir appears in one rename. The parent is created and resolved
+# (symlinks) now that it exists in full, and refused if it is, or cannot be shown not to
+# be, inside a git work tree; the capture is copied to a hidden dir beside OUTDIR (same
+# filesystem), and the same checks run once more right before the rename.
+OUT_BASE="$(basename -- "$OUT")"
+case "$OUT_BASE" in .|..|'') die "OUTDIR $OUT has no usable last component" ;; esac
 mkdir -p -- "$(dirname -- "$OUT")"
-mv -- "$STAGE" "$OUT"
-log "captured into $OUT (copilot exit status $rc)"
+OUT_CANON="$(CDPATH='' cd -- "$(dirname -- "$OUT")" 2>/dev/null && pwd -P)" || die "cannot resolve the parent of OUTDIR $OUT"
+publish_guard() { # publish_guard: refuse (die) on any doubt about where OUTDIR now resolves
+  local now
+  now="$(CDPATH='' cd -- "$(dirname -- "$OUT")" 2>/dev/null && pwd -P)" || die "cannot resolve the parent of OUTDIR $OUT"
+  [ "$now" = "$OUT_CANON" ] || die "the parent of OUTDIR $OUT now resolves elsewhere than before; refusing"
+  if in_git_worktree "$now"; then
+    die "OUTDIR $OUT resolves into a git work tree (or cannot be shown to be outside one); nothing was written there (re-run with --keep to keep the capture in the scratch dir)"
+  fi
+  [ ! -L "$OUT_CANON/$OUT_BASE" ] || die "OUTDIR $OUT is a symbolic link; refusing"
+}
+publish_guard
+PUB="$(mktemp -d "$OUT_CANON/.canary-copilot-out.XXXXXX")"
+cp -R -- "$STAGE/." "$PUB/"
+publish_guard
+if [ -d "$OUT_CANON/$OUT_BASE" ]; then
+  [ -z "$(ls -A -- "$OUT_CANON/$OUT_BASE")" ] || die "OUTDIR $OUT is not empty"
+  rmdir -- "$OUT_CANON/$OUT_BASE"
+elif [ -e "$OUT_CANON/$OUT_BASE" ]; then
+  die "OUTDIR $OUT exists and is not a directory"
+fi
+mv -- "$PUB" "$OUT_CANON/$OUT_BASE"
+PUB=""
+log "captured into $OUT_CANON/$OUT_BASE (copilot exit status $rc)"

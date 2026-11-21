@@ -4,7 +4,7 @@ Sanitized evidence for the observations O-CC1 to O-CC11 of the workstream identi
 
 ## Version
 
-Harness version: Claude Code 2.1.323 (`claude --version`). The hook runs of the committed files were made with that binary: the launching-shell variables of `p-nested-default-inner` carry `CLAUDE_CODE_EXECPATH` under `.../versions/2.1.323`.
+Harness version: Claude Code 2.1.323 (`claude --version`, as the run notes, which are not committed, record it). The committed files show the version for one run only: the launching-shell variables of `p-nested-default-inner` carry `CLAUDE_CODE_EXECPATH` under `<HOME>/.local/share/claude/versions/2.1.323`. That the other runs used the same binary rests on the run notes.
 
 **Evidence.**
 
@@ -12,16 +12,16 @@ Harness version: Claude Code 2.1.323 (`claude --version`). The hook runs of the 
 
 ## Runs
 
-Runs: headless `claude -p` runs use a small model and `--allowedTools Bash`; interactive runs use a fresh pseudo-terminal with no keystrokes sent. Every run starts from a clean environment (`env -i` with HOME, PATH, USER, TERM and `DIRECTOR_DISABLE=1`) with a per-run `--settings` file wiring eight hook events to a logger that saved each payload and the harness-related environment variables. The committed `hooks/logger.sh` is the logger of later runs; the 2026-11-13 runs used a private logger that wrote the old layout (a millisecond epoch stamp, pid, ppid and cwd in `fired.log`; the environment as sorted `NAME=value` lines), which the sanitizer reads and rewrites into the layout described below.
+Runs: headless `claude -p` runs and interactive runs, as the command lines below show (`--model haiku` and `--allowedTools Bash`; the interactive runs in a fresh pseudo-terminal with no keystrokes sent). Every command line starts from a clean environment (`env -i` with HOME, PATH, USER, TERM and `DIRECTOR_DISABLE=1`) and passes a per-run `--settings` file. Two things are not committed, so they come from the run notes and the raw captures: the settings files (they wired eight hook events to a logger that saved each payload and the harness-related environment variables; the events that appear in the committed `fired.log` files are SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd, SubagentStart and SubagentStop) and the 2026-11-13 logger itself. The committed `hooks/logger.sh` is the logger of later runs. The 2026-11-13 runs used a private logger that wrote the old layout (a millisecond epoch stamp, pid, ppid and cwd in `fired.log`; the environment as sorted `NAME=value` lines), which the sanitizer reads and rewrites into the layout described below.
 
 ## How to read the files
 
-- Files live at `<run>/<file>`; the run name is the name of the capture run's directory.
-- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes.
+- A file is named `RUN/FILE`; RUN is the name of the capture run's directory.
+- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes. The only absolute paths left start with a placeholder (the capture-time `<scratch>`, `<private>`, `<ws>`, `<sandbox>` and `<iso>` are the same kind) or with a public system root (`/opt/homebrew`, `/usr`, `/bin`, `/sbin`, `/System`, as in a `PATH`); `hack/canary/leakcheck.sh` fails on any other absolute path and on any parent-directory (two-dot) path component.
 - A JSON file keeps its full top-level key list. A value that no entry cites is `<redacted>`, so a missing key (no `agent_id`, no `session_title`) is read from the key list.
-- `fired.log` has one `<ISO UTC> <Event>` line per firing, in firing order; a stamp with milliseconds comes from a capture that had them. The Nth line of an event is the file `payload.<Event>.N.*` of that run.
+- `fired.log` has one `<ISO UTC> <Event>` line per firing, in firing order; a stamp with milliseconds comes from a capture that had them. The Nth `<Event>` line of a `fired.log` goes with the file `payload.<Event>.N.*` of the same run. What was verified: the raw 2026-11-13 `fired.log` lines carried the hook's `pid=`, and for every event of every raw Claude Code run (123 lines in 18 runs) the Nth line of an event named the pid in the name of `payload.<Event>.N.<pid>.json`, with no payload file left without its line. That check was made on the raw captures, which are not in the repository, and the committed `fired.log` no longer carries the pid. A capture made by the current logger has no pid in `fired.log` either: its summarizers (`lib.sh`, `canary_nth_payload`) attach the k-th line of an event to the k-th payload file of that event in order of `<n>` then pid, by count and not by the number in the name, and warn when the line and file counts differ or two files share an `<n>`; no pid backs that.
 - An env file lists only the names an entry cites, as `set NAME=<value>` or `unset NAME`.
-- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item. The raw captures are private and are not in the repository.
+- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte (all or nothing, and any other file in this directory is removed) and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item and that the directory holds no file the manifest does not produce. The raw captures are private and are not in the repository.
 
 ## Commands
 
@@ -115,7 +115,7 @@ ptyrun.py 70 (fresh pty, no keystrokes, SIGHUP at the end) env -i HOME=$HOME PAT
 
 ### O-CC1
 
-**Observed.** The Bash tool's `CLAUDE_CODE_SESSION_ID` equals the hook payload's `session_id` at startup, at resume (`--resume` and `--continue`) and at fork, headless and interactive: seven runs (p-startup, p-resume, p-continue, p-resume-fork, i-startup, i-resume, i-resume-fork). The hook's own environment carries the same variable with the same value at every event.
+**Observed.** The Bash tool's `CLAUDE_CODE_SESSION_ID` equals the hook payload's `session_id` at startup, at resume (`--resume` and `--continue`) and at fork, headless and interactive: seven runs (p-startup, p-resume, p-continue, p-resume-fork, i-startup, i-resume, i-resume-fork). The hook's own environment carries the same variable with the same value at every event of p-startup and of i-startup (all their env files are committed) and at SessionStart in the other five runs.
 
 **Check.** For each of the seven runs, the placeholder under `.session_id` in the SessionStart payload, the one in the PostToolUse payload, the id after `SID=` in `.tool_response.stdout` (the shell's own echo of the variable) and the value of `CLAUDE_CODE_SESSION_ID` in the SessionStart env file are the same. For p-startup (eight events) and i-startup (seven events, SubagentStop included) every env file listed below holds that same placeholder; the other five runs keep the SessionStart env file only.
 
@@ -174,11 +174,11 @@ ptyrun.py 70 (fresh pty, no keystrokes, SIGHUP at the end) env -i HOME=$HOME PAT
 
 ### O-CC3
 
-**Observed.** `CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` are `0` and `sdk-cli` for `claude -p`, and `1` and `cli` for an interactive session, at every captured event: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, SubagentStop, Stop and SessionEnd, and SubagentStart in print mode (none fired in an interactive run). They never differed between events of one process. Print-mode runs report the pair at startup, resume and fork.
+**Observed.** `CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` are `0` and `sdk-cli` for `claude -p`, and `1` and `cli` for an interactive session. The committed env files show it at every event of one print-mode process (p-startup: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) and of one interactive process (i-startup: the same events and SubagentStop), at SubagentStart and SubagentStop of p-subagent, and at SessionStart of the other runs; within p-startup and within i-startup the pair never differed between events. Print-mode runs report the pair at startup, resume and fork. No SubagentStart fired in the interactive runs.
 
-**Check.** In every env file of p-startup (`0`, `sdk-cli`) and of i-startup (`1`, `cli`) the two names carry those values. In the SessionStart env file of p-resume, p-continue and p-resume-fork they are `0` and `sdk-cli`; in those of i-resume and i-resume-fork `1` and `cli`. The env files of p-subagent's SubagentStart and SubagentStop show `0` and `sdk-cli`. The `fired.log` of p-subagent has a SubagentStart line; those of i-startup, i-resume and i-resume-fork (listed under O-CC10) have none.
+**Check.** In every env file of p-startup (`0`, `sdk-cli`) and of i-startup (`1`, `cli`) the two names carry those values. In the SessionStart env file of p-resume, p-continue and p-resume-fork they are `0` and `sdk-cli`; in those of i-resume and i-resume-fork `1` and `cli`. The env files of p-subagent's SubagentStart and SubagentStop show `0` and `sdk-cli`. The `fired.log` of p-subagent has a SubagentStart line; those of i-startup, i-resume and i-resume-fork have none.
 
-Scope: the committed env files cover all events of one print-mode and one interactive process; the other runs keep their SessionStart env file.
+Scope: the committed env files cover all events of one print-mode and one interactive process; the other runs keep their SessionStart env file (p-subagent keeps its SubagentStart and SubagentStop ones).
 
 **Evidence.**
 
@@ -204,6 +204,10 @@ Scope: the committed env files cover all events of one print-mode and one intera
 - `i-startup/env.SessionEnd.1.46985.txt`: `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`
 - `p-subagent/env.SubagentStart.1.42556.txt`: `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`
 - `p-subagent/env.SubagentStop.1.43263.txt`: `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`
+- `p-subagent/fired.log`: all lines (`.*`)
+- `i-startup/fired.log`: all lines (`.*`)
+- `i-resume/fired.log`: all lines (`.*`)
+- `i-resume-fork/fired.log`: all lines (`.*`)
 
 ### O-CC4
 
@@ -222,11 +226,11 @@ Scope: the committed env files cover all events of one print-mode and one intera
 
 ### O-CC5
 
-**Observed.** A `claude -p` started from a Claude Code Bash tool got its own session id in all four arms: print-mode or interactive outer session, with and without `CLAUDE_CODE_DISABLE_NESTED_SESSION_ID=1` on the outer process. Its SessionStart says `startup`, with no `agent_id` and no parent field. It recomputes both attendance variables and its own `CLAUDE_CODE_SESSION_ID`.
+**Observed.** A `claude -p` started from a Claude Code Bash tool got its own session id in all four arms: print-mode or interactive outer session, with and without `CLAUDE_CODE_DISABLE_NESTED_SESSION_ID=1` on the outer process. Its SessionStart says `startup`, with no `agent_id` and no parent field. Its own env file holds a session id of its own and `0` and `sdk-cli`, whatever the launching shell held.
 
 **Check.** In each arm the `.session_id` placeholder of the inner SessionStart differs from the outer one, `.source` is `startup`, and the key list has no `agent_id` and no key naming a parent. `launching-shell-env.txt` (the environment of the Bash tool that started the inner run) holds the outer id in `CLAUDE_CODE_SESSION_ID` and, in the interactive arms, `1` and `cli`; the inner env file holds the inner id and `0` and `sdk-cli` in every arm. `CLAUDE_CODE_DISABLE_NESTED_SESSION_ID` is `1` in the two disable arms and unset in the two default arms (their outer command lines carry the variable the same way).
 
-The inner run was started by a script that is not part of the committed files: it ran `claude -p` with a prompt that echoes `INNER_SID=$CLAUDE_CODE_SESSION_ID`, `--model haiku`, `--allowedTools Bash` and a `--settings` file wiring the same hooks to a second capture directory. The inner runs have no `command.txt` of their own.
+No committed file shows how the inner run was started: the inner runs have no `command.txt` of their own. By the run notes, a script not committed here ran `claude -p` with a prompt that echoes `INNER_SID=$CLAUDE_CODE_SESSION_ID`, `--model haiku`, `--allowedTools Bash` and a `--settings` file wiring the same hooks to a second capture directory.
 
 **Evidence.**
 
@@ -266,7 +270,7 @@ The inner run was started by a script that is not part of the committed files: i
 
 ### O-CC7
 
-**Observed.** A top-level `--agent` session (headless) carries `agent_type` on every payload and no `agent_id`.
+**Observed.** A top-level `--agent` session (headless) carries `agent_type` on each of the six payloads captured and no `agent_id`.
 
 **Check.** In p-agentflag each of the six payloads (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) has `.agent_type` equal to `general-purpose` and no `agent_id` key in its key list. The command line shows `--agent general-purpose`.
 
@@ -281,7 +285,7 @@ The inner run was started by a script that is not part of the committed files: i
 
 ### O-CC8
 
-**Observed.** The hook `cwd` follows a Bash `cd` (headless): PostToolUse of the `cd` call and every later hook carry the new directory.
+**Observed.** The hook `cwd` follows a Bash `cd` (headless, p-startup): PostToolUse of the `cd` call and every later hook of that run carry the new directory.
 
 **Check.** In p-startup the first PreToolUse `.cwd` is `<SCRATCH>/canaries/ws-cc`; the `.tool_input.command` of that call starts with `cd sub`. The PostToolUse of that call and the later PreToolUse, PostToolUse, Stop and SessionEnd all have `.cwd` `<SCRATCH>/canaries/ws-cc/sub`.
 
@@ -296,7 +300,7 @@ The inner run was started by a script that is not part of the committed files: i
 
 ### O-CC9
 
-**Observed.** `session_title` is delivered at SessionStart when the session is named with `-n`, and again at `resume` and `fork` without the flag. An unnamed session has no such key.
+**Observed.** `session_title` is delivered at SessionStart when the session is named with `-n`, and again at `resume` and `fork` without the flag. The two sessions started without `-n` have no such key.
 
 **Check.** `.session_title` in the SessionStart payload reads `canary-named-p` in p-startup, p-resume, p-continue and p-resume-fork, and `canary-named-i` in i-startup, i-resume and i-resume-fork; only the two startup command lines carry `-n`. The key lists of the SessionStart payloads of p-subagent and p-agentflag, which were started without `-n`, have no `session_title`.
 
@@ -314,9 +318,9 @@ The inner run was started by a script that is not part of the committed files: i
 
 ### O-CC10
 
-**Observed.** An interactive session fires a `SubagentStop` carrying an `agent_id` (and an empty `agent_type`) after every `Stop`, with no SubagentStart and no subagent. A print-mode run does not.
+**Observed.** An interactive session fires a `SubagentStop` carrying an `agent_id` (and an empty `agent_type`) after its `Stop`, with no SubagentStart; the prompt of these runs asks for one Bash command and allows only the Bash tool (see the command lines). The print-mode runs that start no subagent fire none.
 
-**Check.** In the `fired.log` of i-startup, i-resume and i-resume-fork the line after `Stop` is `SubagentStop` and there is no SubagentStart line; the SubagentStop payload has an `AGENT-n` placeholder under `.agent_id` (a different one in each run), `.agent_type` empty, and its `.session_id` is the run's own. The `fired.log` of p-startup has no SubagentStop.
+**Check.** In the `fired.log` of i-startup, i-resume and i-resume-fork there is one `Stop`, the line after it is `SubagentStop`, and there is no SubagentStart line; the SubagentStop payload has an `AGENT-n` placeholder under `.agent_id` (a different one in each run), `.agent_type` empty, and its `.session_id` is the run's own. The `fired.log` of p-startup, p-resume, p-continue, p-resume-fork, p-resume-of-interactive and p-agentflag (print mode, no subagent asked for) have no SubagentStop line.
 
 **Evidence.**
 
@@ -327,6 +331,11 @@ The inner run was started by a script that is not part of the committed files: i
 - `i-resume/payload.SubagentStop.1.48636.json`: keys, `.session_id`, `.agent_id`, `.agent_type`
 - `i-resume-fork/fired.log`: all lines (`.*`)
 - `i-resume-fork/payload.SubagentStop.1.50672.json`: keys, `.session_id`, `.agent_id`, `.agent_type`
+- `p-resume/fired.log`: all lines (`.*`)
+- `p-continue/fired.log`: all lines (`.*`)
+- `p-resume-fork/fired.log`: all lines (`.*`)
+- `p-resume-of-interactive/fired.log`: all lines (`.*`)
+- `p-agentflag/fired.log`: all lines (`.*`)
 
 ### O-CC11
 

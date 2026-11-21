@@ -20,17 +20,28 @@
 #   line1.<Event>.<n>.<pid>.status     opt-in, see below
 #   line1.<Event>.<n>.<pid>.jsonl      opt-in, the bytes read
 #
+# Arguments: argv[1] is the event name; every argument after it is read, in any
+# order, and the ones this logger does not know are ignored.
+#
 # Opt-in line-1 copy: put the ARGUMENT --line1 after the event name in the hook
-# command string ("logger.sh SessionStart --line1"). It is an argument and never
-# an environment variable, so no shell can leak it into a later probe.sh run.
-# The copy is RAW (rollout line 1 can hold instructions and account data): it
-# goes through the canary sanitizer before anything is committed, and the
-# logger refuses it (status refused-git) when the results dir is inside a git
-# work tree.
+# command string ("logger.sh SessionStart --line1", or with other arguments before
+# or after it). It is an argument and never an environment variable, so no shell
+# can leak it into a later probe.sh run. The copy is RAW (rollout line 1 can hold
+# instructions and account data): it goes through the canary sanitizer before
+# anything is committed, and the logger refuses it (status refused-git) when the
+# results dir is inside a git work tree.
+#
+# Raw data stays in a results dir the caller named. env.* (the environment) and
+# line1.* (the copy, and its status) are written ONLY when CANARY_RESULTS_DIR is
+# set and not empty: with it unset or empty nothing of the two is written, not
+# even a status, because the fallback dir below is world-readable. Both kinds of
+# file, and the results dir when this logger has to create it, are created under
+# umask 077 (owner only), whatever umask the harness runs the hook with.
 #
 # Environment:
 #   CANARY_RESULTS_DIR — where to record the files above.
-#                        If unset, falls back to /tmp/canary-codex-fallback so
+#                        If unset or empty, fired.log and the payload files (and
+#                        nothing else) fall back to /tmp/canary-codex-fallback so
 #                        the hook still never fails.
 
 # Read stdin fully up front (before anything can go wrong) so that if we emit a
@@ -42,12 +53,19 @@ EVENT="${1:-unknown}"
 # A hook must not be steered by a CDPATH the harness or a shell exported.
 unset CDPATH
 
-# Opt-in raw copy of rollout line 1: an argument, never an environment variable.
+# Arguments after the event, in any order; unknown ones are ignored. --line1 is
+# the opt-in raw copy of rollout line 1: an argument, never an environment variable.
 LINE1=0
-[ "${2:-}" = "--line1" ] && LINE1=1
+[ "$#" -gt 0 ] && shift
+for arg in "$@"; do
+  [ "$arg" = "--line1" ] && LINE1=1
+done
 
-# Resolve results dir with a never-fail fallback.
+# Resolve results dir with a never-fail fallback. RAW=1 only when the caller named
+# one: env.* and line1.* are raw data and never go to the fallback.
 RESULTS_DIR="${CANARY_RESULTS_DIR:-/tmp/canary-codex-fallback}"
+RAW=0
+[ -n "${CANARY_RESULTS_DIR:-}" ] && RAW=1
 
 # Environment allowlist: the two attendance variables, the three session keys
 # and DIRECTOR_DISABLE, in this order, and nothing else (no secret can be
@@ -94,14 +112,26 @@ in_git_worktree() {
   done
 }
 
+# l1_ws: drop leading JSON whitespace (space, tab, CR, LF) from $l1_rest.
+l1_ws() {
+  while [ -n "$l1_rest" ]; do
+    case "$l1_rest" in
+      ' '*|"$l1_tab"*|"$l1_cr"*|"$l1_nl"*) l1_rest=${l1_rest#?} ;;
+      *) break ;;
+    esac
+  done
+}
+
 # line1_copy <Event>.<n>.<pid>: the opt-in raw copy of rollout line 1, taken
 # NOW (hook time), because CX-B asks whether line 1 is readable at SessionStart.
 # Writes line1.<base>.status (one line) and, when bytes were read,
 # line1.<base>.jsonl. Status values:
 #   refused-git        the results dir is inside a git work tree: nothing copied
 #   absent             the payload has no transcript_path key
-#   unparsed           the key is there but no plain string value could be read
-#                      (null, empty, or a JSON escape in the path)
+#   unparsed           the FIRST "transcript_path" key's value is not a plain
+#                      string (null, empty, a number, an object, a JSON escape
+#                      in the path, no closing quote): nothing later in the
+#                      payload (a nested transcript_path) is looked at
 #   unreadable         the path is not a readable regular file
 #   partial <bytes>    bytes read, no trailing newline yet (line 1 incomplete)
 #   complete <bytes>   line 1 read up to and including its newline
@@ -116,15 +146,36 @@ line1_copy() {
     put_file "$l1_status" "refused-git"
     return 0
   fi
+  l1_key='"transcript_path"'
   case "$PAYLOAD" in
-    *'"transcript_path"'*) : ;;
+    *"$l1_key"*) : ;;
     *) put_file "$l1_status" "absent"; return 0 ;;
   esac
-  l1_tp="$(printf '%s' "$PAYLOAD" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' | head -n 1)"
-  if [ -z "$l1_tp" ]; then
-    put_file "$l1_status" "unparsed"
-    return 0
-  fi
+  # The value of the FIRST "transcript_path" key: drop everything up to and
+  # including the first occurrence of the key text (shortest-prefix removal), then
+  # expect optional JSON whitespace, a colon, optional whitespace and a string.
+  l1_tab="$(printf '\t')"
+  l1_cr="$(printf '\r')"
+  l1_nl='
+'
+  l1_rest=${PAYLOAD#*"$l1_key"}
+  l1_ws
+  case "$l1_rest" in
+    :*) l1_rest=${l1_rest#:} ;;
+    *) put_file "$l1_status" "unparsed"; return 0 ;;
+  esac
+  l1_ws
+  case "$l1_rest" in
+    '"'*) l1_rest=${l1_rest#'"'} ;;
+    *) put_file "$l1_status" "unparsed"; return 0 ;;
+  esac
+  case "$l1_rest" in
+    *'"'*) l1_tp=${l1_rest%%'"'*} ;;
+    *) put_file "$l1_status" "unparsed"; return 0 ;;
+  esac
+  case "$l1_tp" in
+    ''|*'\'*) put_file "$l1_status" "unparsed"; return 0 ;;
+  esac
   if [ ! -f "$l1_tp" ] || [ ! -r "$l1_tp" ]; then
     put_file "$l1_status" "unreadable"
     return 0
@@ -153,7 +204,11 @@ line1_copy() {
 # record: append to fired.log, dump the payload and the environment. All
 # best-effort.
 record() {
-  mkdir -p "$RESULTS_DIR" 2>/dev/null || return 0
+  if [ "$RAW" = 1 ]; then
+    ( umask 077; mkdir -p "$RESULTS_DIR" ) 2>/dev/null || return 0
+  else
+    mkdir -p "$RESULTS_DIR" 2>/dev/null || return 0
+  fi
 
   # ISO 8601 UTC timestamp. date failure must not abort.
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)"
@@ -168,11 +223,14 @@ record() {
   n=$((n + 1))
   printf '%s' "$PAYLOAD" >"$RESULTS_DIR/payload.$EVENT.$n.$$.json" 2>/dev/null || true
 
-  # The environment of this firing, same <n>.<pid> as the payload file.
-  put_file "$RESULTS_DIR/env.$EVENT.$n.$$.txt" "$(env_lines)"
-
-  if [ "$LINE1" = 1 ]; then
-    line1_copy "$EVENT.$n.$$" || true
+  # Raw data only into a results dir the caller named, and only under umask 077:
+  # the environment of this firing (same <n>.<pid> as the payload file), and the
+  # opt-in copy of line 1.
+  if [ "$RAW" = 1 ]; then
+    ( umask 077; put_file "$RESULTS_DIR/env.$EVENT.$n.$$.txt" "$(env_lines)" )
+    if [ "$LINE1" = 1 ]; then
+      ( umask 077; line1_copy "$EVENT.$n.$$" ) || true
+    fi
   fi
 }
 

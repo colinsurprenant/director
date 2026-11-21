@@ -12,16 +12,16 @@ Harness version: Copilot CLI runtime 1.0.111, as the hook environment reports it
 
 ## Runs
 
-Runs used a scratch `COPILOT_HOME` holding one user-level hooks file with PascalCase event names (the shape Director installs, see `internal/install/copilot.go`) and a clean environment with `DIRECTOR_DISABLE=1`; no credential was copied. They were prompt-mode runs (`-p`). `hack/canary/copilot/capture.sh` is the reconstruction of the run script and hooks file; the logger of the 2026-11-13 runs was a private one that wrote the old layout (an epoch stamp, pid, ppid and cwd in `fired.log`; the prefix-filtered environment as `NAME=value` lines), which the sanitizer reads.
+Runs used a scratch `COPILOT_HOME` holding one user-level hooks file with PascalCase event names (the shape Director installs, see `internal/install/copilot.go`) and a clean environment with `DIRECTOR_DISABLE=1`; no credential was copied. They were prompt-mode runs (`-p`). `hack/canary/copilot/capture.sh` is the reconstruction of the run script and hooks file; the logger of the 2026-11-13 runs was a private one that wrote the old layout (an epoch stamp, pid, ppid and cwd in `fired.log`; the environment variables with eight harness-related prefixes as `NAME=value` lines; described from the raw captures, which are not in the repository), which the sanitizer reads.
 
 ## How to read the files
 
-- Files live at `<run>/<file>`; the run name is the name of the capture run's directory.
-- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes.
+- A file is named `RUN/FILE`; RUN is the name of the capture run's directory.
+- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes. The only absolute paths left start with a placeholder (the capture-time `<scratch>`, `<private>`, `<ws>`, `<sandbox>` and `<iso>` are the same kind) or with a public system root (`/opt/homebrew`, `/usr`, `/bin`, `/sbin`, `/System`, as in a `PATH`); `hack/canary/leakcheck.sh` fails on any other absolute path and on any parent-directory (two-dot) path component.
 - A JSON file keeps its full top-level key list. A value that no entry cites is `<redacted>`, so a missing key (no `agent_id`, no `session_title`) is read from the key list.
-- `fired.log` has one `<ISO UTC> <Event>` line per firing, in firing order; a stamp with milliseconds comes from a capture that had them. The Nth line of an event is the file `payload.<Event>.N.*` of that run.
+- `fired.log` has one `<ISO UTC> <Event>` line per firing, in firing order; a stamp with milliseconds comes from a capture that had them. The Nth `<Event>` line of a `fired.log` goes with the file `payload.<Event>.N.*` of the same run. What was verified: the raw 2026-11-13 `fired.log` lines carried the hook's `pid=`, and for every event of every raw Copilot run that has a `fired.log` (32 lines in 4 runs) the Nth line of an event named the pid in the name of `payload.<Event>.N.<pid>.json`, with no payload file left without its line. That check was made on the raw captures, which are not in the repository, and the committed `fired.log` no longer carries the pid. A capture made by the current logger has no pid in `fired.log` either: its summarizers (`lib.sh`, `canary_nth_payload`) attach the k-th line of an event to the k-th payload file of that event in order of `<n>` then pid, by count and not by the number in the name, and warn when the line and file counts differ or two files share an `<n>`; no pid backs that.
 - An env file lists only the names an entry cites, as `set NAME=<value>` or `unset NAME`.
-- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item. The raw captures are private and are not in the repository.
+- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte (all or nothing, and any other file in this directory is removed) and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item and that the directory holds no file the manifest does not produce. The raw captures are private and are not in the repository.
 
 ## Commands
 
@@ -51,7 +51,7 @@ env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 COPILOT_HO
 
 **Observed.** A subagent's UserPromptSubmit, PreToolUse, PostToolUse and Stop carry `agent_id`, `agent_type` and `parent_agent_id`, and their `session_id` equals the `agent_id`. The parent's hooks carry no `agent_id`. The subagent's end fires a plain `Stop` (with `agent_id`) and then a `SubagentStop`; no SessionStart and no SessionEnd fire for it.
 
-**Check.** In p-subagent the four subagent payloads (the second UserPromptSubmit, the second PreToolUse, the first PostToolUse and the first Stop) show one placeholder under `.session_id` and under `.agent_id`, a second placeholder under `.parent_agent_id` (the parent session's, the `.session_id` of the SessionStart payload), and `general-purpose` under `.agent_type`. The parent's payloads (the first UserPromptSubmit, the first and third PreToolUse, the second and third PostToolUse, the second Stop, the SessionEnd) have no `agent_id` key and the parent placeholder as `.session_id`. The SubagentStop payload has the parent placeholder as `.session_id` and the child's as `.agent_id`. In `fired.log` the first `Stop` line is followed by the `SubagentStop` line, and there is one SessionStart line and one SessionEnd line, both with the parent's id.
+**Check.** In p-subagent the four subagent payloads (the second UserPromptSubmit, the second PreToolUse, the first PostToolUse and the first Stop) show one placeholder under `.session_id` and under `.agent_id`, a second placeholder under `.parent_agent_id` (the parent session's, the `.session_id` of the SessionStart payload), and `general-purpose` under `.agent_type`. The parent's payloads (the first UserPromptSubmit, the first and third PreToolUse, the second and third PostToolUse, the second Stop, the SessionEnd) have no `agent_id` key and the parent placeholder as `.session_id`. The SubagentStop payload has the parent placeholder as `.session_id` and the child's as `.agent_id`. In `fired.log` the first `Stop` line is followed by the `SubagentStop` line, and there is one SessionStart line and one SessionEnd line; the SessionStart and SessionEnd payloads both carry the parent's id.
 
 **Evidence.**
 
@@ -82,22 +82,22 @@ env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 COPILOT_HO
 
 ### O-CP3
 
-**Observed.** The hook environment has no session id variable. The agent's shell has `COPILOT_AGENT_SESSION_ID`, equal to the hook `session_id`.
+**Observed.** Among the hook environment's variables whose names begin with `CLAUDE`, `CODEX`, `OPENCODE`, `COPILOT`, `GITHUB_COPILOT`, `DIRECTOR`, `ANTHROPIC` or `OPENAI`, none is a session id variable. The agent's shell has `COPILOT_AGENT_SESSION_ID`, equal to the hook `session_id`.
 
-**Check.** In `p-shellsid`, the name list of the SessionStart hook environment has no name containing `SESSION` (the capture kept only variables with the prefixes `CLAUDE`, `CODEX`, `OPENCODE`, `COPILOT`, `GITHUB_COPILOT`, `DIRECTOR`, `ANTHROPIC` and `OPENAI`, so the claim covers those prefixes). The run's shell command was `printenv COPILOT_AGENT_SESSION_ID`: the PostToolUse `.tool_result.text_result_for_llm` starts with a placeholder that is the `.session_id` of the same payload and of the SessionStart payload.
+**Check.** In `p-shellsid`, the committed name list of the SessionStart hook environment holds every name that begins with one of those eight prefixes, and none of them contains `SESSION`. The list is those names only: the 2026-11-13 logger kept only variables with those prefixes, so no other name was captured and the claim covers those prefixes and nothing else. The run's shell command was `printenv COPILOT_AGENT_SESSION_ID`: the PostToolUse `.tool_result.text_result_for_llm` starts with a placeholder that is the `.session_id` of the same payload and of the SessionStart payload.
 
 **Evidence.**
 
-- `p-shellsid/envnames.SessionStart.1.61061.txt`: names matching `^(COPILOT_|CLAUDE_|DIRECTOR_)`
+- `p-shellsid/envnames.SessionStart.1.61061.txt`: names matching `^(CLAUDE|CODEX|OPENCODE|COPILOT|GITHUB_COPILOT|DIRECTOR|ANTHROPIC|OPENAI)`
 - `p-shellsid/payload.SessionStart.1.61061.json`: keys, `.session_id`
 - `p-shellsid/payload.PreToolUse.1.61137.json`: keys, `.tool_input.command`
 - `p-shellsid/payload.PostToolUse.1.61189.json`: keys, `.session_id`, `.tool_input.command`, `.tool_result.text_result_for_llm`
 
 ### O-CP4
 
-**Observed.** A session name given with `-n` appears in no hook payload (prompt mode).
+**Observed.** A session name given with `-n` appears in none of the six hook payloads of the run (prompt mode).
 
-**Check.** The command line of `p-startup3` carries `-n canary-named-cp`. The key lists of its six payloads (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd, the six events of its `fired.log`) have no key that could hold a name. The values are redacted in the committed files, so the second half of the check is made on the raw captures: the sanitizer run prints `absent "canary-named-cp": not found in the raw file` for each of the six payloads and stops if the literal occurs.
+**Check.** The command line of `p-startup3` carries `-n canary-named-cp`. The key lists of its six payloads (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd, the six events of its `fired.log`) have no key that could hold a name. The values are redacted in the committed files, so the committed files do not show the second half: the manifest requires, for each of the six payloads, that the literal `canary-named-cp` does not occur in the raw file (`absent`), and the sanitizer stops if it does. It was run on the raw captures and printed `absent "canary-named-cp": not found in the raw file` for each of the six payloads; only a re-run on the raw captures repeats that.
 
 **Evidence.**
 

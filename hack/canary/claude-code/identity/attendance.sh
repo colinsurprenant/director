@@ -10,13 +10,17 @@
 #
 # Usage:
 #   attendance.sh --out DIR --pty-cwd DIR [--model NAME] [--dry-run]
-#     --out      output dir (absolute, outside any git work tree; created)
+#     --out      output dir (absolute, no ".." component, outside any git work
+#                tree; created). It may hold other captures; the two below must
+#                be new or empty (refused otherwise: the logger appends)
 #     --pty-cwd  directory the interactive arm runs in: one Claude Code already
 #                trusts (the interactive arm answers no trust prompt)
 #     --model    default haiku (the cheapest model that answers the row)
+#     --dry-run  print the claude commands, run nothing
 #
 # Writes <out>/cc-e-p/ and <out>/cc-e-i/ (captures) and <out>/cc-e-summary.txt,
-# and prints the summary. Exit 0 when the arms ran, whatever they showed.
+# and prints the summary. Exit 0 when the arms ran, whatever they showed. Every
+# launch is `env -i` with HOME, PATH, USER, TERM and DIRECTOR_DISABLE=1.
 set -uo pipefail
 unset CDPATH
 # shellcheck source=common.sh
@@ -25,9 +29,9 @@ unset CDPATH
 OUT_ARG="" PTY_CWD="" MODEL=haiku
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out) OUT_ARG="${2:-}"; shift 2 ;;
-    --pty-cwd) PTY_CWD="${2:-}"; shift 2 ;;
-    --model) MODEL="${2:-}"; shift 2 ;;
+    --out) idc_val "$#" "$1"; OUT_ARG="$2"; shift 2 ;;
+    --pty-cwd) idc_val "$#" "$1"; PTY_CWD="$2"; shift 2 ;;
+    --model) idc_val "$#" "$1"; MODEL="$2"; shift 2 ;;
     --dry-run) IDC_DRY=1; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | grep -E '^#' | sed -E 's/^# ?//'; exit 0 ;;
     *) idc_die "unknown argument: $1 (try --help)" 2 ;;
@@ -40,6 +44,7 @@ idc_safe_path "$MODEL" "--model"
 idc_need claude jq python3
 PTY_CWD="$(idc_abs_dir "$PTY_CWD")"
 idc_prepare_out "$OUT_ARG"
+idc_preflight cc-e-p cc-e-i
 CLAUDE_VERSION="$(idc_claude_version)"
 
 trap idc_cleanup EXIT
@@ -52,6 +57,7 @@ idc_pty cc-e-i "$PTY_CWD" 120 "$IDC_PROMPT_ID" --model "$MODEL" --allowedTools B
 [ "$IDC_DRY" = 1 ] && { idc_log "dry run: nothing was run"; exit 0; }
 
 SUM="$OUT/cc-e-summary.txt"
+canary_plain_target "$SUM" "summary file" || exit 1
 {
   printf 'CC-E (scripted arms), claude %s, model %s\n' "$CLAUDE_VERSION" "$MODEL"
   printf 'ATTENDED/ENTRYPOINT per firing, at the four registered events:\n'

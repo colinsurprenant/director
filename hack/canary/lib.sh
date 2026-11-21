@@ -265,3 +265,153 @@ canary_require_outside_git() {
   fi
   return 0
 }
+
+# canary_safe_component <value> <what> — return 1 (message on stderr) unless <value>
+# is ONE path component from a conservative charset: A-Za-z0-9._- only (no "/",
+# no ".." anywhere), not starting with "." (so never "." or ".." or a hidden dir)
+# or "-" (never an option). Labels, arms and surfaces become dir names under
+# --out: this keeps every one of them inside it. The charset is spelled out, not
+# a range, so a locale's collation cannot widen it.
+canary_safe_component() {
+  case "$1" in
+    ''|.*|-*|*..*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*)
+      printf 'canary: %s %s must be one path component of A-Za-z0-9._- (no "/", no "..", not starting with "." or "-")\n' "$2" "$1" >&2
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# canary_no_dotdot <path> <what> — return 1 (message on stderr) when <path> has a
+# ".." component anywhere: --out and --project must not climb out of where they
+# claim to be.
+canary_no_dotdot() {
+  case "/$1/" in
+    */../*)
+      printf 'canary: %s %s has a ".." component; give the path without it\n' "$2" "$1" >&2
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# canary_check_capture_dir <out-dir> <name> <what> — return 1 (message on stderr)
+# unless <out-dir>/<name> may become a capture dir: <name> is one safe path
+# component, the path is not a symlink, and it does not exist or is an EMPTY
+# directory. The loggers append, so a non-empty dir would mix this run with an
+# earlier one. <out-dir> itself may hold any number of other captures. Creates
+# nothing.
+canary_check_capture_dir() {
+  local out="$1" name="$2" what="$3" d
+  canary_safe_component "$name" "$what" || return 1
+  d="$out/$name"
+  if [ -L "$d" ]; then
+    printf 'canary: %s %s is a symbolic link; a capture dir is a real directory\n' "$what" "$d" >&2
+    return 1
+  fi
+  if [ -e "$d" ]; then
+    if [ ! -d "$d" ]; then
+      printf 'canary: %s %s exists and is not a directory\n' "$what" "$d" >&2
+      return 1
+    fi
+    if [ -n "$(ls -A -- "$d" 2>/dev/null)" ]; then
+      printf 'canary: %s %s already holds files; a capture dir must be new or empty (the logger appends, so a reused dir mixes runs). Pick another name or another --out\n' "$what" "$d" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# canary_make_capture_dir <out-dir> <name> <what> — create <out-dir>/<name> as a
+# capture dir (canary_check_capture_dir first), private (0700), and recheck the
+# created path: it must resolve to itself (no symlink anywhere on it) and lie
+# outside every git work tree. On a failed recheck a dir this call created is
+# removed again. Prints the path on stdout (nothing else), so call it as
+# d="$(canary_make_capture_dir ...)" || exit 1.
+canary_make_capture_dir() {
+  local out="$1" name="$2" what="$3" d real created=0
+  canary_check_capture_dir "$out" "$name" "$what" || return 1
+  d="$out/$name"
+  [ -e "$d" ] || created=1
+  mkdir -p -- "$d" || { printf 'canary: cannot create %s\n' "$d" >&2; return 1; }
+  real="$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P)"
+  if [ "$real" != "$d" ]; then
+    printf 'canary: %s %s resolves to %s; a capture dir must not be reached through a symlink\n' "$what" "$d" "${real:-nowhere}" >&2
+    [ "$created" = 1 ] && rmdir -- "$d" 2>/dev/null
+    return 1
+  fi
+  if ! canary_require_outside_git "$real" "$what"; then
+    [ "$created" = 1 ] && rmdir -- "$d" 2>/dev/null
+    return 1
+  fi
+  chmod 700 "$d" 2>/dev/null || true
+  printf '%s' "$d"
+}
+
+# canary_plain_target <path> <what> — return 1 (message on stderr) when <path> is
+# a symlink or exists and is not a regular file: a summary file the scripts are
+# about to write must not lead anywhere else (a link into a checkout).
+canary_plain_target() {
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+    printf 'canary: %s %s is a symlink or not a regular file; refusing to write through it\n' "$2" "$1" >&2
+    return 1
+  fi
+  return 0
+}
+
+# canary_payload_files <capture-dir> <Event> — the payload.<Event>.<n>.<pid>.json
+# files of one event, one path per line, sorted numerically by <n> and then pid.
+# Only names of exactly that shape count. The logger numbers a firing by counting
+# the files already there, so concurrent firings can share an <n>, and a plain
+# glob (lexicographic: 10 before 2) is not firing order either.
+canary_payload_files() {
+  local dir="$1" ev="$2" f b tab
+  tab="$(printf '\t')"
+  for f in "$dir"/payload."$ev".*.json; do
+    [ -f "$f" ] || continue
+    b="${f##*/}"; b="${b#payload."$ev".}"; b="${b%.json}"
+    case "$b" in
+      ''|*[!0-9.]*|.*|*.|*.*.*) continue ;;
+      *.*) : ;;
+      *) continue ;;
+    esac
+    printf '%s\t%s\t%s\n' "${b%%.*}" "${b#*.}" "$f"
+  done | LC_ALL=C sort -t "$tab" -k1,1n -k2,2n | cut -f3-
+}
+
+# canary_nth_payload <capture-dir> <Event> <k> — the k-th (1-based) file of
+# canary_payload_files, or nothing. The summarizers attach the k-th fired.log line
+# of an event to the k-th payload file of that event: by count, not by <n>.
+canary_nth_payload() {
+  canary_payload_files "$1" "$2" | sed -n "${3}p"
+}
+
+# canary_attach_warnings <capture-dir> — print a WARNING line for each event whose
+# fired.log line count differs from its payload file count, and for each repeated
+# <Event>.<n> (two firings that shared a counter value: attachment by count still
+# pairs them, but not by name). Prints nothing when every event pairs cleanly.
+canary_attach_warnings() {
+  local dir="$1" log ev fired files dup f b
+  log="$dir/fired.log"
+  [ -f "$log" ] || return 0
+  {
+    awk 'NF >= 2 { print $2 }' "$log"
+    for f in "$dir"/payload.*.json; do
+      [ -f "$f" ] || continue
+      b="${f##*/payload.}"; b="${b%.json}"
+      case "$b" in
+        *.*.*) b="${b%.*}"; printf '%s\n' "${b%.*}" ;;
+      esac
+    done
+  } | sort -u | while read -r ev; do
+    fired="$(awk -v e="$ev" 'NF >= 2 && $2 == e { c++ } END { print c + 0 }' "$log")"
+    files="$(canary_payload_files "$dir" "$ev" | wc -l | tr -d ' ')"
+    if [ "$fired" != "$files" ]; then
+      printf '  !! WARNING %s: fired.log has %s line(s) but %s payload file(s); attachment is by count, so the pairing is incomplete or unsure\n' "$ev" "$fired" "$files"
+    fi
+    dup="$(canary_payload_files "$dir" "$ev" | sed -E 's#^.*\.([0-9]+)\.[0-9]+\.json$#\1#' | sort -n | uniq -d | tr '\n' ' ' | sed 's/ $//')"
+    if [ -n "$dup" ]; then
+      printf '  !! WARNING %s: the counter value(s) %s appear in more than one payload file (concurrent firings); attachment is by order of <n> then pid, not by name\n' "$ev" "$dup"
+    fi
+  done
+}

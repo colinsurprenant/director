@@ -92,15 +92,13 @@
     {
      "item": "keys",
      "cites": [
-      "O-OC1",
-      "O-OC2"
+      "O-OC1"
      ]
     },
     {
      "item": ".data.sessionID",
      "cites": [
-      "O-OC1",
-      "O-OC2"
+      "O-OC1"
      ]
     }
    ]

@@ -9,11 +9,15 @@
 # Usage:
 #   m-project.sh --out DIR --project DIR --surface NAME      prepare
 #   m-project.sh --out DIR --surface NAME --summarize        read the capture
-#     --out      output dir (absolute, outside any git work tree)
-#     --project  the scratch project dir to create (absolute, outside any git
-#                work tree, must not exist yet or be empty)
-#     --surface  a short label: desktop, ide-vscode, ... (capture dir is
-#                <out>/cc-e-<surface>)
+#     --out      output dir (absolute, no ".." component, outside any git work
+#                tree). It may hold other captures
+#     --project  the scratch project dir to create (absolute, no ".." component,
+#                outside any git work tree, must not exist yet or be empty)
+#     --surface  a short label: desktop, ide-vscode, ... One path component of
+#                A-Za-z0-9._- (no "/", no ".."). The capture dir is
+#                <out>/cc-e-<surface>: prepare refuses one that already holds
+#                files (the logger appends, so a reused dir would mix two runs),
+#                --summarize only reads it
 #
 # Prepare writes <project>/.claude/settings.json: hooks for the events of the
 # scripted arms (logger.sh, results dir inlined in each command, so nothing
@@ -33,9 +37,9 @@ unset CDPATH
 OUT_ARG="" PROJECT="" SURFACE="" SUMMARIZE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out) OUT_ARG="${2:-}"; shift 2 ;;
-    --project) PROJECT="${2:-}"; shift 2 ;;
-    --surface) SURFACE="${2:-}"; shift 2 ;;
+    --out) idc_val "$#" "$1"; OUT_ARG="$2"; shift 2 ;;
+    --project) idc_val "$#" "$1"; PROJECT="$2"; shift 2 ;;
+    --surface) idc_val "$#" "$1"; SURFACE="$2"; shift 2 ;;
     --summarize) SUMMARIZE=1; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | grep -E '^#' | sed -E 's/^# ?//'; exit 0 ;;
     *) idc_die "unknown argument: $1 (try --help)" 2 ;;
@@ -43,7 +47,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$OUT_ARG" ] || idc_die "--out is required" 2
 [ -n "$SURFACE" ] || idc_die "--surface is required" 2
-idc_safe_path "$SURFACE" "--surface"
+canary_safe_component "$SURFACE" "--surface" || exit 2
 idc_need jq
 idc_prepare_out "$OUT_ARG"
 D="$OUT/cc-e-$SURFACE"
@@ -62,17 +66,28 @@ fi
 
 [ -n "$PROJECT" ] || idc_die "--project is required" 2
 case "$PROJECT" in /*) : ;; *) idc_die "--project must be an absolute path" ;; esac
+canary_no_dotdot "$PROJECT" "--project" || exit 1
 idc_safe_path "$PROJECT" "--project"
 canary_require_outside_git "$PROJECT" "--project" || exit 1
+PROJECT_EXISTED=0
 if [ -e "$PROJECT" ]; then
+  PROJECT_EXISTED=1
   [ -d "$PROJECT" ] && [ -z "$(ls -A -- "$PROJECT" 2>/dev/null)" ] || idc_die "--project $PROJECT exists and is not an empty directory"
 fi
-[ -e "$D/fired.log" ] && idc_die "$D already holds a capture; pick another --surface"
-mkdir -p -- "$PROJECT/.claude" "$D" || idc_die "cannot create the project"
-PROJECT="$(idc_abs_dir "$PROJECT")"
-canary_require_outside_git "$PROJECT" "--project (resolved)" || exit 1
+idc_check_capture "cc-e-$SURFACE" "--surface"
+SETTINGS="$(idc_settings "$D")" || exit 1
+idc_new_capture "cc-e-$SURFACE" "--surface"
+mkdir -p -- "$PROJECT/.claude" || idc_die "cannot create the project"
+PROJECT_REAL="$(idc_abs_dir "$PROJECT")" || idc_die "cannot resolve $PROJECT"
+if ! canary_require_outside_git "$PROJECT_REAL" "--project (resolved)"; then
+  # undo what this run created, so a refusal leaves nothing behind
+  rmdir -- "$PROJECT/.claude" 2>/dev/null
+  [ "$PROJECT_EXISTED" = 0 ] && rmdir -- "$PROJECT" 2>/dev/null
+  exit 1
+fi
+PROJECT="$PROJECT_REAL"
 
-idc_settings "$D" | jq --indent 2 '. + {env: {DIRECTOR_DISABLE: "1"}}' >"$PROJECT/.claude/settings.json" || idc_die "cannot write the settings file"
+printf '%s\n' "$SETTINGS" | jq --indent 2 '. + {env: {DIRECTOR_DISABLE: "1"}}' >"$PROJECT/.claude/settings.json" || idc_die "cannot write the settings file"
 printf '# CC-E scratch project (surface %s). Not a git repo on purpose.\n' "$SURFACE" >"$PROJECT/README.md"
 
 cat <<MSG

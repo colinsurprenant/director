@@ -6,7 +6,10 @@
 #
 # Usage:
 #   s-rows.sh --out DIR --pty-cwd DIR [--model NAME] [--dry-run]
-#     --out      output dir (absolute, outside any git work tree; created)
+#     --out      output dir (absolute, no ".." component, outside any git work
+#                tree; created). It may hold other captures; every arm below
+#                must be new or empty (refused up front otherwise: the logger
+#                appends, so a reused dir would mix two runs)
 #     --pty-cwd  a directory Claude Code already trusts: the interactive arms
 #                run there, and so does the print-mode resume of the id the
 #                interactive start created (a session belongs to its cwd)
@@ -23,6 +26,7 @@
 #   i-agent                                           interactive --agent
 # CC-E's own arms are attendance.sh (separate, every release).
 #
+# Every launch is `env -i` with HOME, PATH, USER, TERM and DIRECTOR_DISABLE=1.
 # Exit 0 when the arms ran, whatever they showed. Prints, and saves to
 # <out>/s-rows-summary.txt, the firing-by-firing summary (summarize.sh) and the
 # per-arm facts (shell id against payload id, stderr placement, agent_id).
@@ -34,9 +38,9 @@ unset CDPATH
 OUT_ARG="" PTY_CWD="" MODEL=haiku
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out) OUT_ARG="${2:-}"; shift 2 ;;
-    --pty-cwd) PTY_CWD="${2:-}"; shift 2 ;;
-    --model) MODEL="${2:-}"; shift 2 ;;
+    --out) idc_val "$#" "$1"; OUT_ARG="$2"; shift 2 ;;
+    --pty-cwd) idc_val "$#" "$1"; PTY_CWD="$2"; shift 2 ;;
+    --model) idc_val "$#" "$1"; MODEL="$2"; shift 2 ;;
     --dry-run) IDC_DRY=1; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | grep -E '^#' | sed -E 's/^# ?//'; exit 0 ;;
     *) idc_die "unknown argument: $1 (try --help)" 2 ;;
@@ -49,6 +53,9 @@ idc_safe_path "$MODEL" "--model"
 idc_need claude jq python3
 PTY_CWD="$(idc_abs_dir "$PTY_CWD")"
 idc_prepare_out "$OUT_ARG"
+S_ARMS="p-startup p-resume p-continue p-resume-fork p-subagent p-stderr i-startup p-resume-of-interactive i-resume i-resume-fork i-agent"
+# shellcheck disable=SC2086
+idc_preflight $S_ARMS
 CLAUDE_VERSION="$(idc_claude_version)"
 idc_log "claude $CLAUDE_VERSION, model $MODEL, out $OUT, interactive cwd $PTY_CWD"
 
@@ -136,9 +143,10 @@ marker_places() {
 }
 
 SUMMARY="$OUT/s-rows-summary.txt"
+canary_plain_target "$SUMMARY" "summary file" || exit 1
 {
   printf 'Claude Code %s, model %s\n\n' "$CLAUDE_VERSION" "$MODEL"
-  for arm in p-startup p-resume p-continue p-resume-fork p-subagent p-stderr i-startup p-resume-of-interactive i-resume i-resume-fork i-agent; do
+  for arm in $S_ARMS; do
     [ -d "$OUT/$arm" ] || { printf '== %s: not run\n\n' "$arm"; continue; }
     "$IDC_DIR/summarize.sh" "$OUT/$arm"
     printf '  %s\n' "$(grep -E '^(rc|ptyrun):' "$OUT/$arm/command.txt" | tr '\n' ' ')"

@@ -10,19 +10,36 @@
 # is the safety net behind it.
 #
 # Usage:
-#   sanitize.sh [--out DIR] RAW_DIR FINDINGS_DIR
+#   sanitize.sh [--out DIR] [--map PREFIX=PLACEHOLDER]... RAW_DIR FINDINGS_DIR
 #       Read FINDINGS_DIR/manifest.json, take the raw files it names from
-#       RAW_DIR, write the sanitized files to DIR (a new dir) and print, per
-#       output file, the kept field or line list. With no --out the files are
-#       written into FINDINGS_DIR itself (regenerate in place). With --out, a
-#       verbatim copy of manifest.json and findings.md goes along, so that
-#       `diff -r DIR FINDINGS_DIR` is the whole reproduction check.
+#       RAW_DIR, write the sanitized files and print, per output file, the kept
+#       field or line list. With --out the new generation is written to DIR (a
+#       new dir), with a verbatim copy of manifest.json and findings.md, so that
+#       `diff -r DIR FINDINGS_DIR` is the whole reproduction check. With no --out
+#       FINDINGS_DIR itself is regenerated in place: manifest.json and findings.md
+#       are kept, every other file in it is replaced, and a file no manifest entry
+#       produces is gone. Either way it is all or nothing: the new generation is
+#       staged in a dir beside the target (same filesystem), then renamed in (for
+#       an in-place run: the old dir is renamed aside, the stage renamed in, and on
+#       any failure the old dir is renamed back before the old copy is removed), so
+#       a failure leaves the target exactly as it was.
 #   sanitize.sh --check FINDINGS_DIR
 #       Check that findings.md cites every kept file, field and line under the
-#       O-label that the manifest names, and quotes every kept command line.
+#       O-label that the manifest names, quotes every kept command line, and that
+#       the dir holds no file or dir the manifest does not produce (findings.md
+#       and manifest.json aside).
 #   sanitize.sh --selftest
 #       Run a synthetic sample of the NEW capture layout (built in a temp dir,
 #       never committed) through the sanitizer, the check and the leak check.
+#       CANARY_SELFTEST_SUT=<path to another copy of this script> runs the sanitizer
+#       cases against that copy (to show that a case fails on an older version).
+#
+# Extra path prefixes (a private build root, say) come from an uncommitted input
+# only: --map PREFIX=PLACEHOLDER (repeatable) or CANARY_SANITIZE_MAP (one such pair
+# per line). The placeholder is one of <HOME> <TMP> <SCRATCH> <PROJECT>. Never put a
+# prefix in manifest.json or findings.md (findings.md may say that a prefix was
+# replaced, not what it was); the sanitizer never prints one. leakcheck.sh's abs-path
+# class catches an absolute path that was not replaced.
 #
 # Capture layouts it accepts (kinds below; a manifest entry names one):
 #   old (2026-11-13)  fired.log "<epoch.ms> <Event> pid=.. ppid=.. cwd=..";
@@ -63,10 +80,10 @@
 #   UUID-n  full UUID (Claude Code, Copilot ids)    UUIDV7-n  UUID with version 7 (Codex)
 #   SES-n   OpenCode ses_ id                        AGENT-n   Claude agent id (a + 16 hex)
 # numbered by first appearance. Paths: <HOME>, <TMP>, <SCRATCH> replace the home,
-# temp and session-scratch prefixes; id segments after them become placeholders.
+# temp and session-scratch prefixes, <PROJECT> a Claude Code project-dir name (and
+# any --map prefix mapped to it); id segments after them become placeholders.
 #
-# Needs: bash, jq, grep, sed, awk (nothing else). Never fails half-way: the output
-# is built in a temp dir and only moved into place when every entry succeeded.
+# Needs: bash, jq, grep, sed, awk (nothing else).
 
 set -euo pipefail
 unset CDPATH
@@ -82,10 +99,34 @@ die() { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }
 for _t in jq grep sed awk mktemp sort head cut paste; do need "$_t"; done
 
-STAGE=""
+# The placeholders this script emits for a path prefix; --map may only name one of them.
+# leakcheck.sh keeps the full list (these plus the capture-time ones) for its abs-path class.
+SANITIZER_PLACEHOLDERS="<HOME> <TMP> <SCRATCH> <PROJECT>"
+
+STAGE=""          # working dir for the run (scrub temp files, the new generation before it is staged)
+NEWDIR=""         # the new generation, staged beside the target; renamed in when complete
+OLDHOLD=""        # for an in-place run: a dir that holds the old generation as OLDHOLD/prev
+DEST=""           # the target dir
+MAP_PAIRS=""      # extra prefix<TAB>placeholder lines (see add_map)
 SELFTEST_TMP=""
-cleanup() { [ -n "$STAGE" ] && rm -rf -- "$STAGE"; return 0; }
+
+# cleanup: remove every temp dir. A run stopped between the two renames of an in-place
+# swap (the old generation is in OLDHOLD/prev and the target is missing) puts the old
+# generation back first, and keeps its hold dir if it cannot.
+cleanup() {
+  if [ -n "$OLDHOLD" ] && [ -d "$OLDHOLD/prev" ] && [ ! -e "$DEST" ]; then
+    mv -- "$OLDHOLD/prev" "$DEST" \
+      || printf '%s: could not put the previous generation back; it is in %s\n' "$PROG" "$OLDHOLD" >&2
+  fi
+  [ -z "$STAGE" ] || rm -rf -- "$STAGE"
+  [ -z "$NEWDIR" ] || rm -rf -- "$NEWDIR"
+  if [ -n "$OLDHOLD" ] && { [ ! -e "$OLDHOLD/prev" ] || [ -e "$DEST" ]; }; then rm -rf -- "$OLDHOLD"; fi
+  return 0
+}
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # ---------------------------------------------------------------------------
 # Scrubbing: paths, then ids.
@@ -94,12 +135,43 @@ HEXC='[0-9a-fA-F]'
 UUID_RE="${HEXC}{8}-${HEXC}{4}-${HEXC}{4}-${HEXC}{4}-${HEXC}{12}"
 ID_RE="${UUID_RE}|ses_[A-Za-z0-9]{12,}|a[0-9a-f]{16}"
 
+# add_map <PREFIX=PLACEHOLDER>: record one extra prefix. Refuses on any doubt, and
+# never repeats a prefix in a message (a private path must not reach a log).
+add_map() {
+  local pair="$1" prefix ph
+  case "$pair" in *=*) ;; *) die "--map: expected PREFIX=PLACEHOLDER" ;; esac
+  prefix="${pair%%=*}"; ph="${pair#*=}"
+  while :; do case "$prefix" in ?*/) prefix="${prefix%/}" ;; *) break ;; esac; done
+  case "$prefix" in /?*) ;; *) die "--map: the prefix must be an absolute path other than /" ;; esac
+  case "$prefix" in *[!A-Za-z0-9_./-]*) die "--map: a prefix may hold only letters, digits and the characters _ . / -" ;; esac
+  case "$prefix/" in */../*|*/./*|*//*) die "--map: a prefix may have no empty, . or .. component" ;; esac
+  case " $SANITIZER_PLACEHOLDERS " in *" $ph "*) ;; *) die "--map: the placeholder must be one of: $SANITIZER_PLACEHOLDERS" ;; esac
+  MAP_PAIRS="${MAP_PAIRS}${prefix}"$'\t'"${ph}"$'\n'
+}
+
+load_env_maps() {
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    add_map "$line"
+  done <<< "${CANARY_SANITIZE_MAP:-}"
+}
+
 # The path rules live in a sed script written once per run. The bracketed
 # letters ([s], [r], [m]...) keep this file itself clear of the literal prefixes
 # that hack/canary/leakcheck.sh looks for.
 write_path_rules() {
-  local rules="$1" user
-  cat > "$rules" <<'EOF'
+  local rules="$1" user prefix ph esc
+  : > "$rules"
+  # Extra prefixes first, longest first, at path-component boundaries.
+  while IFS=$'\t' read -r prefix ph; do
+    [ -n "$prefix" ] || continue
+    esc="${prefix//./\\.}"
+    # Twice: the boundary character after one occurrence is also the one before the next.
+    printf 's#(^|[^A-Za-z0-9_./-])%s([^A-Za-z0-9_.-]|$)#\\1%s\\2#g\n' "$esc" "$ph" >> "$rules"
+    printf 's#(^|[^A-Za-z0-9_./-])%s([^A-Za-z0-9_.-]|$)#\\1%s\\2#g\n' "$esc" "$ph" >> "$rules"
+  done < <(printf '%s' "$MAP_PAIRS" | awk -F'\t' '{ print length($1) "\t" $0 }' | LC_ALL=C sort -rn | cut -f2-)
+  cat >> "$rules" <<'EOF'
 s#/\.claude/projects/[^/[:space:]"']+#/.claude/projects/<PROJECT>#g
 s#(/p[r]ivate)?/t[m]p/claude-[0-9]+/[^[:space:]"']*/scratchpad#<SCRATCH>#g
 s#(/p[r]ivate)?/v[a]r/folders/[^/[:space:]"']+/[^/[:space:]"']+/T#<TMP>#g
@@ -314,6 +386,7 @@ run_manifest() {
   jq -e '[.files[] | (.keep // [])[] | (.cites // []) | length] | all(. > 0)' "$manifest" >/dev/null \
     || die "$manifest: a kept item has no cites"
 
+  DEST="$out"
   STAGE="$(mktemp -d "${TMPDIR:-/tmp}/canary-sanitize.XXXXXX")"
   MAP="$STAGE/map.tsv"; : > "$MAP"
   RULES="$STAGE/path.sed"; write_path_rules "$RULES"
@@ -373,20 +446,40 @@ run_manifest() {
     i=$((i + 1))
   done
 
-  # Publish: a new dir in one move, or file by file into the findings dir.
-  if [ "$out" = "$find" ]; then
-    ( cd -- "$STAGE/out" && find . -type f -print ) | while IFS= read -r f; do
-      mkdir -p "$find/$(dirname -- "$f")"
-      mv -f -- "$STAGE/out/$f" "$find/$f"
-    done
+  publish "$find" "$out" "$manifest"
+  printf '%s: %s file(s) written%s\n' "$PROG" "$count" "$([ -z "$MAP_PAIRS" ] || printf ' (extra prefixes replaced; values not shown)')"
+}
+
+# publish <findings-dir> <target> <manifest>: all or nothing. The new generation is
+# built in a dir beside the target (same filesystem, so every step is a rename), with
+# manifest.json and findings.md carried over, then:
+#   new target       renamed into place;
+#   in-place run     the old dir is renamed aside, the new one renamed in, the old one
+#                    removed. Any failure between the two renames puts the old one back
+#                    (cleanup), so the target is never left missing or half-written.
+# A file the manifest does not produce is not carried over: it is gone.
+publish() {
+  local find="$1" target="$2" manifest="$3" parent base mode
+  parent="$(dirname -- "$target")"; base="$(basename -- "$target")"
+  mkdir -p -- "$parent"
+  NEWDIR="$(mktemp -d "$parent/.$base.new.XXXXXX")"
+  mode="$(printf '%o' $(( 0777 & ~0$(umask) )))"
+  chmod -- "$mode" "$NEWDIR"
+  cp -R -- "$STAGE/out/." "$NEWDIR/"
+  cp -p -- "$manifest" "$NEWDIR/manifest.json"
+  [ ! -f "$find/findings.md" ] || cp -p -- "$find/findings.md" "$NEWDIR/findings.md"
+  if [ "$target" = "$find" ]; then
+    OLDHOLD="$(mktemp -d "$parent/.$base.old.XXXXXX")"
+    mv -- "$target" "$OLDHOLD/prev"
+    if [ "${CANARY_SANITIZE_FAULT:-}" = swap ]; then die "fault injected between the two renames (selftest hook)"; fi
+    mv -- "$NEWDIR" "$target"
+    NEWDIR=""
+    rm -rf -- "$OLDHOLD"; OLDHOLD=""
   else
-    [ ! -e "$out" ] || die "$out already exists"
-    cp -- "$manifest" "$STAGE/out/manifest.json"
-    [ ! -f "$find/findings.md" ] || cp -- "$find/findings.md" "$STAGE/out/findings.md"
-    mkdir -p "$(dirname -- "$out")"
-    mv -- "$STAGE/out" "$out"
+    [ ! -e "$target" ] || die "$target already exists"
+    mv -- "$NEWDIR" "$target"
+    NEWDIR=""
   fi
-  printf '%s: %s file(s) written\n' "$PROG" "$count"
 }
 
 # ---------------------------------------------------------------------------
@@ -427,16 +520,34 @@ check_findings() {
       grep -qF -- "$line" "$fm" || { printf 'check: findings.md does not quote the line of %s: %s\n' "$dst" "$(printf '%s' "$line" | cut -c1-60)" >&2; bad=1; }
     done < "$find/$dst"
   done < <(jq -r '.files[] | select((.keep // []) | any(.cites | index("commands"))) | .dst' "$manifest")
+  # The dir holds nothing the manifest does not produce (findings.md and manifest.json
+  # aside): a stale file would be evidence no entry cites.
+  local want_f have_f want_d have_d extra
+  want_f="$(jq -r '.files[].dst, "findings.md", "manifest.json"' "$manifest" | LC_ALL=C sort -u)"
+  have_f="$( cd -- "$find" && find . ! -type d -print | sed 's#^\./##' | LC_ALL=C sort -u )"
+  extra="$(printf '%s\n' "$have_f" | grep -v '^$' | grep -vxF -f <(printf '%s\n' "$want_f") || true)"
+  if [ -n "$extra" ]; then
+    while IFS= read -r line; do printf 'check: %s is not produced by manifest.json (stale; regenerate in place to remove it)\n' "$line" >&2; done <<< "$extra"
+    bad=1
+  fi
+  want_d="$(jq -r '.files[].dst' "$manifest" | awk '{ n = split($0, a, "/"); p = ""; for (i = 1; i < n; i++) { p = p (i > 1 ? "/" : "") a[i]; print p } }' | LC_ALL=C sort -u)"
+  have_d="$( cd -- "$find" && find . -mindepth 1 -type d -print | sed 's#^\./##' | LC_ALL=C sort -u )"
+  extra="$(printf '%s\n' "$have_d" | grep -v '^$' | grep -vxF -f <(printf '%s\n' "$want_d" | grep -v '^$' || printf '\n') || true)"
+  if [ -n "$extra" ]; then
+    while IFS= read -r line; do printf 'check: dir %s holds no file the manifest produces (stale)\n' "$line" >&2; done <<< "$extra"
+    bad=1
+  fi
   [ "$bad" -eq 0 ] || return 1
-  printf 'check: findings.md cites every kept item (%s) of %s\n' "$(jq '[.files[] | (.keep // [])[]] | length' "$manifest")" "$find"
+  printf 'check: findings.md cites every kept item (%s) of %s, and the dir holds nothing else\n' "$(jq '[.files[] | (.keep // [])[]] | length' "$manifest")" "$find"
 }
 
 # ---------------------------------------------------------------------------
 # --selftest: a synthetic sample of the new layout, built here and thrown away.
 
 selftest() {
-  local t raw find out1 out2 uuid7 uuid4 agent home k_bi k_ca k_git rc=0
+  local t raw find out1 out2 uuid7 uuid4 agent home k_bi k_ca k_git rc=0 SUT="${CANARY_SELFTEST_SUT:-$SELF}"
   fails=0
+  [ -f "$SUT" ] || die "no such script under test: $SUT"
   t="$(mktemp -d "${TMPDIR:-/tmp}/canary-sanitize-selftest.XXXXXX")"
   SELFTEST_TMP="$t"
   # CANARY_SELFTEST_KEEP=1 keeps the sample dir for inspection.
@@ -498,8 +609,8 @@ cd <HOME>/proj && tool --id UUID-1 --home <HOME>/x
 - `run/fired.log`: all lines (`.*`)
 EOF
   out1="$t/out1"; out2="$t/out2"
-  if ! bash "$SELF" --out "$out1" "$raw" "$find" > "$t/run1.txt" 2>&1; then cat "$t/run1.txt" >&2; die "selftest: the sanitizer failed on the sample"; fi
-  bash "$SELF" --out "$out2" "$raw" "$find" > /dev/null 2>&1 || die "selftest: second run failed"
+  if ! bash "$SUT" --out "$out1" "$raw" "$find" > "$t/run1.txt" 2>&1; then cat "$t/run1.txt" >&2; die "selftest: the sanitizer failed on the sample"; fi
+  bash "$SUT" --out "$out2" "$raw" "$find" > /dev/null 2>&1 || die "selftest: second run failed"
   cat "$t/run1.txt" | head -12
 
   local P="$out1/run/payload.SessionStart.1.4242.json" L="$out1/run/line1.SessionStart.1.4242.jsonl" E="$out1/run/env.SessionStart.1.4242.txt"
@@ -519,14 +630,91 @@ EOF
   expect_eq "envnames keeps the matching names, sorted" "$(paste -sd, "$out1/run/envnames.SessionStart.1.4242.txt")" "COPILOT_CLI,COPILOT_HOME"
   expect_eq "ISO fired.log passes through" "$(head -n 1 "$out1/run/fired.log")" "2026-11-20T10:00:01Z SessionStart"
   expect_eq "command line: home paths and id replaced" "$(cat "$out1/run/command.txt")" "cd <HOME>/proj && tool --id UUID-1 --home <HOME>/x"
-  expect_ok "--check: findings.md cites every kept item" bash "$SELF" --check "$out1"
+  expect_ok "--check: findings.md cites every kept item" bash "$SUT" --check "$out1"
   if [ -f "$SELF_DIR/leakcheck.sh" ]; then
     expect_ok "leakcheck passes on the sanitized sample" bash "$SELF_DIR/leakcheck.sh" --summary "$out1"
     bash "$SELF_DIR/leakcheck.sh" --summary "$raw" > /dev/null 2>&1 || rc=$?
     expect_eq "leakcheck fails on the raw sample" "$([ "$rc" -ne 0 ] && echo yes || echo no)" yes
   fi
+  selftest_regen "$t" "$raw" "$find" "$out1" "$SUT"
+  selftest_map "$t" "$SUT"
+  expect_ok "leakcheck accepts every placeholder this script emits" selftest_placeholders
   [ "$fails" -eq 0 ] || die "selftest failed"
   printf '%s: selftest passed\n' "$PROG"
+}
+
+selftest_placeholders() {
+  local ph all
+  all="$(bash "$SELF_DIR/leakcheck.sh" --placeholders)"
+  for ph in $SANITIZER_PLACEHOLDERS; do printf '%s\n' "$all" | grep -qxF -- "$ph" || return 1; done
+}
+
+# selftest_regen <tmp> <raw> <findings> <good-out> <sut>: in-place regeneration is all or
+# nothing, drops files no entry produces, and --check refuses a dir that holds one.
+selftest_regen() {
+  local t="$1" raw="$2" find="$3" good="$4" sut="$5" ip="$1/inplace" rb="$1/rollback" ck="$1/chk" bad="$1/badentry" rc left
+  mkdir -p "$ip/run" "$ip/stale-dir"
+  cp -p -- "$find/manifest.json" "$find/findings.md" "$ip/"
+  printf 'old\n' > "$ip/run/payload.old.json"; printf 'x\n' > "$ip/stale-dir/x.txt"; printf 'y\n' > "$ip/stale-top.txt"
+  expect_ok "in-place run succeeds" bash "$sut" "$raw" "$ip"
+  expect_ok "in-place run: files no entry produces are gone, the rest equals the --out run" diff -r "$good" "$ip"
+  left="$(find "$t" -maxdepth 1 \( -name '.inplace.new.*' -o -name '.inplace.old.*' \) | wc -l | tr -d ' ')"
+  expect_eq "in-place run leaves no staging or hold dir beside the target" "$left" 0
+
+  # A failure between the two renames puts the old generation back, byte for byte.
+  cp -R -- "$ip" "$rb"; printf 'extra\n' > "$rb/stale-top.txt"; cp -R -- "$rb" "$t/rollback.ref"
+  rc=0; CANARY_SANITIZE_FAULT=swap bash "$sut" "$raw" "$rb" > /dev/null 2>&1 || rc=$?
+  expect_eq "a failure between the two renames makes the run fail" "$([ "$rc" -ne 0 ] && echo yes || echo no)" yes
+  expect_ok "... and the old generation is back, unchanged" diff -r "$t/rollback.ref" "$rb"
+  left="$(find "$t" -maxdepth 1 \( -name '.rollback.new.*' -o -name '.rollback.old.*' \) | wc -l | tr -d ' ')"
+  expect_eq "... and no staging or hold dir is left" "$left" 0
+
+  # A failing entry stops before anything is replaced.
+  cp -R -- "$ip" "$bad"; cp -R -- "$bad" "$t/badentry.ref"
+  jq '.files[0].src = "run/no-such-file"' "$bad/manifest.json" > "$bad/m.tmp" && mv -- "$bad/m.tmp" "$bad/manifest.json"
+  cp -R -- "$bad" "$t/badentry.ref2"
+  rc=0; bash "$sut" "$raw" "$bad" > /dev/null 2>&1 || rc=$?
+  expect_eq "an entry that fails makes the run fail" "$([ "$rc" -ne 0 ] && echo yes || echo no)" yes
+  expect_ok "... and the dir is untouched" diff -r "$t/badentry.ref2" "$bad"
+
+  # --check: a dir with a stale file or dir fails, the clean one passes.
+  cp -R -- "$good" "$ck"
+  expect_ok "--check passes on a dir that holds only what the manifest produces" bash "$sut" --check "$ck"
+  printf 'x\n' > "$ck/run/stale.txt"
+  expect_fail "--check fails on a file the manifest does not produce" bash "$sut" --check "$ck"
+  rm -f -- "$ck/run/stale.txt"; mkdir -p "$ck/empty-stale-dir"
+  expect_fail "--check fails on a dir that holds no produced file" bash "$sut" --check "$ck"
+}
+
+# selftest_map <tmp> <sut>: extra prefixes come from --map or CANARY_SANITIZE_MAP only,
+# replace a private root at component boundaries (also next to each other), and are
+# never echoed; a private root left unmapped is caught by leakcheck's abs-path class.
+selftest_map() {
+  local t="$1" sut="$2" priv mraw="$1/mraw" mfind="$1/mfind" want rc
+  priv="/s""rv/priv-builds"
+  mkdir -p "$mraw/run" "$mfind"
+  printf 'env TMPDIR=%s/work build\nPATH=%s/bin:%s/bin2:/usr/bin tool\nunrelated %s-other /x%s/y\n' "$priv" "$priv" "$priv" "$priv" "$priv" > "$mraw/run/command.txt"
+  cat > "$mfind/manifest.json" <<'EOF'
+{ "harness": "selftest", "version": "0",
+  "files": [ { "src": "run/command.txt", "dst": "run/command.txt", "kind": "text",
+               "keep": [ { "item": "^env |^PATH=", "cites": ["commands"] } ] } ] }
+EOF
+  printf '## Commands\n```\nenv TMPDIR=<PROJECT>/work build\nPATH=<PROJECT>/bin:<PROJECT>/bin2:/usr/bin tool\n```\n' > "$mfind/findings.md"
+  want="$(printf 'env TMPDIR=<PROJECT>/work build\nPATH=<PROJECT>/bin:<PROJECT>/bin2:/usr/bin tool')"
+
+  bash "$sut" --out "$t/m-none" "$mraw" "$mfind" > /dev/null 2>&1 || true
+  expect_fail "without a map the private root survives and leakcheck's abs-path class catches it" bash "$SELF_DIR/leakcheck.sh" --summary "$t/m-none"
+  rc=0; bash "$sut" --out "$t/m-opt" --map "$priv=<PROJECT>" "$mraw" "$mfind" > "$t/m-opt.log" 2>&1 || rc=$?
+  expect_eq "--map: the run succeeds" "$rc" 0
+  expect_eq "--map: the private root becomes the placeholder, also in a chain" "$(cat "$t/m-opt/run/command.txt" 2>/dev/null)" "$want"
+  expect_ok "--map: the sanitized dir passes leakcheck" bash "$SELF_DIR/leakcheck.sh" --summary "$t/m-opt"
+  expect_eq "--map: the sanitizer never prints the prefix" "$(grep -cF -- "$priv" "$t/m-opt.log" || true)" 0
+  rc=0; CANARY_SANITIZE_MAP="$priv=<PROJECT>" bash "$sut" --out "$t/m-env" "$mraw" "$mfind" > /dev/null 2>&1 || rc=$?
+  expect_eq "CANARY_SANITIZE_MAP: the same result" "$([ "$rc" -eq 0 ] && cat "$t/m-env/run/command.txt" 2>/dev/null)" "$want"
+  expect_fail "--map refuses a relative prefix" bash "$sut" --out "$t/m-bad1" --map "relative/dir=<HOME>" "$mraw" "$mfind"
+  expect_fail "--map refuses a placeholder this script does not emit" bash "$sut" --out "$t/m-bad2" --map "/x=<BOGUS>" "$mraw" "$mfind"
+  expect_fail "--map refuses a .. component" bash "$sut" --out "$t/m-bad3" --map "/a/../b=<HOME>" "$mraw" "$mfind"
+  expect_fail "--map without a value is a usage error" bash "$sut" --map
 }
 
 expect_eq() { # expect_eq <message> <actual> <expected>
@@ -535,6 +723,10 @@ expect_eq() { # expect_eq <message> <actual> <expected>
 expect_ok() { # expect_ok <message> <command...>
   local msg="$1"; shift
   if "$@" > /dev/null 2>&1; then printf 'PASS  %s\n' "$msg"; else printf 'FAIL  %s\n' "$msg"; fails=1; fi
+}
+expect_fail() { # expect_fail <message> <command...>: the command must exit non-zero
+  local msg="$1"; shift
+  if "$@" > /dev/null 2>&1; then printf 'FAIL  %s\n' "$msg"; fails=1; else printf 'PASS  %s\n' "$msg"; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -546,17 +738,26 @@ main() {
   case "${1:-}" in
     --selftest) selftest; return ;;
     --check) [ $# -eq 2 ] || usage; check_findings "$2"; return ;;
-    --out) [ $# -ge 4 ] || usage; out="$2"; shift 2 ;;
     -h|--help) usage ;;
   esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out) [ $# -ge 2 ] || usage; out="$2"; shift 2 ;;
+      --map) [ $# -ge 2 ] || usage; add_map "$2"; shift 2 ;;
+      --) shift; break ;;
+      -*) printf '%s: unknown option %s\n' "$PROG" "$1" >&2; usage ;;
+      *) break ;;
+    esac
+  done
   [ $# -eq 2 ] || usage
+  load_env_maps
   raw="$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P)" || die "no such raw dir: $1"
   find="$(CDPATH='' cd -- "$2" 2>/dev/null && pwd -P)" || die "no such findings dir: $2"
   case "$raw/" in "$find"/*) die "RAW_DIR is inside FINDINGS_DIR" ;; esac
   case "$find/" in "$raw"/*) die "FINDINGS_DIR is inside RAW_DIR" ;; esac
   if [ -z "$out" ]; then out="$find"; else
     [ ! -e "$out" ] || die "$out already exists"
-    mkdir -p "$(dirname -- "$out")"
+    mkdir -p -- "$(dirname -- "$out")"
     out="$(CDPATH='' cd -- "$(dirname -- "$out")" && pwd -P)/$(basename -- "$out")"
   fi
   run_manifest "$raw" "$find" "$out"

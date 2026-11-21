@@ -433,7 +433,7 @@
    "kind": "envnames",
    "keep": [
     {
-     "item": "^(COPILOT_|CLAUDE_|DIRECTOR_)",
+     "item": "^(CLAUDE|CODEX|OPENCODE|COPILOT|GITHUB_COPILOT|DIRECTOR|ANTHROPIC|OPENAI)",
      "cites": [
       "O-CP3"
      ]

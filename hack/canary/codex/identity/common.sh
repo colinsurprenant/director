@@ -14,7 +14,11 @@
 #     a hooks.json wired to the logger, and a config.toml (model, effort, the
 #     scratch workspace marked trusted). The real ~/.codex is only read (auth.json),
 #     never written, and nothing is ever copied back;
-#   - env -i with HOME, PATH, USER, TERM, DIRECTOR_DISABLE=1 and CODEX_HOME;
+#   - env -i with HOME, PATH, USER, TERM, DIRECTOR_DISABLE=1, CODEX_HOME and
+#     CANARY_RESULTS_DIR (cdx_launch, the one place a launch environment is
+#     built: every run and interactive launch goes through it). The one
+#     exception is m-service.sh's service and client, where DIRECTOR_DISABLE is a
+#     variable under test and is set per arm;
 #   - hook trust bypassed with --dangerously-bypass-hook-trust, the way
 #     codex/probe.sh does (its header explains why that is safe here: the only
 #     hooks in the scratch home are the logger). The trust gate itself is not
@@ -23,6 +27,10 @@
 #   - an EXIT/INT/TERM/HUP trap compares the auth copy with the real file
 #     (reporting any difference, which can happen when codex rotates a token),
 #     then removes the scratch home.
+#   - the output dir has no ".." component and is outside every git work tree. A
+#     capture dir (<out>/<name>) is one safe path component, new or empty (a
+#     reused dir would mix two runs: the logger appends), and is rechecked
+#     outside git once created. <out> may hold any number of other captures.
 
 [ -n "${CDX_COMMON_LOADED:-}" ] && return 0
 CDX_COMMON_LOADED=1
@@ -46,6 +54,10 @@ CDX_DRY=0
 cdx_log() { printf '[identity] %s\n' "$*" >&2; }
 cdx_die() { printf '[identity] ERROR: %s\n' "$*" >&2; exit "${2:-1}"; }
 
+# cdx_val <argc> <option>: an option that takes a value needs one more argument.
+# Call it as `cdx_val "$#" "$1"` before reading "$2" and shifting two.
+cdx_val() { [ "$1" -ge 2 ] || cdx_die "$2 needs a value (try --help)" 2; }
+
 # cdx_safe_path <path> <label>: paths end up inside a hooks.json command string.
 cdx_safe_path() {
   case "$1" in
@@ -61,18 +73,35 @@ cdx_need() {
   for c in "$@"; do canary_have "$c" || cdx_die "needs '$c' on PATH"; done
 }
 
-# cdx_prepare_out <dir>: absolute, outside git, created, private; sets CDX_OUT.
+# cdx_prepare_out <dir>: absolute without a ".." component, outside git, created,
+# private; sets CDX_OUT.
 cdx_prepare_out() {
   case "$1" in
     /*) : ;;
     *) cdx_die "--out must be an absolute path (got '$1')" ;;
   esac
+  canary_no_dotdot "$1" "--out" || exit 1
   cdx_safe_path "$1" "--out"
   canary_require_outside_git "$1" "--out" || exit 1
   mkdir -p -- "$1" || cdx_die "cannot create $1"
   chmod 700 "$1" 2>/dev/null || true
   CDX_OUT="$(cdx_abs_dir "$1")" || cdx_die "cannot resolve $1"
   canary_require_outside_git "$CDX_OUT" "--out (resolved)" || exit 1
+}
+
+# cdx_check_capture <name> <what>: <name> must be one safe path component, and
+# <out>/<name> a new or empty dir (not a symlink). Creates nothing.
+cdx_check_capture() { canary_check_capture_dir "$CDX_OUT" "$1" "$2" || exit 1; }
+
+# cdx_new_capture <name> <what>: create <out>/<name> (private, rechecked outside
+# git after creation).
+cdx_new_capture() { canary_make_capture_dir "$CDX_OUT" "$1" "$2" >/dev/null || exit 1; }
+
+# cdx_preflight <name>...: check every capture dir a script is about to use,
+# before the scratch home is made and before the first run.
+cdx_preflight() {
+  local a
+  for a in "$@"; do cdx_check_capture "$a" "capture"; done
 }
 
 # cdx_own_tmp <path> <prefix> [<tmpdir>]: true when <path> is a direct child of
@@ -99,7 +128,10 @@ cdx_cleanup() {
         note="auth copy DIFFERS from the real auth.json at exit (codex rotated the token in the copy; the real file was not touched and nothing is copied back)"
       fi
       cdx_log "$note"
-      [ -n "$CDX_OUT" ] && [ -d "$CDX_OUT" ] && printf '%s\n' "$note" >>"$CDX_OUT/auth-check.txt"
+      # a dry run launched nothing, so it leaves no note in --out
+      if [ "$CDX_DRY" != 1 ] && [ -n "$CDX_OUT" ] && [ -d "$CDX_OUT" ] && canary_plain_target "$CDX_OUT/auth-check.txt" "auth check file"; then
+        printf '%s\n' "$note" >>"$CDX_OUT/auth-check.txt"
+      fi
     fi
     if cdx_own_tmp "$CDX_HOME_DIR" canary-codex-identity-home; then
       rm -rf -- "$CDX_HOME_DIR"
@@ -118,8 +150,10 @@ cdx_cleanup() {
 }
 
 # cdx_render_hooks <file>: hooks.json wiring every event to the logger, with the
-# --line1 argument.
+# --line1 argument. The command strings are parsed by a shell, so the logger's dir
+# must be a plain path.
 cdx_render_hooks() {
+  cdx_safe_path "$HOOKS_DIR" "hooks dir"
   jq -n --arg l "$HOOKS_DIR/logger.sh" --arg evs "$CDX_EVENTS" '
     ($evs | split(" "))
     | map({key: ., value: [{matcher: "", hooks: [{type: "command",
@@ -174,38 +208,50 @@ cdx_check_flags() {
   done
 }
 
-# cdx_note <arm-dir> <cwd> <args...>: command.txt, before the run.
-cdx_note() {
-  local d="$1" cwd="$2"
+# cdx_launch <term> <results-dir> <cmd>...: run a command in the clean launch
+# environment: env -i with HOME, PATH, USER, TERM, DIRECTOR_DISABLE=1, CODEX_HOME
+# (the scratch home) and CANARY_RESULTS_DIR, and nothing else. cdx_run and
+# cdx_interactive both go through here, so the mute cannot be left off one of them;
+# cdx_note records this same environment.
+cdx_launch() {
+  local term="$1" res="$2"
   shift 2
+  env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM="$term" DIRECTOR_DISABLE=1 \
+    CODEX_HOME="$CDX_HOME_DIR" CANARY_RESULTS_DIR="$res" "$@"
+}
+
+# cdx_note <arm-dir> <cwd> <term> <args...>: command.txt, before the run.
+cdx_note() {
+  local d="$1" cwd="$2" term="$3"
+  shift 3
   {
     printf 'codex_version: %s\n' "$CODEX_VERSION"
     printf 'cwd: %s\n' "$cwd"
-    printf 'command: env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s codex' "$d"
+    printf 'command: env -i HOME=$HOME PATH=$PATH USER=$USER TERM=%s DIRECTOR_DISABLE=1 CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s codex' "$term" "$d"
     printf ' %q' "$@"
     printf '\n'
   } >"$d/command.txt"
 }
 
 # cdx_run <arm> <cwd> <codex args...>: a non-interactive run, stdin closed (codex
-# exec also reads stdin: an inherited open stdin would stall it), 300 s cap.
+# exec also reads stdin: an inherited open stdin would stall it), 300 s cap. The
+# capture dir <out>/<arm> must be new or empty (refused even under --dry-run).
 cdx_run() {
   local arm="$1" cwd="$2" d rc to=()
   shift 2
+  cdx_check_capture "$arm" "capture"
   d="$CDX_OUT/$arm"
   if [ "$CDX_DRY" = 1 ]; then
-    printf 'dry-run: (cd %s) codex' "$cwd"; printf ' %q' "$@"; printf '\n'
+    printf 'dry-run: (cd %s) env -i HOME PATH USER TERM=xterm DIRECTOR_DISABLE=1 CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s codex' "$cwd" "$d"; printf ' %q' "$@"; printf '\n'
     return 0
   fi
-  mkdir -p -- "$d"
-  cdx_note "$d" "$cwd" "$@"
+  cdx_new_capture "$arm" "capture"
+  cdx_note "$d" "$cwd" xterm "$@"
   if canary_have timeout; then to=(timeout 300); elif canary_have gtimeout; then to=(gtimeout 300); fi
   cdx_log "run $arm (cwd $cwd)"
   (
     CDPATH= cd -- "$cwd" || exit 97
-    env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM=xterm DIRECTOR_DISABLE=1 \
-      CODEX_HOME="$CDX_HOME_DIR" CANARY_RESULTS_DIR="$d" \
-      ${to[@]+"${to[@]}"} codex "$@"
+    cdx_launch xterm "$d" ${to[@]+"${to[@]}"} codex "$@"
   ) </dev/null >"$d/stdout.txt" 2>"$d/stderr.txt"
   rc=$?
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"
@@ -220,39 +266,34 @@ cdx_rollout_id() {
 }
 
 # cdx_hook_thread <arm-dir>: the rollout-file thread id named by the first
-# SessionStart payload's transcript_path; falls back to its session_id.
+# SessionStart payload's transcript_path (first by <n>, then pid); falls back to
+# its session_id.
 cdx_hook_thread() {
   local f tp
-  for f in "$1"/payload.SessionStart.*.json; do
-    [ -f "$f" ] || continue
-    tp="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
-    if [ -n "$tp" ]; then cdx_rollout_id "$tp"; else jq -r '.session_id // empty' "$f"; fi
-    return 0
-  done
+  f="$(canary_nth_payload "$1" SessionStart 1)"
+  [ -n "$f" ] || return 0
+  tp="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
+  if [ -n "$tp" ]; then cdx_rollout_id "$tp"; else jq -r '.session_id // empty' "$f"; fi
 }
 
 # cdx_interactive <arm> <cwd> <codex args...>: an interactive run in the
-# foreground of the caller's terminal (a person types). Hooks log to <out>/<arm>.
-# CDX_EXTRA_ENV (an array of VAR=val) adds variables to the clean environment.
-CDX_EXTRA_ENV=()
+# foreground of the caller's terminal (a person types). Hooks log to <out>/<arm>,
+# which must be new or empty (refused even under --dry-run).
 cdx_interactive() {
-  local arm="$1" cwd="$2" d rc
+  local arm="$1" cwd="$2" d rc term="${TERM:-xterm}"
   shift 2
+  cdx_check_capture "$arm" "capture"
   d="$CDX_OUT/$arm"
-  [ -e "$d/fired.log" ] && cdx_die "$d already holds a capture; pick another --label"
   if [ "$CDX_DRY" = 1 ]; then
-    printf 'dry-run: (cd %s) codex' "$cwd"; printf ' %q' "$@"; printf '\n'
+    printf 'dry-run: (cd %s) env -i HOME PATH USER TERM=%s DIRECTOR_DISABLE=1 CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s codex' "$cwd" "$term" "$d"; printf ' %q' "$@"; printf '\n'
     return 0
   fi
-  mkdir -p -- "$d"
-  cdx_note "$d" "$cwd" "$@"
+  cdx_new_capture "$arm" "capture"
+  cdx_note "$d" "$cwd" "$term" "$@"
   cdx_log "start $arm (interactive, cwd $cwd): exit Codex when done"
   (
     CDPATH= cd -- "$cwd" || exit 97
-    env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM="${TERM:-xterm}" \
-      CODEX_HOME="$CDX_HOME_DIR" CANARY_RESULTS_DIR="$d" \
-      ${CDX_EXTRA_ENV[@]+"${CDX_EXTRA_ENV[@]}"} \
-      codex "$@"
+    cdx_launch "$term" "$d" codex "$@"
   )
   rc=$?
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"

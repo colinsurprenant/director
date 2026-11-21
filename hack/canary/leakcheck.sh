@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # leakcheck.sh: fail when a file under hack/canary (name or content) carries
-# something that must not reach the public repo: home and temp paths, session,
-# thread and agent ids, emails, credentials, model and agent names, Codex line-1
-# account fields. It is the safety net behind hack/canary/sanitize.sh.
+# something that must not reach the public repo: home and temp paths, unknown
+# absolute paths, session, thread and agent ids, emails, credentials, model and
+# agent names, Codex line-1 account fields. It is the safety net behind
+# hack/canary/sanitize.sh.
 #
 # Usage:
 #   leakcheck.sh [--summary] [--allow FILE] PATH...
@@ -14,9 +15,13 @@
 #       path with a findings/ part) get every class; other files (scripts and
 #       prose, which name paths, a default model or an auth file on purpose) skip
 #       the path classes, credential-assign, model-name and agent-name.
+#   leakcheck.sh --placeholders
+#       Print the named placeholders the abs-path class accepts, one per line.
 #   leakcheck.sh --selftest
-#       Build one positive per class plus a clean sample in a temp dir (never
-#       committed), run the check on it and report each class.
+#       Build one positive per class and per form, plus a clean sample, in a temp
+#       dir (never committed), run the check on it and report each case.
+#       CANARY_SELFTEST_SUT=<path to another copy of this script> runs the same
+#       cases against that copy (to show that a case fails on an older version).
 #
 # Output: one "FILE:LINE: class" line per hit (FILE:name: for a file name), never
 # the matched text, then per-class counts; --summary prints only the counts.
@@ -33,12 +38,33 @@
 #   credential-assign                  NAME=value where NAME says token, key, secret...
 #   line1-key                          the Codex line-1 keys that hold instructions and accounts,
 #                                      with a value other than "<redacted>"
-#   model-name agent-name              model aliases and ids; agent_type-style keys with a value
+#   model-name                         a model alias or id (haiku, sonnet, opus, claude-*, gpt-N,
+#                                      big-pickle) anywhere, and the value of --model V,
+#                                      --model=V, -m V, --fallback-model V, -c/--config model=V,
+#                                      NAME_MODEL=V and the JSON keys model, modelID, providerID,
+#                                      model_provider
+#   agent-name                         the value of --agent V, --agent=V, prose "subagent_type V"
+#                                      and the JSON keys agent_type, subagent_type, agent_name,
+#                                      agentName, agent_nickname, agent_role, agent
+#   abs-path                           evidence files only. Split every whitespace- or
+#                                      quote-delimited token on ":" into elements. An element
+#                                      that starts with "/" is a hit unless it starts, at a path
+#                                      component boundary, with one of the public system roots
+#                                      below; an element that starts with <NAME>/ is a hit unless
+#                                      <NAME> is one of the named placeholders below; any ".."
+#                                      component in any element is a hit. So an unknown root
+#                                      (a private build dir), a ":"-list hiding one, /usrdata/x
+#                                      (not under /usr) and /usr/../srv/x all hit.
 #
-# Allow file (hack/canary/leakcheck.allow): "<literal><TAB><entry>" lines. A hit
-# whose matched text contains the literal is let through; the entry names the
-# findings.md entry (an O-label) or "commands" (the sanitized command lines)
-# that cites it, and must exist in a committed identity findings.md.
+# Allow file (hack/canary/leakcheck.allow): "<literal><TAB><entry>" lines. The entry
+# names the findings.md entry (an O-label) or "commands" (the sanitized command lines)
+# that cites the literal, and must exist in a committed identity findings.md. The
+# contract is exact match, and only for the model-name and agent-name classes: a hit
+# is let through only when its value (the whole model or agent name: the option or
+# key value, or for a bare alias the whole token around it, never a substring of a
+# longer name or of the line) equals the literal. haiku@corp.example still hits the
+# email class and general-purpose-private still hits agent-name, because neither
+# equals an allowed literal. abs-path has no allow: a path is scrubbed, never allowed.
 
 set -euo pipefail
 unset CDPATH
@@ -55,8 +81,14 @@ WORK=""
 cleanup() { [ -n "$WORK" ] && rm -rf -- "$WORK"; return 0; }
 trap cleanup EXIT
 
-# class@@scope@@grep flags@@ERE. Scope "evidence" classes are skipped for non-evidence files in the default scan.
-CLASSES='
+# A character of a model or agent name token, and the shapes of a value after an option.
+T='A-Za-z0-9_./:@+-'
+VAL="[A-Za-z0-9_][$T]*"
+Q="[\"']?"
+
+# class@@scope@@grep flags@@ERE. Scope "evidence" classes are skipped for non-evidence files
+# in the default scan. A class may have several rows (one per form).
+CLASSES_STATIC='
 home-path@@evidence@@@@/Users/|/home/
 temp-path@@evidence@@@@/private/var/folders|/var/folders|/tmp/|/private/tmp
 tilde-path@@evidence@@@@(^|[^A-Za-z0-9_.<])~/|[$][{]?HOME[}]?/
@@ -72,9 +104,73 @@ email@@all@@@@[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}
 token@@all@@@@(^|[^A-Za-z0-9])(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})
 credential-assign@@evidence@@@@[A-Za-z0-9_]*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|AUTH)[A-Za-z0-9_]*=[^<[:space:]]
 line1-key@@all@@@@"(base_instructions|instructions|creator_account_id|creator_user_id|git)"[[:space:]]*:[[:space:]]*([^"[:space:]]|"[^<])
-model-name@@evidence@@i@@(^|[^A-Za-z0-9])(haiku|sonnet|opus)([^A-Za-z0-9]|$)|claude-(haiku|sonnet|opus|fable|mythos|[0-9]+[.-][0-9])|(^|[^A-Za-z0-9])gpt[- ][0-9]|big-pickle|"(model|modelID|providerID|model_provider)"[[:space:]]*:[[:space:]]*"[^"<][^"]*"
-agent-name@@evidence@@@@"(agent_type|agent_name|agentName|agent_nickname|agent_role|agent)"[[:space:]]*:[[:space:]]*"[^"<][^"]*"
 '
+# model-name: the bare words (a whole token, so the value is the full name) ...
+CLASSES_MODEL="
+model-name@@evidence@@i@@(^|[^$T])([$T]*[_./:@+-])?(haiku|sonnet|opus)([_./:@+-][$T]*|[^$T]|\$)
+model-name@@evidence@@i@@[$T]*claude-(haiku|sonnet|opus|fable|mythos|[0-9]+[.-][0-9])[$T]*
+model-name@@evidence@@i@@(^|[^$T])([$T]*[_./:@+-])?gpt[- ][0-9][$T]*
+model-name@@evidence@@i@@[$T]*big-pickle[$T]*
+model-name@@evidence@@i@@\"(model|modelID|providerID|model_provider)\"[[:space:]]*:[[:space:]]*\"[^\"<][^\"]*\"
+model-name@@evidence@@i@@(^|[^A-Za-z0-9_-])--(fallback-)?model([[:space:]]+|=)${Q}${VAL}
+model-name@@evidence@@i@@(^|[[:space:]])-m([[:space:]]+|=)${Q}${VAL}
+model-name@@evidence@@i@@(^|[[:space:]])(-c|--config)([[:space:]]+|=)${Q}model(_provider)?[[:space:]]*=[[:space:]]*${Q}${VAL}
+model-name@@evidence@@i@@(^|[^A-Za-z0-9_])[A-Za-z0-9_]*MODEL=${Q}${VAL}
+"
+# ... and agent-name: the keys and options that name an agent.
+CLASSES_AGENT="
+agent-name@@evidence@@@@\"(agent_type|subagent_type|agent_name|agentName|agent_nickname|agent_role|agent)\"[[:space:]]*:[[:space:]]*\"[^\"<][^\"]*\"
+agent-name@@evidence@@@@(^|[^A-Za-z0-9_-])--agent([[:space:]]+|=)${Q}${VAL}
+agent-name@@evidence@@@@subagent_type([[:space:]]*[:=][[:space:]]*|[[:space:]]+)${Q}${VAL}
+"
+CLASSES="$CLASSES_STATIC
+$CLASSES_MODEL
+$CLASSES_AGENT"
+
+# The abs-path class. Public system roots an absolute path may start with (at a path
+# component boundary; each is the same on every machine, so naming it reveals nothing):
+#   /opt/homebrew  the Homebrew prefix on Apple silicon
+#   /usr           the system tree (/usr/bin, /usr/sbin, /usr/lib ...)
+#   /bin /sbin     system binaries
+#   /System        the macOS system volume
+PUBLIC_ROOTS="/opt/homebrew /usr /bin /sbin /System"
+# Named placeholders. The sanitizer (sanitize.sh) emits <HOME> <TMP> <SCRATCH> <PROJECT>;
+# the capture-time ones come from command lines the capture scripts and the 2026-11-13
+# run scripts wrote: <scratch> (codex/identity, copilot/capture.sh), <private> and <ws>
+# (codex/identity/m-service.sh), <sandbox> (the claude-code and codex probes), <iso>
+# (the OpenCode isolated recipe).
+PLACEHOLDERS="<HOME> <TMP> <SCRATCH> <PROJECT> <scratch> <private> <ws> <sandbox> <iso>"
+
+# One awk program, run per file: prints the number of every line with an abs-path hit.
+# Tokens are split on anything outside the path alphabet, then on ":"; "scheme://" is
+# dropped first so a URL is not a path (file:///x leaves /x, which is one).
+read -r -d '' ABS_AWK <<'EOF' || true
+BEGIN {
+  nr = split(roots, ra, " "); for (i = 1; i <= nr; i++) root[i] = ra[i]
+  np = split(phs, pa, " "); for (i = 1; i <= np; i++) ph[pa[i]] = 1
+}
+function pathbad(e,   i, h) {
+  if (e ~ "^/+$") return 0
+  if (e ~ "(^|/)[.][.](/|$)") return 1
+  if (substr(e, 1, 1) == "/") {
+    for (i = 1; i <= nr; i++)
+      if (e == root[i] || index(e, root[i] "/") == 1) return 0
+    return 1
+  }
+  if (match(e, "^<[^<>/ ]+>/")) { h = substr(e, 1, RLENGTH - 1); return (h in ph) ? 0 : 1 }
+  return 0
+}
+{
+  line = $0
+  gsub("[A-Za-z][A-Za-z0-9+.-]*://", " ", line)
+  gsub("[^-A-Za-z0-9_./<>:+@%~$]", " ", line)
+  nt = split(line, tok, " ")
+  for (t = 1; t <= nt; t++) {
+    ne = split(tok[t], el, ":")
+    for (k = 1; k <= ne; k++) if (el[k] != "" && pathbad(el[k])) { print NR; next }
+  }
+}
+EOF
 
 UUID_RE='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 DATE_RE='^[^0-9A-Za-z]?20[0-9][0-9](0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-$'
@@ -84,6 +180,7 @@ ALLOW_LITERALS=""
 
 load_allow() {
   local lit entry n=0 ok
+  ALLOW_LITERALS=""
   [ -f "$ALLOW_FILE" ] || return 0
   while IFS=$'\t' read -r lit entry; do
     n=$((n + 1))
@@ -99,12 +196,26 @@ load_allow() {
   done < "$ALLOW_FILE"
 }
 
-allowed() { # allowed <matched-text>: true when it contains an allow literal
+# value_of <match>: the whole model or agent name a model-name or agent-name match
+# carries: the last quoted string of a JSON key form, else the trailing token (a run of
+# name characters) without trailing sentence punctuation.
+value_of() {
+  printf '%s\n' "$1" | sed -E \
+    -e 's#^.*"[[:space:]]*:[[:space:]]*"([^"]*)"$#\1#' -e t \
+    -e "s#[^$T]+\$##" \
+    -e "s#^.*[^$T]##" \
+    -e 's#[.:]+$##'
+}
+
+# allowed <class> <value>: true when the class takes an allow and the value equals a
+# literal exactly.
+allowed() {
   local lit
+  case "$1" in model-name|agent-name) ;; *) return 1 ;; esac
   [ -n "$ALLOW_LITERALS" ] || return 1
   while IFS= read -r lit; do
     [ -n "$lit" ] || continue
-    case "$1" in *"$lit"*) return 0 ;; esac
+    [ "$2" = "$lit" ] && return 0
   done <<< "$ALLOW_LITERALS"
   return 1
 }
@@ -136,10 +247,11 @@ scan_file() {
     run_class "$f" "$name" "$cls" "$flags" "$re"
   done <<< "$CLASSES"
   [ -z "$USER_RE" ] || run_class "$f" "$name" username "" "$USER_RE"
+  [ "$strict" -eq 0 ] || run_abs_path "$f" "$name"
 }
 
 run_class() { # run_class <file> <name> <class> <flags> <ere>
-  local f="$1" name="$2" cls="$3" flags="$4" re="$5" src="$1" out ln m cmd hit
+  local f="$1" name="$2" cls="$3" flags="$4" re="$5" src="$1" out ln m cmd hit v
   if [ "$cls" = partial-id ]; then
     # Full UUIDs are their own class; only a bare 8-hex-then-dash counts here.
     sed -E "s/$UUID_RE/UUID_STRIPPED/g" "$f" > "$WORK/stripped.tmp"; src="$WORK/stripped.tmp"
@@ -154,9 +266,19 @@ run_class() { # run_class <file> <name> <class> <flags> <ere>
       partial-id) printf '%s' "$m" | grep -qE "$DATE_RE" && continue ;;
       email) printf '%s' "$m" | grep -qiE '@example\.(com|org|net)$|\.(invalid|test|example|localhost)$' && continue ;;
     esac
-    if allowed "$m"; then ALLOWED_COUNT=$((ALLOWED_COUNT + 1)); continue; fi
+    v="$m"
+    case "$cls" in model-name|agent-name) v="$(value_of "$m")" ;; esac
+    if allowed "$cls" "$v"; then ALLOWED_COUNT=$((ALLOWED_COUNT + 1)); continue; fi
     printf '%s\t%s\t%s\n' "$cls" "$name" "$ln" >> "$HITS"
   done <<< "$out"
+}
+
+run_abs_path() { # run_abs_path <file> <name>
+  local f="$1" name="$2" ln
+  while IFS= read -r ln; do
+    [ -n "$ln" ] || continue
+    printf '%s\t%s\t%s\n' abs-path "$name" "$ln" >> "$HITS"
+  done < <(awk -v roots="$PUBLIC_ROOTS" -v phs="$PLACEHOLDERS" "$ABS_AWK" "$f")
 }
 
 report() { # report <summary-only>
@@ -182,6 +304,7 @@ main() {
       --summary) summary=1; shift ;;
       --allow) [ $# -ge 2 ] || die "--allow needs a file"; ALLOW_FILE="$2"; shift 2 ;;
       --selftest) selftest=1; shift ;;
+      --placeholders) printf '%s\n' $PLACEHOLDERS; exit 0 ;;
       -h|--help) sed -n '2,/^$/p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
       --) shift; break ;;
       -*) die "unknown option $1" ;;
@@ -240,8 +363,12 @@ scan_content() {
 
 # ---------------------------------------------------------------------------
 
+# has_hit <hits-output> <file> <class>: the FILE:LINE: class line is there.
+has_hit() { printf '%s\n' "$1" | grep -qE "^$2:[0-9a-z]+: $3\$"; }
+
 selftest_run() {
-  local d="$WORK/positives" u fails=0 cls n
+  local d="$WORK/positives" u fails=0 cls n out sut="${CANARY_SELFTEST_SUT:-$SELF}" f
+  [ -f "$sut" ] || die "no such script under test: $sut"
   mkdir -p "$d"
   u="$(id -un)"
   [ "${#u}" -ge 3 ] || die "selftest needs a user name of 3+ characters (set CANARY_LEAK_USERS)"
@@ -264,45 +391,87 @@ selftest_run() {
   printf '{"base_instructions": {"text": "x"}}\n' > "$d/pos-line1-key.txt"
   printf 'run claude -p --model haiku\n' > "$d/pos-model-name.txt"
   printf '{"agent_nickname": "Someone"}\n' > "$d/pos-agent-name.txt"
+  # Forms of model-name and agent-name. The values are no alias, so only a form that
+  # names the value catches them.
+  printf '{"model": "acme-llm-7"}\n' > "$d/pos-model-name-json-model.txt"
+  printf 'claude -p --model acme-llm-7\n' > "$d/pos-model-name-opt-model.txt"
+  printf 'claude -p --model=acme-llm-7\n' > "$d/pos-model-name-opt-model-eq.txt"
+  printf 'codex exec -m acme-llm-7\n' > "$d/pos-model-name-opt-m.txt"
+  printf 'claude -p --fallback-model acme-llm-7\n' > "$d/pos-model-name-opt-fallback.txt"
+  printf 'codex exec -c model=acme-llm-7\n' > "$d/pos-model-name-opt-c.txt"
+  printf 'codex exec --config model=acme-llm-7\n' > "$d/pos-model-name-opt-config.txt"
+  printf 'COPILOT_MODEL=acme-llm-7 copilot\n' > "$d/pos-model-name-env-model.txt"
+  printf '{"agent_type": "acme-reviewer"}\n' > "$d/pos-agent-name-json-agent-type.txt"
+  printf '{"subagent_type": "acme-reviewer"}\n' > "$d/pos-agent-name-json-subagent-type.txt"
+  printf 'claude -p --agent acme-reviewer\n' > "$d/pos-agent-name-opt-agent.txt"
+  printf 'claude -p --agent=acme-reviewer\n' > "$d/pos-agent-name-opt-agent-eq.txt"
+  printf 'use the Agent tool (subagent_type acme-reviewer) now\n' > "$d/pos-agent-name-prose-subagent-type.txt"
+  # The allow contract is an exact match: a value that merely contains an allowed
+  # literal is still a hit.
+  printf 'write to haiku@private-company.io\n' > "$d/pos-email-contains-allowed.txt"
+  printf '{"agent_type": "general-purpose-private-project"}\n' > "$d/pos-agent-name-contains-allowed.txt"
+  printf 'claude -p --model haiku-private\n' > "$d/pos-model-name-contains-allowed.txt"
+  printf 'claude -p --agent general-purpose-x\n' > "$d/pos-agent-name-opt-contains-allowed.txt"
+  # Absolute paths: a private root, a ":"-list hiding one, a name that only starts like
+  # a public root, a ".." component, and an unknown placeholder.
+  printf 'TMPDIR=/srv/private-builds make\n' > "$d/pos-abs-path-private-root.txt"
+  printf 'PATH=/usr/bin:/srv/private-tools/bin:/bin\n' > "$d/pos-abs-path-colon-list.txt"
+  printf 'cat /usrdata/secret\n' > "$d/pos-abs-path-usrdata.txt"
+  printf 'ls /usr/../srv/x\n' > "$d/pos-abs-path-dotdot.txt"
+  printf 'ls <HOME>/../x\n' > "$d/pos-abs-path-dotdot-placeholder.txt"
+  printf 'cat <unlisted>/x\n' > "$d/pos-abs-path-unknown-placeholder.txt"
   # A leaking file NAME with clean content.
   printf 'clean\n' > "$d/name-3f2b8c1e-5a47-4d9e-8b21-c0ffee123456.txt"
-  # A clean sample: placeholders, dates, empty values, allowed commands.
-  printf '{"session_id": "UUID-1", "agent_type": "", "cwd": "<SCRATCH>/ws", "id": "UUIDV7-1", "agent_id": "AGENT-1"}\nidentity-20261113-v2.1.323 SES-1 <HOME>/x\n' > "$WORK/clean.txt"
-  mkdir -p "$WORK/cleandir"; mv "$WORK/clean.txt" "$WORK/cleandir/clean.txt"
+  # A clean sample: placeholders, dates, empty values, allowed values, public roots.
+  mkdir -p "$WORK/cleandir"
+  {
+    printf '{"session_id": "UUID-1", "agent_type": "", "cwd": "<SCRATCH>/ws", "id": "UUIDV7-1", "agent_id": "AGENT-1"}\n'
+    printf 'identity-20261113-v2.1.323 SES-1 <HOME>/x\n'
+    printf 'env -i PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=<iso>/home TMPDIR=<TMP>/x CODEX_HOME=<scratch>/codex-home\n'
+    printf 'cat /System/Library/x <HOME>/.claude/projects/<PROJECT>/a.jsonl unix://<private>/app.sock https://example.org/a/b\n'
+    printf 'read and/or write, Stop / SubagentStop, a/b relative, 12:30:45\n'
+    printf 'claude -p --model haiku --agent general-purpose --settings <x>\n'
+    printf 'claude -p --model=haiku (subagent_type general-purpose) {"agent_type": "general-purpose"}\n'
+    printf 'opencode run -m opencode/big-pickle and --model "$MODEL" and --model <redacted>\n'
+  } > "$WORK/cleandir/clean.txt"
 
-  build_user_re
-  ALLOW_FILE="$WORK/none.allow"   # no allow file: nothing is let through
-  : > "$HITS"
-  scan_tree "$d"
+  printf 'haiku\tcommands\ngeneral-purpose\tcommands\nopencode/big-pickle\tcommands\n' > "$WORK/test.allow"
+  : > "$WORK/none.allow"
+
+  # Classes and forms, with no allow file: nothing is let through.
+  out="$(bash "$sut" --allow "$WORK/none.allow" "$d" 2>/dev/null || true)"
   for cls in home-path temp-path tilde-path notes-path username uuid uuid7 partial-id opencode-ses agent-id object-id long-hex email token credential-assign line1-key model-name agent-name; do
-    n="$(awk -F'\t' -v c="$cls" -v f="pos-$cls.txt" '$1 == c && $2 == f { n++ } END { print n + 0 }' "$HITS")"
-    if [ "$n" -ge 1 ]; then printf 'PASS  %-18s %s hit(s) in pos-%s.txt\n' "$cls" "$n" "$cls"; else printf 'FAIL  %-18s no hit in pos-%s.txt\n' "$cls" "$cls"; fails=1; fi
+    if has_hit "$out" "pos-$cls.txt" "$cls"; then printf 'PASS  %-18s hit in pos-%s.txt\n' "$cls" "$cls"; else printf 'FAIL  %-18s no hit in pos-%s.txt\n' "$cls" "$cls"; fails=1; fi
   done
-  n="$(awk -F'\t' '$2 ~ /^name-/ && $3 == "name" { n++ } END { print n + 0 }' "$HITS")"
-  if [ "$n" -ge 1 ]; then printf 'PASS  %-18s file name caught (%s hit(s))\n' "file-name" "$n"; else printf 'FAIL  %-18s file name not caught\n' "file-name"; fails=1; fi
+  for f in "$d"/pos-model-name-*.txt "$d"/pos-agent-name-*.txt "$d"/pos-abs-path-*.txt; do
+    f="$(basename -- "$f")"
+    case "$f" in pos-model-name-*) cls=model-name ;; pos-agent-name-*) cls=agent-name ;; *) cls=abs-path ;; esac
+    case "$f" in *-contains-allowed.txt) continue ;; esac
+    if has_hit "$out" "$f" "$cls"; then printf 'PASS  %-18s hit in %s\n' "$cls" "$f"; else printf 'FAIL  %-18s no hit in %s\n' "$cls" "$f"; fails=1; fi
+  done
+  if printf '%s\n' "$out" | grep -qE '^name-[^:]*:name: uuid$'; then printf 'PASS  %-18s file name caught\n' "file-name"; else printf 'FAIL  %-18s file name not caught\n' "file-name"; fails=1; fi
 
-  : > "$HITS"; scan_tree "$WORK/cleandir"
-  n="$(wc -l < "$HITS" | tr -d ' ')"
-  if [ "$n" -eq 0 ]; then printf 'PASS  %-18s placeholders, dates and empty values are clean\n' "clean-sample"; else printf 'FAIL  %-18s %s hit(s)\n' "clean-sample" "$n"; fails=1; fi
+  # The clean sample, with the allow file that names its allowed values.
+  out="$(bash "$sut" --allow "$WORK/test.allow" "$WORK/cleandir" 2>&1 || true)"
+  if printf '%s\n' "$out" | grep -q '^leakcheck: clean'; then printf 'PASS  %-18s placeholders, dates, allowed values and public roots are clean\n' "clean-sample"
+  else printf 'FAIL  %-18s %s\n' "clean-sample" "$(printf '%s' "$out" | head -n 3 | tr '\n' ' ')"; fails=1; fi
 
-  # Allow file: the literal lets the same line through; without it the line hits.
-  mkdir -p "$WORK/allowdir" "$WORK/fake/hack/canary/x/findings/identity-t"
+  # The allow file is an exact match, not a substring: the same lines that hit without
+  # it still hit when the allowed literal is only a part of the value.
+  out="$(bash "$sut" --allow "$WORK/test.allow" "$d" 2>/dev/null || true)"
+  for f in pos-email-contains-allowed.txt:email pos-agent-name-contains-allowed.txt:agent-name pos-model-name-contains-allowed.txt:model-name pos-agent-name-opt-contains-allowed.txt:agent-name; do
+    if has_hit "$out" "${f%%:*}" "${f##*:}"; then printf 'PASS  %-18s a value that contains an allowed literal still hits (%s)\n' "allow-exact" "${f%%:*}"
+    else printf 'FAIL  %-18s %s passed because it contains an allowed literal\n' "allow-exact" "${f%%:*}"; fails=1; fi
+  done
+  # And the allow file does let the exact value through.
+  mkdir -p "$WORK/allowdir"
   printf 'claude -p --model haiku\n' > "$WORK/allowdir/cmd.txt"
-  : > "$HITS"; scan_tree "$WORK/allowdir"
-  n="$(wc -l < "$HITS" | tr -d ' ')"
-  if [ "$n" -ge 1 ]; then printf 'PASS  %-18s a model alias hits without an allow literal\n' "allow-file"; else printf 'FAIL  %-18s no hit without allow\n' "allow-file"; fails=1; fi
-  ALLOW_LITERALS=$'haiku\n'
-  : > "$HITS"; scan_tree "$WORK/allowdir"
-  n="$(wc -l < "$HITS" | tr -d ' ')"
-  if [ "$n" -eq 0 ]; then printf 'PASS  %-18s the allow literal lets it through\n' "allow-file"; else printf 'FAIL  %-18s still %s hit(s)\n' "allow-file" "$n"; fails=1; fi
+  out="$(bash "$sut" --allow "$WORK/none.allow" "$WORK/allowdir" 2>/dev/null || true)"
+  if has_hit "$out" cmd.txt model-name; then printf 'PASS  %-18s a model alias hits without an allow literal\n' "allow-file"; else printf 'FAIL  %-18s no hit without allow\n' "allow-file"; fails=1; fi
+  if bash "$sut" --allow "$WORK/test.allow" "$WORK/allowdir" >/dev/null 2>&1; then printf 'PASS  %-18s the allow literal lets the exact value through\n' "allow-file"; else printf 'FAIL  %-18s still a hit with the literal\n' "allow-file"; fails=1; fi
 
   [ "$fails" -eq 0 ] || die "selftest failed"
   printf 'leakcheck: selftest passed\n'
-}
-
-scan_tree() { # scan_tree <dir>: strict scan, names relative to the dir
-  local dir="$1" f
-  while IFS= read -r f; do scan_content "$f" "${f#"$dir"/}" 1; done < <(find "$dir" -type f | LC_ALL=C sort)
 }
 
 main "$@"

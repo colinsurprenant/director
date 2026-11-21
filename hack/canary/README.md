@@ -53,6 +53,16 @@ that regression loud.
 `sanitize.sh` and `leakcheck.sh` sit beside `lib.sh` and serve the identity
 captures, not the probes (see "Identity evidence" below).
 
+`claude-code/identity/` and `codex/identity/` hold the identity row scripts
+(the scripted rows, the maintainer-row sessions, `attendance.sh` for CC-E) and
+their summarizers. Each takes its output dir as an argument, refuses one inside
+a git work tree, refuses a capture dir that already holds files (the loggers
+append, so a reused dir would mix runs), and launches with
+`DIRECTOR_DISABLE=1` except where `DIRECTOR_DISABLE` is the variable under test
+(`codex/identity/m-service.sh`). `codex/identity/logger-smoke.sh` checks the
+logger contract against the HEAD loggers; `codex/identity/identity-smoke.sh`
+runs the identity scripts against stub harnesses.
+
 `lib.sh` holds the shared helpers (timestamps, results-dir creation, fired-log
 analysis, findings header, version recording) so the modules stay thin. The
 claude-code and codex modules also probe the PostToolUse `additionalContext`
@@ -156,20 +166,32 @@ Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
 - `payload.<event>.<n>.<pid>.json` — the raw payload for each firing
   (`payload.<event>.<n>.json` from the opencode plugin, which has no pid; it
   caps payload dumps at 5 per hook name; fired.log counts stay exact).
-- `env.<event>.<n>.<pid>.txt` — claude-code and codex loggers: exactly six
-  lines, in this order, `set NAME=<value>` or `unset NAME`, for
+- `env.<event>.<n>.<pid>.txt` — written by the claude-code and codex loggers at
+  every hook event, with no opt-in, and by the copilot logger (which always writes
+  it): exactly six lines, in this order, `set NAME=<value>` or `unset NAME`, for
   `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`,
   `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
   `DIRECTOR_DISABLE`. Nothing else from the environment is saved. Same
-  `<n>.<pid>` as the payload file of that firing. A probe.sh run now leaves
-  these beside the payloads; no summarizer reads them.
+  `<n>.<pid>` as the payload file of that firing. `claude-code/probe.sh` and
+  `codex/probe.sh` unset `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
+  `OPENCODE_SESSION_ID`, `CLAUDE_CODE_SESSION_ATTENDED` and
+  `CLAUDE_CODE_ENTRYPOINT` before launching the harness, so the file shows only
+  what the harness itself sets. The identity summarizers read it; no probe
+  summarizer does. With `CANARY_RESULTS_DIR` unset or empty (no results dir
+  named) the codex logger writes no `env.*` and no `line1.*`, not even a status
+  file, and the claude-code logger no `env.*`; `fired.log` and the payloads still
+  go to a fallback dir, so the hook never fails. `env.*`, `line1.*` and a results
+  dir the logger creates are created under `umask 077`.
 - `line1.<event>.<n>.<pid>.status` and `.jsonl` — codex logger, opt-in only
-  (the argument `--line1` in the hook command string; probe.sh never passes
-  it): a raw copy of line 1 of the payload's `transcript_path` taken at hook
-  time, and one status line (`absent`, `unparsed`, `unreadable`,
+  (the argument `--line1` anywhere after the event name in the hook command
+  string; other arguments are ignored; probe.sh never passes it): a raw copy of
+  line 1 of the payload's `transcript_path` taken at hook time (the value of the
+  first `transcript_path` key; `unparsed` when that value is not a plain
+  string), and one status line (`absent`, `unparsed`, `unreadable`,
   `partial <bytes>`, `complete <bytes>`, or `refused-git` when the results dir
-  is inside a git work tree, in which case nothing is copied). The copy is raw
-  (line 1 can hold instructions and account data): it goes through the
+  is inside a git work tree, in which case nothing is copied). With no results
+  dir named, no status is written either (see the `env.*` bullet). The copy is
+  raw (line 1 can hold instructions and account data): it goes through the
   sanitizer before anything is committed.
 - `turn1.out.*` / `turn1.err`, `turn2.out.*` / `turn2.err` — agent output.
 - `findings.md` — harness and version, date, the verdicts, a fired-event
@@ -225,22 +247,38 @@ files the entries cite.
   `<TMP>`, `<SCRATCH>`, and every value no entry cites by `<redacted>` (a JSON
   file keeps its full key list). It reads both capture layouts (the 2026-11-13
   one and the one the current loggers write). `--out DIR` writes to a new dir
-  instead, and `diff -r DIR FINDINGS_DIR` is then the reproduction check;
-  `--check FINDINGS_DIR` checks that `findings.md` names every kept item;
+  instead, and `diff -r DIR FINDINGS_DIR` is then the reproduction check. Without
+  `--out` the findings dir is regenerated in place, all or nothing: the new
+  generation is staged beside it, the old dir is renamed aside, the stage renamed
+  in (put back on any failure), and a file no manifest entry produces is gone;
+  `manifest.json` and `findings.md` are kept. A private path prefix the built-in
+  rules do not know (a build root) is replaced by `--map PREFIX=PLACEHOLDER` or
+  `CANARY_SANITIZE_MAP` only, never from `manifest.json` or `findings.md`.
+  `--check FINDINGS_DIR` checks that `findings.md` names every kept item and that
+  the dir holds no file or dir the manifest does not produce;
   `--selftest` runs a synthetic sample of the current layout (built in a temp
   dir, never committed).
 - `leakcheck.sh [PATH...]` fails, naming `file:line` and the class, when a file
   name or content carries a home or temp path, a tilde or HOME-variable path, the
   notes dir, the user name, a UUID (full, version 7 or partial), an OpenCode or Claude
   agent id, an email, a token shape, a credential assignment, a Codex line-1
-  instruction or account key, or a model or agent name. With paths it is strict on
+  instruction or account key, a model or agent name (as a bare name and as the value
+  of `--model`, `-m`, `--fallback-model`, `-c model=`, `NAME_MODEL=`, `--agent`,
+  `subagent_type` or a JSON `model` or `agent_type` key), or an absolute path that is
+  not under a placeholder or a public system root (`/opt/homebrew`, `/usr`, `/bin`,
+  `/sbin`, `/System`) or that has a `..` component (every `:`-joined element of a
+  token is checked). With paths it is strict on
   every file; with none it checks the new or changed files under `hack/canary/`
-  against `HEAD`, applying the path, credential-assignment, model-name and
-  agent-name classes to evidence files (under a `findings/` dir) only, because
+  against `HEAD`, applying the path, credential-assignment, model-name, agent-name
+  and absolute-path classes to evidence files (under a `findings/` dir) only, because
   scripts and prose name paths, a default model or an auth file on purpose. A value an
   entry or a command line cites on purpose (`--model haiku`) is let through by
-  `leakcheck.allow`, where each literal names the entry that cites it.
-  `--selftest` builds one positive per class and a clean sample and reports each.
+  `leakcheck.allow`, where each literal names the entry that cites it; the match is
+  exact (the hit's whole model or agent name equals the literal, never a part of a
+  longer name or of the line) and applies to the model-name and agent-name classes
+  only. `--selftest` builds one positive per class and per form and a clean sample
+  and reports each; `copilot/capture.sh --selftest` does the same for its
+  output-dir refusals.
 
 Before committing a capture set: sanitize it, run `sanitize.sh --check`, run
 `leakcheck.sh` on the new dir, and read the sanitized files once. A name or value
@@ -261,7 +299,10 @@ writes a new `findings/run-*` dir and repoints `last-tested.json` at it, so
 `git diff hack/canary/last-tested.json` shows both the prior baseline path and
 the new one. Diff the new `findings.md` against that prior baseline to spot a
 regression. A clean run is already the new baseline: commit it and prune the
-prior dir.
+prior dir. On a Claude Code version change also run
+`claude-code/identity/attendance.sh` (CC-E, every release): it records what
+`CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` hold at the four
+events Director registers, in `claude -p` and in an interactive session.
 
 **A new harness (adapter acceptance).** Build the canary module before the
 install adapter, not after. A green contract (hooks fire, injection lands,

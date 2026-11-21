@@ -5,23 +5,34 @@
 #
 #   <seq> <iso-ts> <Event>  <payload ids>  <six env values>
 #
+# Sequence and timestamp come from the fired.log line. The payload (and its env
+# file) are attached BY COUNT: the k-th fired.log line of an event gets the k-th
+# payload.<Event>.<n>.<pid>.json of that event, files sorted numerically by <n>
+# and then pid (never by name: concurrent firings can share an <n>, and the
+# logger's counter is only rough arrival order). The pairing is a best reading,
+# not a proof, so a WARNING line heads the run when an event's fired.log line
+# count differs from its payload file count, or when a counter value is repeated.
+#
 # payload: session_id, source, reason, session_title, agent_id, agent_type, tool, the
 # first line of a Bash call's stdout (out), cwd.
 # env: ATT, EP, SID (eq when equal to the payload session_id), CX, OC, DIS.
 # Reads the capture layout of hooks/logger.sh; prints values, never prompt text.
 unset CDPATH
+# shellcheck source=../../lib.sh
+. "$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../../lib.sh"
 command -v jq >/dev/null 2>&1 || { echo "summarize.sh: needs jq" >&2; exit 1; }
 [ "$#" -ge 1 ] || { echo "usage: summarize.sh <run-dir>..." >&2; exit 2; }
 
 summarize_one() {
-  local d="$1" seq ts ev k p base e line f psid
+  local d="$1" seq ts ev k p base e line psid
   printf '== %s\n' "$d"
   [ -f "$d/fired.log" ] || { echo "(no fired.log: no hook fired)"; return 0; }
-  # seq = firing order; k = which firing of this event (the <n> of the payload name)
+  canary_attach_warnings "$d"
+  # seq = firing order; k = which firing of this event: the k-th payload file of
+  # the event, by <n> then pid
   while read -r seq ts ev k; do
-    p=""
-    for f in "$d"/payload."$ev"."$k".*.json; do [ -f "$f" ] && { p="$f"; break; }; done
-    if [ -z "$p" ]; then printf '%3d %s %s  (no payload file %s.%s)\n' "$seq" "$ts" "$ev" "$ev" "$k"; continue; fi
+    p="$(canary_nth_payload "$d" "$ev" "$k")"
+    if [ -z "$p" ]; then printf '%3d %s %s  (no payload file: firing %s of %s)\n' "$seq" "$ts" "$ev" "$k" "$ev"; continue; fi
     base="${p##*/payload.}"; base="${base%.json}"
     e="$d/env.$base.txt"
     line="$(jq -c '{sid:.session_id, src:.source, reason:.reason, title:.session_title, agent_id:.agent_id, agent_type:.agent_type, tool:.tool_name, out:(if .hook_event_name == "PostToolUse" and .tool_name == "Bash" then ((.tool_response.stdout // "") | split("\n")[0] | .[0:80]) else null end), cwd:.cwd} | with_entries(select(.value != null))' "$p" 2>/dev/null || echo '(unparsed payload)')"

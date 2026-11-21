@@ -11,7 +11,11 @@
 #
 # Usage:
 #   m-service.sh --out DIR --arm ARM [--trust bypass|in-product] [--prompt TEXT] [--model NAME] [--effort LEVEL] [--dry-run]
-#     --out    output dir (absolute, outside any git work tree; created). RAW.
+#     --out    output dir (absolute, no ".." component, outside any git work
+#              tree; created). RAW. It may hold other captures; this arm's
+#              (cx-k-<arm>, and cx-k-<arm>-trust-round with --trust in-product)
+#              must be new or empty, refused otherwise (the logger appends, so a
+#              reused dir would mix two runs)
 #     --arm    service-exports | client-exports
 #     --trust  bypass (default): the client gets --dangerously-bypass-hook-trust.
 #                Whether a remote client's flag reaches the service's hook
@@ -20,7 +24,9 @@
 #              in-product: first a local interactive Codex in the scratch home
 #                with no flag, so the product's own hook-trust prompt appears:
 #                approve the canary hooks, then exit Codex (/exit); the trust is
-#                saved in the scratch config, and the service starts after.
+#                saved in the scratch config, and the service starts after. That
+#                round is captured in <out>/cx-k-<arm>-trust-round (one per arm)
+#                and, as a local run, is launched with DIRECTOR_DISABLE=1.
 #     --prompt TEXT given to the client as its first prompt (default: none, you type it)
 #     --model  default gpt-5.6-luna      --effort  default low
 #     --dry-run set up, print the service and client commands, start nothing, clean up
@@ -29,7 +35,10 @@
 # unix://<private short dir>/app.sock` started in the background from a clean
 # environment (plus the two variables in arm service-exports); then, in the
 # foreground, `codex --remote unix://...` as the client (plus the two variables in
-# arm client-exports). Type one prompt that runs a shell command (for example:
+# arm client-exports). The service and the client are the one exception to the
+# DIRECTOR_DISABLE=1 rule of the identity scripts: DIRECTOR_DISABLE and
+# CLAUDE_CODE_SESSION_ID are the variables under test, so they are set per arm and
+# nowhere else. Type one prompt that runs a shell command (for example:
 # Run the shell command: echo hello  then reply ok, followed by any CANARY-TOKEN-
 # string from your context), wait for the reply, exit the client. The service is
 # then stopped, the scratch home and the socket dir are removed, and the capture
@@ -42,12 +51,12 @@ unset CDPATH
 OUT_ARG="" ARM="" TRUST=bypass PROMPT="" MODEL=gpt-5.6-luna EFFORT=low
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --out) OUT_ARG="${2:-}"; shift 2 ;;
-    --arm) ARM="${2:-}"; shift 2 ;;
-    --trust) TRUST="${2:-}"; shift 2 ;;
-    --prompt) PROMPT="${2:-}"; shift 2 ;;
-    --model) MODEL="${2:-}"; shift 2 ;;
-    --effort) EFFORT="${2:-}"; shift 2 ;;
+    --out) cdx_val "$#" "$1"; OUT_ARG="$2"; shift 2 ;;
+    --arm) cdx_val "$#" "$1"; ARM="$2"; shift 2 ;;
+    --trust) cdx_val "$#" "$1"; TRUST="$2"; shift 2 ;;
+    --prompt) cdx_val "$#" "$1"; PROMPT="$2"; shift 2 ;;
+    --model) cdx_val "$#" "$1"; MODEL="$2"; shift 2 ;;
+    --effort) cdx_val "$#" "$1"; EFFORT="$2"; shift 2 ;;
     --dry-run) CDX_DRY=1; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | grep -E '^#' | sed -E 's/^# ?//'; exit 0 ;;
     *) cdx_die "unknown argument: $1 (try --help)" 2 ;;
@@ -62,7 +71,9 @@ cdx_need codex jq
 CODEX_VERSION="$(codex --version 2>/dev/null | awk '{print $NF; exit}')"
 cdx_prepare_out "$OUT_ARG"
 D="$CDX_OUT/cx-k-$ARM"
-[ -e "$D/fired.log" ] && cdx_die "$D already holds a capture; remove it or pick another --out"
+TRUST_ROUND="cx-k-$ARM-trust-round"
+cdx_preflight "cx-k-$ARM"
+[ "$TRUST" = in-product ] && cdx_preflight "$TRUST_ROUND"
 
 SVC_PID="" SOCK_DIR=""
 svc_cleanup() {
@@ -87,11 +98,10 @@ SOCK_DIR="$(mktemp -d /tmp/canary-cxk.XXXXXX)" || cdx_die "mktemp failed"
 chmod 700 "$SOCK_DIR"
 SOCK="$SOCK_DIR/app.sock"
 DUMMY="canary-cxk-dummy-$ARM"
-mkdir -p -- "$D"
 
 if [ "$TRUST" = in-product ]; then
   cdx_log "trust round: Codex starts in the scratch home with NO bypass flag. Approve the canary hooks in its hook-trust prompt, then exit Codex (/exit)."
-  cdx_interactive cx-k-trust-round "$CDX_WS" --sandbox workspace-write --ask-for-approval never -C "$CDX_WS"
+  cdx_interactive "$TRUST_ROUND" "$CDX_WS" --sandbox workspace-write --ask-for-approval never -C "$CDX_WS"
 fi
 
 SVC_ENV=() CLI_ENV=()
@@ -100,20 +110,22 @@ case "$ARM" in
   client-exports) CLI_ENV=(DIRECTOR_DISABLE=1 "CLAUDE_CODE_SESSION_ID=$DUMMY") ;;
 esac
 
-{
-  printf 'codex_version: %s\narm: %s\ntrust: %s\n' "$CODEX_VERSION" "$ARM" "$TRUST"
-  printf 'service: env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s %s codex app-server --listen unix://<private>/app.sock\n' "$D" "${SVC_ENV[*]:-}"
-  printf 'client:  env -i HOME=$HOME PATH=$PATH USER=$USER TERM=$TERM CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s %s codex --remote unix://<private>/app.sock ...\n' "$D" "${CLI_ENV[*]:-}"
-} >"$D/command.txt"
-
 if [ "$CDX_DRY" = 1 ]; then
   CLIENT_ARGS_DRY=(--remote "unix://<private>/app.sock" --sandbox workspace-write --ask-for-approval never -C "<ws>")
   [ "$TRUST" = bypass ] && CLIENT_ARGS_DRY=("$CDX_BYPASS" "${CLIENT_ARGS_DRY[@]}")
-  printf 'dry-run: service: env -i ... CODEX_HOME=<scratch> %s codex app-server --listen unix://<private>/app.sock\n' "${SVC_ENV[*]:-}"
-  printf 'dry-run: client:  env -i ... CODEX_HOME=<scratch> %s codex' "${CLI_ENV[*]:-}"; printf ' %q' "${CLIENT_ARGS_DRY[@]}"; printf '\n'
+  printf 'dry-run: service: env -i HOME PATH USER TERM=xterm CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s %s codex app-server --listen unix://<private>/app.sock\n' "$D" "${SVC_ENV[*]:-}"
+  printf 'dry-run: client:  env -i HOME PATH USER TERM CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s %s codex' "$D" "${CLI_ENV[*]:-}"; printf ' %q' "${CLIENT_ARGS_DRY[@]}"; printf '\n'
   cdx_log "dry run: nothing was started"
   exit 0
 fi
+
+# The arm's capture dir: made only now, so a dry run leaves nothing behind.
+cdx_new_capture "cx-k-$ARM" "capture"
+{
+  printf 'codex_version: %s\narm: %s\ntrust: %s\n' "$CODEX_VERSION" "$ARM" "$TRUST"
+  printf 'service: env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s %s codex app-server --listen unix://<private>/app.sock\n' "$D" "${SVC_ENV[*]:-}"
+  printf 'client:  env -i HOME=$HOME PATH=$PATH USER=$USER TERM=%s CODEX_HOME=<scratch> CANARY_RESULTS_DIR=%s %s codex --remote unix://<private>/app.sock ...\n' "${TERM:-xterm}" "$D" "${CLI_ENV[*]:-}"
+} >"$D/command.txt"
 
 cdx_log "starting the isolated service (arm $ARM)"
 env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" TERM=xterm CODEX_HOME="$CDX_HOME_DIR" CANARY_RESULTS_DIR="$D" \

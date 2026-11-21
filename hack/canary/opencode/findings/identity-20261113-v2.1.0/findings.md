@@ -4,7 +4,7 @@ Sanitized evidence for the observations O-OC1 and O-OC2 of the workstream identi
 
 ## Version
 
-Harness version: OpenCode 2.1.0 (`.app.version` of the plugin-init payload). OpenCode 1 was not run, so these rows are answered for OpenCode 2 only.
+Harness version: OpenCode 2.1.0 (`.app.version` of the plugin-init payload). By the run notes, which are not committed, OpenCode 1 was not run, so these rows are answered for OpenCode 2 only.
 
 **Evidence.**
 
@@ -12,16 +12,15 @@ Harness version: OpenCode 2.1.0 (`.app.version` of the plugin-init payload). Ope
 
 ## Runs
 
-Runs used the isolated recipe of `hack/canary/opencode/probe.sh` (scratch HOME and XDG dirs, `--standalone`) with a copy of the recorder plugin `hack/canary/opencode/plugin/canary.js` in the scratch config dir. The copy used for the `top-keys` run was patched for that run to also dump the keys, `sessionID` and the plugin process's own `OPENCODE_SESSION_ID` of the tool `execute.after` event (the `eventKeys`, `sessionID`, `envSessionID` and `envClaudeSessionID` fields of its payload); the committed plugin does not write those fields. The `note:` line of the `top-keys` command file says so.
+Runs used the isolated recipe of `hack/canary/opencode/probe.sh` (scratch HOME and XDG dirs, `--standalone`) with a copy of the recorder plugin `hack/canary/opencode/plugin/canary.js` in the scratch config dir. The copy used for the `top-keys` run was patched for that run to also dump the keys, `sessionID` and the plugin process's own `OPENCODE_SESSION_ID` of the tool `execute.after` event (the `eventKeys`, `sessionID`, `envSessionID` and `envClaudeSessionID` fields of its payload); the committed plugin does not write those fields, and the patch itself is not committed. The `note:` line of the `top-keys` command file says a patch was made; that `envSessionID` is the plugin process's own variable is how the run notes describe it.
 
 ## How to read the files
 
-- Files live at `<run>/<file>`; the run name is the name of the capture run's directory.
-- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes.
+- A file is named `RUN/FILE`; RUN is the name of the capture run's directory.
+- A placeholder such as `UUID-1` stands for one raw id. Placeholders are keyed by the raw value, never by the field: the same id has the same placeholder in every file, field and line of this directory (payload field, env value, tool output, file name), and different ids have different placeholders. `UUID-n` is a full UUID, `UUIDV7-n` a UUID with version 7 (Codex thread ids), `SES-n` an OpenCode `ses_` id, `AGENT-n` a Claude Code agent id. `<HOME>`, `<TMP>` and `<SCRATCH>` replace the home, temp and session-scratch path prefixes. The only absolute paths left start with a placeholder (the capture-time `<scratch>`, `<private>`, `<ws>`, `<sandbox>` and `<iso>` are the same kind) or with a public system root (`/opt/homebrew`, `/usr`, `/bin`, `/sbin`, `/System`, as in a `PATH`); `hack/canary/leakcheck.sh` fails on any other absolute path and on any parent-directory (two-dot) path component.
 - A JSON file keeps its full top-level key list. A value that no entry cites is `<redacted>`, so a missing key (no `agent_id`, no `session_title`) is read from the key list.
-- `fired.log` has one `<ISO UTC> <Event>` line per firing, in firing order; a stamp with milliseconds comes from a capture that had them. The Nth line of an event is the file `payload.<Event>.N.*` of that run.
-- An env file lists only the names an entry cites, as `set NAME=<value>` or `unset NAME`.
-- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item. The raw captures are private and are not in the repository.
+- This directory holds no `fired.log` and no env file, and no entry depends on the order of events. The OpenCode recorder names a payload file by its own per-event count (`payload.<event>.N.json`, capped at five per name) and has no pid, so a `fired.log` could not be tied to its payload files by pid either.
+- `manifest.json` is the allowlist that produced the files; `hack/canary/sanitize.sh <raw-captures-dir> <this-dir>` regenerates them byte for byte (all or nothing, and any other file in this directory is removed) and prints the kept field and line list, and `hack/canary/sanitize.sh --check <this-dir>` checks that this file names every kept item and that the directory holds no file the manifest does not produce. The raw captures are private and are not in the repository.
 
 ## Commands
 
@@ -64,7 +63,6 @@ env -i PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=<iso>/home XDG_
 
 **Evidence.**
 
-- `top-keys/payload.event.session.created.1.json`: keys, `.data.sessionID`
 - `top-untitled-child/stderr.txt`: lines matching `^PARENT_SID=`
 - `top-untitled-child/stdout.txt`: lines matching `^(CHILD|PARENT)_SID=`
 - `top-untitled-child/payload.event.session.created.1.json`: keys, `.data.sessionID`

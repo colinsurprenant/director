@@ -17,9 +17,17 @@
 #   payload.<Event>.<n>.<pid>.json     the raw payload
 #   env.<Event>.<n>.<pid>.txt          the six allowlisted variables (see ENV_NAMES)
 #
+# Arguments: argv[1] is the event name; any further argument is ignored.
+#
+# env.* is raw data (session ids): it is written ONLY when CANARY_RESULTS_DIR is
+# set and not empty, never to the world-readable fallback below, and is created
+# under umask 077 (owner only), as is the results dir when this logger has to
+# create it, whatever umask the harness runs the hook with.
+#
 # Environment:
 #   CANARY_RESULTS_DIR — where to record the files above.
-#                        If unset, falls back to /tmp/canary-claude-code-fallback
+#                        If unset or empty, fired.log and the payload files (and
+#                        nothing else) fall back to /tmp/canary-claude-code-fallback
 #                        so the hook still never fails.
 
 # Read stdin fully up front (before anything can go wrong) so that if we emit a
@@ -31,8 +39,11 @@ EVENT="${1:-unknown}"
 # A hook must not be steered by a CDPATH the harness or a shell exported.
 unset CDPATH
 
-# Resolve results dir with a never-fail fallback.
+# Resolve results dir with a never-fail fallback. RAW=1 only when the caller named
+# one: env.* is raw data and never goes to the fallback.
 RESULTS_DIR="${CANARY_RESULTS_DIR:-/tmp/canary-claude-code-fallback}"
+RAW=0
+[ -n "${CANARY_RESULTS_DIR:-}" ] && RAW=1
 
 # Environment allowlist: the two attendance variables, the three session keys
 # and DIRECTOR_DISABLE, in this order, and nothing else (no secret can be
@@ -70,7 +81,11 @@ put_file() {
 # record: append to fired.log, dump the payload and the environment. All
 # best-effort.
 record() {
-  mkdir -p "$RESULTS_DIR" 2>/dev/null || return 0
+  if [ "$RAW" = 1 ]; then
+    ( umask 077; mkdir -p "$RESULTS_DIR" ) 2>/dev/null || return 0
+  else
+    mkdir -p "$RESULTS_DIR" 2>/dev/null || return 0
+  fi
 
   # ISO 8601 UTC timestamp. date failure must not abort.
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)"
@@ -85,8 +100,11 @@ record() {
   n=$((n + 1))
   printf '%s' "$PAYLOAD" >"$RESULTS_DIR/payload.$EVENT.$n.$$.json" 2>/dev/null || true
 
-  # The environment of this firing, same <n>.<pid> as the payload file.
-  put_file "$RESULTS_DIR/env.$EVENT.$n.$$.txt" "$(env_lines)"
+  # The environment of this firing, same <n>.<pid> as the payload file: only into
+  # a results dir the caller named, and under umask 077.
+  if [ "$RAW" = 1 ]; then
+    ( umask 077; put_file "$RESULTS_DIR/env.$EVENT.$n.$$.txt" "$(env_lines)" )
+  fi
 }
 
 # Record, swallowing any error.

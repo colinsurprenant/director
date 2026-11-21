@@ -14,6 +14,14 @@
 #                         print the commands it WOULD run, do not call claude
 #   ./probe.sh --keep     keep the temp sandbox dirs after the run
 #
+# Environment: the probe unsets CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID,
+# OPENCODE_SESSION_ID, CLAUDE_CODE_SESSION_ATTENDED and CLAUDE_CODE_ENTRYPOINT for
+# every harness it launches (before the first launch, so the version check is
+# covered too). The logger saves those variables per firing into findings/ (env.*),
+# a directory that can be committed; run from inside another harness session the
+# probe would otherwise save THAT session's ids into the baseline. Everything else
+# of the caller's environment is inherited as before.
+#
 # Exit codes:
 #   0  the probe RAN (verdicts are data, including a negative one)
 #   1  operational error (setup failed, unexpected condition)
@@ -46,6 +54,12 @@ HARNESS="claude-code"
 
 # shellcheck source=../lib.sh
 . "$CANARY_DIR/lib.sh"
+
+# The caller's session ids must not reach a launched harness (see the header). The
+# unset happens here, before the first launch, and holds for the rest of the script.
+PROBE_UNSET_VARS="CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_ENTRYPOINT"
+# shellcheck disable=SC2086
+unset $PROBE_UNSET_VARS
 
 # ---------------------------------------------------------------------------
 # Flags
@@ -226,6 +240,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
   cat >&2 <<EOF
 [canary] --dry-run: setup complete, NOT invoking claude.
 
+Environment: unset $PROBE_UNSET_VARS
+  (the caller's values never reach claude; everything else is inherited)
+
 Would run (turn 1, injection probe), cwd=$WORKSPACE:
   CLAUDE_CONFIG_DIR="$SANDBOX_CFG" $CLAUDE_BIN -p "$TURN1_PROMPT" \\
     --output-format json --model haiku
@@ -352,6 +369,7 @@ canary_findings_header "$FINDINGS_MD" "$HARNESS" "$AGENT_VERSION" "$RUN_TS"
   printf '## Commands used\n\n'
   printf '```\n'
   printf 'cd %s\n' "$WORKSPACE"
+  printf '# environment: unset %s\n' "$PROBE_UNSET_VARS"
   printf '# turn 1 (injection probe)\n'
   printf 'CLAUDE_CONFIG_DIR=<sandbox> %s -p "%s" --output-format json --model haiku\n' "$CLAUDE_BIN" "$TURN1_PROMPT"
   printf '# turn 2 (tool-loop probe)\n'
