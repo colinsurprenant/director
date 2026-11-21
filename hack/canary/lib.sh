@@ -215,3 +215,53 @@ canary_without_git_env() {
   done < <(compgen -e | grep '^GIT_' || true)
   env ${args[@]+"${args[@]}"} "$@"
 }
+
+# canary_in_git_worktree <dir> — true (0) when <dir>, symlinks resolved, is inside
+# a git work tree, or when that cannot be told; false (1) only when it provably is
+# not. <dir> need not exist yet: the nearest existing ancestor is checked. Two
+# independent tests, either one is enough: a `.git` entry (directory or gitfile)
+# in the dir or any ancestor, and git's own answer under a controlled environment
+# (canary_scratch_git, so a caller's GIT_DIR cannot steer it). Used by the
+# identity scripts to keep raw captures (hook payloads, rollout line 1) out of
+# anything that can be committed.
+canary_in_git_worktree() {
+  local probe="$1" dir out rc
+  while [ ! -d "$probe" ]; do
+    case "$probe" in
+      /|.|'') return 0 ;;
+    esac
+    probe="$(dirname -- "$probe")"
+  done
+  dir="$(CDPATH= cd -- "$probe" 2>/dev/null && pwd -P)" || return 0
+  probe="$dir"
+  while :; do
+    [ -e "$probe/.git" ] && return 0
+    [ "$probe" = / ] && break
+    probe="$(dirname -- "$probe")"
+  done
+  if canary_have git; then
+    out="$(canary_scratch_git -C "$dir" rev-parse --is-inside-work-tree 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      [ "$out" = "false" ] && return 1
+      return 0
+    fi
+    # Exit 128 with git's "not a git repository" is the clean answer "outside";
+    # any other failure (dubious ownership, unreadable) fails closed.
+    case "$out" in
+      *"not a git repository"*) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+# canary_require_outside_git <dir> <label> — die-style guard: print an error on
+# stderr and return 1 when <dir> is (or may be) inside a git work tree.
+canary_require_outside_git() {
+  if canary_in_git_worktree "$1"; then
+    printf 'canary: %s %s is inside a git work tree (or cannot be shown to be outside one); raw captures never go there. Pick a plain directory.\n' "$2" "$1" >&2
+    return 1
+  fi
+  return 0
+}
