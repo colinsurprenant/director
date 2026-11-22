@@ -1,1 +1,0 @@
-env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 CODEX_HOME=<scratch>/codex-home codex exec fork UUIDV7-1 Run the shell command: env | grep -E "^CODEX_" | grep -viE "key|token|secret" | sort   then reply with the single word ok

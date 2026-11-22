@@ -7,7 +7,7 @@
 # environment variables and, because the hook command carries --line1, a RAW copy
 # of rollout line 1 taken at hook time (see the logger's header). Raw means raw:
 # line 1 can hold instructions and account data. The output dir must be outside
-# every git work tree, and the sanitizer runs before anything is committed.
+# every git work tree, and a capture is never committed.
 #
 # Isolation of every run:
 #   - a scratch CODEX_HOME (mktemp -d) holding a 0600 copy of the real auth.json,
@@ -92,7 +92,8 @@ cdx_need() {
 }
 
 # cdx_prepare_out <dir>: absolute without a ".." component, outside git, created,
-# private; sets CDX_OUT.
+# private when it does not exist yet (an existing dir keeps its mode: it is the
+# caller's, and may be shared); sets CDX_OUT.
 cdx_prepare_out() {
   case "$1" in
     /*) : ;;
@@ -101,8 +102,10 @@ cdx_prepare_out() {
   canary_no_dotdot "$1" "--out" || exit 1
   cdx_safe_path "$1" "--out"
   canary_require_outside_git "$1" "--out" || exit 1
-  mkdir -p -- "$1" || cdx_die "cannot create $1"
-  chmod 700 "$1" 2>/dev/null || true
+  if [ ! -d "$1" ]; then
+    mkdir -p -- "$1" || cdx_die "cannot create $1"
+    chmod 700 "$1" 2>/dev/null || true
+  fi
   CDX_OUT="$(cdx_abs_dir "$1")" || cdx_die "cannot resolve $1"
   canary_require_outside_git "$CDX_OUT" "--out (resolved)" || exit 1
 }

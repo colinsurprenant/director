@@ -32,9 +32,8 @@
 # command string ("logger.sh SessionStart --line1", or with other arguments before
 # or after it). It is an argument and never an environment variable, so no shell
 # can leak it into a later probe.sh run. The copy is RAW (rollout line 1 can hold
-# instructions and account data): it goes through the canary sanitizer before
-# anything is committed, and the logger refuses it (status refused-git) when the
-# results dir is inside a git work tree.
+# instructions and account data): it is never committed, and the logger refuses
+# it (status refused-git) when the results dir is inside a git work tree.
 #
 # Raw data stays in a results dir the caller named. env.* (the environment) and
 # line1.* (the copy, and its status) are written ONLY when CANARY_RESULTS_DIR is
@@ -198,8 +197,8 @@ END {
 #   complete <bytes>   line 1 read up to and including its newline
 # The read is capped at 8 MiB. The jsonl is written before the status, so a
 # status that says partial or complete always has its bytes beside it.
-# THE COPY IS RAW: line 1 can hold instructions and account data. It goes
-# through the canary sanitizer before anything is committed.
+# THE COPY IS RAW: line 1 can hold instructions and account data. Never commit
+# it.
 line1_copy() {
   l1_base="$1"
   l1_status="$RESULTS_DIR/line1.$l1_base.status"

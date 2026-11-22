@@ -1,2 +1,0 @@
-env -i PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=<iso>/home XDG_*=<iso>/... TERM=dumb DIRECTOR_DISABLE=1 OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_EXTERNAL_SKILLS=1 opencode run --standalone -m opencode/big-pickle --auto Run the shell command: echo SID=$OPENCODE_SESSION_ID    then reply with the single word ok  (cwd=ws-oc; recorder plugin = copy of hack/canary/opencode/plugin/canary.js in <iso>/config/opencode/plugin)
-note: recorder copy patched to also dump execute.after event keys/sessionID

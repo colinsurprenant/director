@@ -46,13 +46,6 @@ that regression loud.
 - `codex/` — Codex CLI (`codex`).
 - `opencode/` — OpenCode (`opencode`).
 - `cursor-cli/` — Cursor CLI (`cursor-agent`), plus the parked IDE check.
-- `copilot/` (Copilot CLI): a capture script and its own hook logger for the
-  identity canaries. It is not a probe module: no `probe.sh`, no verdicts, no
-  `last-tested.json` entry. Its output dir follows the capture-dir rule below: it
-  must not exist yet (empty or not) and is reserved with one atomic `mkdir`.
-
-`sanitize.sh` and `leakcheck.sh` sit beside `lib.sh` and serve the identity
-captures, not the probes (see "Identity evidence" below).
 
 `claude-code/identity/` and `codex/identity/` hold the identity row scripts
 (the scripted rows, the maintainer-row sessions, `attendance.sh` for CC-E) and
@@ -73,7 +66,9 @@ in the summary and the script exits nonzero; a session the maintainer ends at
 the keyboard never fails its script. Caps are enforced without coreutils.
 `codex/identity/logger-smoke.sh` checks the logger contract against the HEAD
 loggers; `codex/identity/identity-smoke.sh` runs the identity scripts against
-stub harnesses.
+stub harnesses. Their captures are raw (ids, paths, prompts and, for Codex,
+account data) and are never committed: the answers they give are recorded in
+the workstream identity design.
 
 `lib.sh` holds the shared helpers (timestamps, results-dir creation, fired-log
 analysis, findings header, version recording) so the modules stay thin. The
@@ -86,9 +81,7 @@ dual-shape recorder plugin).
 
 ## Running a module
 
-Every probe module (`claude-code/`, `codex/`, `opencode/`, `cursor-cli/`) has the
-same interface, from its own directory (`copilot/` is the exception: it has no
-`probe.sh`, and `copilot/capture.sh` takes an output dir, see its header):
+Every module has the same interface, from its own directory:
 
 ```
 ./probe.sh            # full probe (turns 1 and 2, then analysis)
@@ -175,7 +168,7 @@ nothing else is ever deleted.
 Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
 
 - `fired.log` — one `<timestamp> <event>` line per hook firing, appended first,
-  so line order is firing order. The claude-code, codex and copilot loggers write
+  so line order is firing order. The claude-code and codex loggers write
   the hook's pid as a third field, `<ISO-UTC-seconds> <Event> <pid>`, the `<pid>`
   of that firing's `payload.<Event>.<n>.<pid>.json`; the cursor-cli and opencode
   recorders stay two-field. The identity summarizers attach a line to the payload
@@ -186,8 +179,7 @@ Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
   (`payload.<event>.<n>.json` from the opencode plugin, which has no pid; it
   caps payload dumps at 5 per hook name; fired.log counts stay exact).
 - `env.<event>.<n>.<pid>.txt` — written by the claude-code and codex loggers at
-  every hook event, with no opt-in, and by the copilot logger (which always writes
-  it): exactly six lines, in this order, `set NAME=<value>` or `unset NAME`, for
+  every hook event, with no opt-in: exactly six lines, in this order, `set NAME=<value>` or `unset NAME`, for
   `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`,
   `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
   `DIRECTOR_DISABLE`. Nothing else from the environment is saved. Same
@@ -212,8 +204,7 @@ Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
   `partial <bytes>`, `complete <bytes>`, or `refused-git` when the results dir is
   inside a git work tree, in which case nothing is copied). With no results dir
   named, no status is written either (see the `env.*` bullet). The copy is raw
-  (line 1 can hold instructions and account data): it goes through the sanitizer
-  before anything is committed.
+  (line 1 can hold instructions and account data): never commit it.
 - `turn1.out.*` / `turn1.err`, `turn2.out.*` / `turn2.err` — agent output.
 - `findings.md` — harness and version, date, the verdicts, a fired-event
   count table, per-event payload key listing, and the exact commands used.
@@ -231,13 +222,6 @@ against the current baseline, so old generations are dead weight (and inflate
 the PR file count past review tooling's limits). Prune the previous run when a
 fresh baseline lands.
 
-Exception: `findings/identity-*` dirs are not baselines. Each holds the sanitized
-evidence that the workstream identity design cites (one dir per harness and
-capture set, named `identity-<date>-v<version>`), `last-tested.json` does not
-point at it, and it is never pruned: a later capture set adds a new dir beside the
-old one. The rule above, and the "prune the previous run" step of "When to run
-it", apply to `run-*` and `director-*` dirs only.
-
 The same rule covers what `opencode/` adds: keep the latest `findings/director-*`
 run per OpenCode major and per release tested (`director-live.sh` records one
 per run, and `last-tested.json` does not point at them, so prune superseded ones
@@ -247,87 +231,6 @@ keeping both. `director-live.sh` writes only the text its detectors matched,
 never the model's output (the scratch hub holds a copy of a real project's
 digest), but still read a new `director-*` dir before committing it: no digest
 body, home path or email belongs in the public repo.
-
-## Identity evidence: sanitizer and leak check
-
-The identity canaries record what a harness really passes to a hook (session ids,
-attendance variables, subagent fields). Raw captures hold ids, home and temp
-paths, prompts, model and agent names and, for Codex, account data, so they stay
-outside the repository (`copilot/capture.sh` refuses an output dir inside a git
-work tree). What is committed is a sanitized subset under `<module>/findings/identity-<date>-v<version>/`:
-a `findings.md` (version, sanitized command lines, one entry per observation label
-with the files and fields or lines that show it), a `manifest.json` (the allowlist
-of kept files, fields and lines, each naming the entry that cites it) and only the
-files the entries cite.
-
-- `sanitize.sh RAW_DIR FINDINGS_DIR` writes the sanitized files from the raw
-  captures and prints the kept field and line list per file. Ids are replaced by
-  placeholders keyed by the raw value (`UUID-1`, `UUIDV7-1`, `SES-1`, `AGENT-1`:
-  the same id gets the same placeholder in every file, field, line and file name;
-  different ids get different ones), home, temp and scratch prefixes by `<HOME>`,
-  `<TMP>`, `<SCRATCH>`, and every value no entry cites by `<redacted>` (a JSON
-  file keeps its full key list). It reads both capture layouts (the 2026-11-13
-  one and the one the current loggers write; a `fired.log` line keeps its third
-  field only when it has exactly three fields and the third is the numeric pid
-  the current loggers write, so a 2026-11-13 line comes out with two fields).
-  `--out DIR` writes to a new dir instead, and `diff -r DIR FINDINGS_DIR` is then
-  the reproduction check. Without
-  `--out` the findings dir is regenerated in place, all or nothing: the new
-  generation is staged beside it, the old dir is renamed aside, the stage renamed
-  in (put back on any failure), and a file no manifest entry produces is gone;
-  `manifest.json` and `findings.md` are kept. A private path prefix the built-in
-  rules do not know (a build root) is replaced by `--map PREFIX=PLACEHOLDER` or
-  `CANARY_SANITIZE_MAP` only, never from `manifest.json` or `findings.md`; it is
-  replaced where a path starts (after a character outside `[A-Za-z0-9_.]` that is
-  not the `>` closing a named placeholder, or as the `/` of an attached option
-  such as `-I/p`), by the same rule the leak check's absolute-path class uses.
-  `--check FINDINGS_DIR` checks that `findings.md` names every kept item, that
-  every file the manifest produces is present, that the dir holds no file or dir
-  the manifest does not produce, that nothing in it (nor the dir itself) is a
-  symbolic link, and that `findings.md` cites no script internals (outside its
-  command lines it names no `.sh`, `.py`, `.js` or `.go` file and no `canary_`
-  function except `sanitize.sh` and `leakcheck.sh` and the files of its own dir);
-  the sanitizer itself never writes a link and refuses a `manifest.json` or
-  `findings.md` that is one;
-  `--selftest` runs a synthetic sample of the current layout (built in a temp
-  dir, never committed).
-- `leakcheck.sh [PATH...]` fails, naming `file:line` and the class, when a file
-  name or content carries a symbolic link (in every mode: a link is a hit by
-  itself and is never followed; as a file or dir argument, in a dir it walks, and
-  in the default scan), a home or temp path, a tilde or HOME-variable path, the
-  notes dir, the user name, a UUID (full, version 7 or partial; a date such as
-  `20261113-` is exempt), an OpenCode or Claude
-  agent id, an email, a token shape, a credential assignment, a Codex line-1
-  instruction or account key, a model or agent name (as a bare name and as the value
-  of `--model`, `-m`, `--fallback-model`, `-c model=`, `NAME_MODEL=`, `--agent`,
-  `subagent_type` or a JSON `model` or `agent_type` key; the value an option names
-  is a whole shell word, so a quoted or backslash-escaped space stays inside it,
-  and a `$VAR` or `<placeholder>` is not a name), or an absolute path that is
-  not under a placeholder or a public system root (`/opt/homebrew`, `/usr`, `/bin`,
-  `/sbin`, `/System`, `/dev/null`) or that has a `..` component (every `:`-joined
-  element of a token is checked, and a `/` starts a path after any character
-  outside `[A-Za-z0-9_.]` other than the `>` that closes a named placeholder: so
-  `--opt=/p`, `a,/p`, `2>/p`, `x@/p`, `${X:-/p}` and an attached option `-I/p` hit,
-  and a byte above 0x7F counts like a letter). Every candidate of a class that
-  exempts or allows something is judged on its own (`haiku opus` has two
-  candidates, a calendar date followed by a partial id has two). With paths it is
-  strict on every file; with none it checks the new or changed files under `hack/canary/`
-  against `HEAD`, applying the path, credential-assignment, model-name, agent-name
-  and absolute-path classes to evidence files (under a `findings/` dir) only, because
-  scripts and prose name paths, a default model or an auth file on purpose. A value an
-  entry or a command line cites on purpose (`--model haiku`) is let through by
-  `leakcheck.allow`, where each literal names the entry that cites it; the match is
-  exact (the hit's whole value, the unquoted word, JSON string or token, equals the
-  literal, never a part of a longer name, a first word of a quoted value, or a part
-  of the line) and applies to the model-name and agent-name classes only.
-  `--selftest` builds one positive per class and per form and a clean sample
-  and reports each (a symlink under a `findings/` path in a throwaway repo
-  included); `copilot/capture.sh --selftest` does the same for its output-dir
-  refusals and for its logger (the `fired.log` line, the owner-only modes).
-
-Before committing a capture set: sanitize it, run `sanitize.sh --check`, run
-`leakcheck.sh` on the new dir, and read the sanitized files once. A name or value
-that looks private and matches no class is a gap in the check: fix the check.
 
 ## When to run it
 

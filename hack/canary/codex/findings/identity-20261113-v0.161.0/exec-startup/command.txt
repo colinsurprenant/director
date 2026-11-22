@@ -1,1 +1,0 @@
-env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 CODEX_HOME=<scratch>/codex-home codex exec --sandbox workspace-write -C <SCRATCH>/canaries/ws-cx Run the shell command: echo TID=$CODEX_THREAD_ID   then reply with the single word ok

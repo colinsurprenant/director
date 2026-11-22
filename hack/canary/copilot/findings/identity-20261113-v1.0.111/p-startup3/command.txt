@@ -1,1 +1,0 @@
-env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 COPILOT_HOME=<scratch>/copilot-home copilot -p Run exactly this shell command: echo hello-canary   then reply with the single word ok --allow-tool=shell(echo:*) --model auto --auto-tier balance -n canary-named-cp   (cwd=ws-cp, user-level hooks in <scratch>/copilot-home/hooks/canary.json; no credentials copied)

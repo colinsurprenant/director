@@ -19,8 +19,8 @@
 #     is out, since a shell expands it after a ":" in an assignment) or the run is
 #     refused;
 #   - the output dir must be outside every git work tree (raw payloads carry
-#     prompts, paths and ids; they go through the sanitizer before anything is
-#     committed), and has no ".." component. A capture dir (<out>/<name>) is one
+#     prompts, paths and ids, and are never committed), and has no ".."
+#     component. A capture dir (<out>/<name>) is one
 #     safe path component that does NOT EXIST yet (a reused dir, empty or not,
 #     would mix two runs: the logger appends); it is reserved with one atomic mkdir
 #     and rechecked outside git once created. <out> may hold any number of other
@@ -93,7 +93,8 @@ idc_need() {
 }
 
 # idc_prepare_out <dir>: absolute path without a ".." component, outside git,
-# created, private. Sets OUT.
+# created private when it does not exist yet (an existing dir keeps its mode: it
+# is the caller's, and may be shared). Sets OUT.
 idc_prepare_out() {
   case "$1" in
     /*) : ;;
@@ -102,8 +103,10 @@ idc_prepare_out() {
   canary_no_dotdot "$1" "--out" || exit 1
   idc_safe_path "$1" "--out"
   canary_require_outside_git "$1" "--out" || exit 1
-  mkdir -p -- "$1" || idc_die "cannot create $1"
-  chmod 700 "$1" 2>/dev/null || true
+  if [ ! -d "$1" ]; then
+    mkdir -p -- "$1" || idc_die "cannot create $1"
+    chmod 700 "$1" 2>/dev/null || true
+  fi
   OUT="$(idc_abs_dir "$1")" || idc_die "cannot resolve $1"
   canary_require_outside_git "$OUT" "--out (resolved)" || exit 1
 }

@@ -1,1 +1,0 @@
-env -i HOME=$HOME PATH=$PATH USER=$USER TERM=xterm DIRECTOR_DISABLE=1 claude -p Run the Bash command: echo SID=$CLAUDE_CODE_SESSION_ID ATT=$CLAUDE_CODE_SESSION_ATTENDED  then reply with the single word ok --model haiku --allowedTools Bash --agent general-purpose --settings <hooks-><SCRATCH>/canaries/cc/p-agentflag>  (cwd=<SCRATCH>/canaries/ws-cc3)
