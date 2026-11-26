@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # common.sh — helpers for the Claude Code identity scripts. Sourced, never run.
 #
-# The identity runs answer the payload and environment rows of the identity
-# spec's canary table (CC-E every release, and the scripted arms of O-CC1 to
-# O-CC4) with the repo's own logging hook, hooks/logger.sh: per firing it saves
-# the payload and the six allowlisted environment variables (see the logger's
-# header for the capture layout).
+# The identity runs answer the attendance row of the identity spec's canary
+# table (CC-E, every release) with the repo's own logging hook, hooks/logger.sh:
+# per firing it saves the payload and the six allowlisted environment variables
+# (see the logger's header for the capture layout).
 #
 # Isolation of every run:
 #   - env -i with HOME, PATH, USER, TERM and DIRECTOR_DISABLE=1 (idc_launch, the
@@ -31,17 +30,14 @@
 # the capture's command.txt records it (rc: N):
 #   idc_headless  the child's own exit status; 124 when the 180 s cap ended it
 #                 (canary_run_capped: a portable watchdog, no timeout/gtimeout
-#                 needed; IDC_HEADLESS_CAP shortens it for tests); 97 when the cwd
-#                 cannot be entered;
+#                 needed); 97 when the cwd cannot be entered;
 #   idc_pty       ptyrun.py's exit table: 0 when ptyrun ended the session after the
 #                 Stop line (the child then dies of the SIGHUP, by design), 124 when
 #                 it had to end it at the cap, the child's own code when the child
 #                 exited first (128+signal for a signal), 127 when it cannot be
 #                 executed, 125 when the pty could not be set up; 97 as above.
-# A row script runs its arms through idc_arm, which records a failed arm; the
-# summary marks it and the script exits 1 at the end (idc_exit_status). A session
-# the maintainer ends from the keyboard (m-session.sh) records its status and never
-# fails the script.
+# attendance.sh runs its arms through idc_arm, which records a failed arm; the
+# summary marks it and the script exits 1 at the end (idc_exit_status).
 # Claude Code still writes its own session transcripts under ~/.claude/projects.
 
 [ -n "${IDC_COMMON_LOADED:-}" ] && return 0
@@ -57,8 +53,8 @@ HOOKS_DIR="$(CDPATH= cd -- "$IDC_DIR/../hooks" && pwd)"
 # The four events Director registers for Claude Code (internal/install/install.go),
 # SessionStart being installed twice (normal and compact). CC-E reads these.
 IDC_REGISTERED_EVENTS="SessionStart PostToolUse Stop SessionEnd"
-# Events wired in every identity run: the registered four, plus the ones the
-# other arms read.
+# Events wired in every identity run: the registered four, which the summaries
+# read, plus four more a session fires, which summarize.sh prints.
 IDC_EVENTS="SessionStart UserPromptSubmit PreToolUse PostToolUse Stop SubagentStart SubagentStop SessionEnd"
 # --dry-run: print the claude commands instead of running them.
 IDC_DRY=0
@@ -247,13 +243,12 @@ idc_note() {
 }
 
 # idc_headless <arm> <cwd> <claude args...>: a print-mode run (stdin closed, 180 s
-# cap, IDC_HEADLESS_CAP seconds if set). Output:
+# cap). Output:
 # <out>/<arm>/{command.txt,stdout.txt,stderr.txt,...}. The capture dir must not exist
 # (refused even under --dry-run). Returns the status of the launch: see the header.
 idc_headless() {
-  local arm="$1" cwd="$2" d rc settings cap="${IDC_HEADLESS_CAP:-180}"
+  local arm="$1" cwd="$2" d rc settings cap=180
   shift 2
-  case "$cap" in ''|*[!0-9]*) idc_die "IDC_HEADLESS_CAP '$cap' is not a number of seconds" 2 ;; esac
   idc_check_capture "$arm" "arm"
   d="$OUT/$arm"
   settings="$(idc_settings "$d")" || exit 1
@@ -277,8 +272,7 @@ idc_headless() {
 
 # idc_pty <arm> <cwd> <max-seconds> <claude args...>: an interactive run on a
 # fresh pty with no keystrokes (ptyrun.py). It ends 6 s after the first Stop line of
-# fired.log ("<ts> Stop" or "<ts> Stop <pid>"; SubagentStop and SessionEnd have then
-# fired), or at the cap. The capture dir must not exist (refused even under
+# fired.log ("<ts> Stop" or "<ts> Stop <pid>"), or at the cap. The capture dir must not exist (refused even under
 # --dry-run). Returns ptyrun's exit status (header: 0 after a Stop, 124 at the cap,
 # the child's own code, 127, 125).
 idc_pty() {
@@ -306,19 +300,10 @@ idc_pty() {
   return "$rc"
 }
 
-# idc_sid <results-dir> [event]: the session_id of the first firing of <event>
-# (default SessionStart) in the capture: the payload of the first fired.log line of
-# that event (attached by name, canary_firing_payload).
-idc_sid() {
-  local f
-  f="$(canary_firing_payload "$1" "${2:-SessionStart}" 1)"
-  [ -n "$f" ] || return 0
-  jq -r '.session_id // empty' "$f" 2>/dev/null
-}
-
-# The prompt of the id arms: one Bash call that prints the three variables the
-# rows compare, then a one-word reply. The $VARs are for Claude Code's Bash tool
-# shell to expand, not for this script.
+# The prompt of the attendance arms: one Bash call that prints the session id and
+# the two attendance variables as the Bash tool's shell sees them, then a one-word
+# reply. The $VARs are for Claude Code's Bash tool shell to expand, not for this
+# script.
 # shellcheck disable=SC2016
 IDC_PROMPT_ID='Run the Bash command: echo SID=$CLAUDE_CODE_SESSION_ID ATT=$CLAUDE_CODE_SESSION_ATTENDED EP=$CLAUDE_CODE_ENTRYPOINT  then reply with the single word ok'
 

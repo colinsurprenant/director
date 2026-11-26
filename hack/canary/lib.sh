@@ -222,8 +222,8 @@ canary_without_git_env() {
 # independent tests, either one is enough: a `.git` entry (directory or gitfile)
 # in the dir or any ancestor, and git's own answer under a controlled environment
 # (canary_scratch_git, so a caller's GIT_DIR cannot steer it). Used by the
-# identity scripts to keep raw captures (hook payloads, rollout line 1) out of
-# anything that can be committed.
+# identity scripts to keep raw captures (hook payloads) out of anything that can be
+# committed.
 canary_in_git_worktree() {
   local probe="$1" dir out rc
   while [ ! -d "$probe" ]; do
@@ -369,8 +369,7 @@ canary_plain_target() {
 
 
 # --- fired.log attachment ------------------------------------------------------
-# The claude-code and codex loggers append one line per firing BEFORE they write its
-# payload:
+# The claude-code logger appends one line per firing BEFORE it writes its payload:
 #   fired.log                         "<ISO-UTC-seconds> <Event> <pid>"  (line order is firing order)
 #   payload.<Event>.<n>.<pid>.json    the payload of that firing
 # <pid> is the logger process: the third field of the line and the last number in the
@@ -501,13 +500,6 @@ canary_firings() { canary__attach "$1" rows; }
 # (older captures), the fallback to counting and what is unsure about it. Prints
 # nothing when every line is attached by name.
 canary_attach_warnings() { canary__attach "$1" warn; }
-
-# canary_firing_payload <capture-dir> <Event> <k> — the payload file attached to the
-# k-th (1-based) fired.log line of <Event>, or nothing: the first SessionStart is the
-# payload of the first SessionStart LINE, not of the lowest-numbered file.
-canary_firing_payload() {
-  canary_firings "$1" | awk -F'\t' -v e="$2" -v k="$3" '$3 == e && $4 == k && !done { print $5; done = 1 }'
-}
 
 # --- a portable cap ----------------------------------------------------------------
 # canary_run_capped <seconds> <cmd...> — run <cmd> under a hard cap without timeout or

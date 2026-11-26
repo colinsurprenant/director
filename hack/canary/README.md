@@ -47,28 +47,26 @@ that regression loud.
 - `opencode/` — OpenCode (`opencode`).
 - `cursor-cli/` — Cursor CLI (`cursor-agent`), plus the parked IDE check.
 
-`claude-code/identity/` and `codex/identity/` hold the identity row scripts
-(the scripted rows, the maintainer-row sessions, `attendance.sh` for CC-E) and
-their summarizers. Each takes its output dir as an argument, refuses one inside
-a git work tree, and launches with `DIRECTOR_DISABLE=1` except where
-`DIRECTOR_DISABLE` is the variable under test (`codex/identity/m-service.sh`).
-Each capture dir and each project dir is created with one atomic `mkdir` of its
-final component (its parents may be made with `mkdir -p`), so two runs cannot
-share one; a capture or project dir that already exists is refused, empty or
-not (the loggers append, so a reused dir would mix runs). `summarize.sh` and
-`m-project.sh --summarize` read an existing dir. A script removes the dirs it
-created when it stops before its first launch, so a retry with the same name
-works. A scripted arm whose launch fails (a nonzero headless exit, or a
-`claude-code/identity/ptyrun.py` exit other than 0: it exits 0 when it ended a
-session after the awaited `Stop` line, 124 at its cap, the child's own code when
+`claude-code/identity/` holds the Claude Code attendance check that a later
+release reruns: `attendance.sh` (CC-E, the scripted arms), `m-project.sh` (the
+scratch project for the desktop-app and IDE-extension arms, which the maintainer
+drives) and their summarizer. Each takes its output dir as an argument, refuses
+one inside a git work tree, and runs with `DIRECTOR_DISABLE=1` (`attendance.sh`
+launches Claude Code with it; `m-project.sh` pins it in the scratch project's
+settings, and its capture shows whether it arrived). Each capture dir and each
+project dir is created with one atomic `mkdir` of its final component (its
+parents may be made with `mkdir -p`), so two runs cannot share one; a capture or
+project dir that already exists is refused, empty or not (the logger appends, so
+a reused dir would mix runs). `summarize.sh` and `m-project.sh --summarize` read
+an existing dir. A script removes the dirs it created when it stops before its
+first launch (for `m-project.sh`, before it finishes preparing), so a retry with
+the same name works. A scripted arm whose launch fails (a nonzero headless exit,
+or a `claude-code/identity/ptyrun.py` exit other than 0: it exits 0 when it ended
+a session after the awaited `Stop` line, 124 at its cap, the child's own code when
 the child exits first, 127 for an exec failure, 125 for a pty failure) is marked
-in the summary and the script exits nonzero; a session the maintainer ends at
-the keyboard never fails its script. Caps are enforced without coreutils.
-`codex/identity/logger-smoke.sh` checks the logger contract against the HEAD
-loggers; `codex/identity/identity-smoke.sh` runs the identity scripts against
-stub harnesses. Their captures are raw (ids, paths, prompts and, for Codex,
-account data) and are never committed: the answers they give are recorded in
-the workstream identity design.
+in the summary and the script exits nonzero. Caps are enforced without coreutils.
+The captures are raw (ids, paths and prompts) and are never committed: the
+answers they gave are recorded in the workstream identity design.
 
 `lib.sh` holds the shared helpers (timestamps, results-dir creation, fired-log
 analysis, findings header, version recording) so the modules stay thin. The
@@ -168,43 +166,29 @@ nothing else is ever deleted.
 Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
 
 - `fired.log` — one `<timestamp> <event>` line per hook firing, appended first,
-  so line order is firing order. The claude-code and codex loggers write
-  the hook's pid as a third field, `<ISO-UTC-seconds> <Event> <pid>`, the `<pid>`
-  of that firing's `payload.<Event>.<n>.<pid>.json`; the cursor-cli and opencode
-  recorders stay two-field. The identity summarizers attach a line to the payload
-  with that event and pid (a pid repeated within one event, and a payload no line
-  names, are warned about); a two-field capture (an older one, or cursor-cli or
-  opencode) falls back to attaching by count, with a warning.
+  so line order is firing order. The claude-code logger writes the hook's pid as
+  a third field, `<ISO-UTC-seconds> <Event> <pid>`, the `<pid>` of that firing's
+  `payload.<Event>.<n>.<pid>.json`; the codex, cursor-cli and opencode recorders
+  stay two-field. `claude-code/identity/summarize.sh` attaches a line to the
+  payload with that event and pid (a pid repeated within one event, and a
+  payload no line names, are warned about); a two-field capture falls back to
+  attaching by count, with a warning.
 - `payload.<event>.<n>.<pid>.json` — the raw payload for each firing
   (`payload.<event>.<n>.json` from the opencode plugin, which has no pid; it
   caps payload dumps at 5 per hook name; fired.log counts stay exact).
-- `env.<event>.<n>.<pid>.txt` — written by the claude-code and codex loggers at
-  every hook event, with no opt-in: exactly six lines, in this order, `set NAME=<value>` or `unset NAME`, for
-  `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`,
+- `env.<event>.<n>.<pid>.txt` — written by the claude-code logger only, at every
+  hook event, with no opt-in: exactly six lines, in this order, `set NAME=<value>`
+  or `unset NAME`, for `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_ENTRYPOINT`,
   `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
   `DIRECTOR_DISABLE`. Nothing else from the environment is saved. Same
-  `<n>.<pid>` as the payload file of that firing. `claude-code/probe.sh` and
-  `codex/probe.sh` unset `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
-  `OPENCODE_SESSION_ID`, `CLAUDE_CODE_SESSION_ATTENDED` and
-  `CLAUDE_CODE_ENTRYPOINT` before launching the harness, so the file shows only
-  what the harness itself sets. The identity summarizers read it; no probe
-  summarizer does. With `CANARY_RESULTS_DIR` unset or empty (no results dir
-  named) the codex logger writes no `env.*` and no `line1.*`, not even a status
-  file, and the claude-code logger no `env.*`; `fired.log` and the payloads still
-  go to a fallback dir, so the hook never fails. `env.*`, `line1.*` and a results
-  dir the logger creates are created under `umask 077`.
-- `line1.<event>.<n>.<pid>.status` and `.jsonl` — codex logger, opt-in only
-  (the argument `--line1` anywhere after the event name in the hook command
-  string; other arguments are ignored; probe.sh never passes it): a raw copy of
-  line 1 of the payload's `transcript_path` taken at hook time (the value of the
-  `transcript_path` key at depth 1 of the payload, the first if it is repeated, so
-  a key nested deeper or named inside a string is not read; no depth-1 key is
-  `absent`; a value that is not a string, an empty string, one with a backslash
-  escape, or a failed scan is `unparsed`), and one status line (`absent`, `unparsed`, `unreadable`,
-  `partial <bytes>`, `complete <bytes>`, or `refused-git` when the results dir is
-  inside a git work tree, in which case nothing is copied). With no results dir
-  named, no status is written either (see the `env.*` bullet). The copy is raw
-  (line 1 can hold instructions and account data): never commit it.
+  `<n>.<pid>` as the payload file of that firing. `claude-code/probe.sh` unsets
+  `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
+  `CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` before launching
+  the harness, so the file shows only what the harness itself sets. The identity
+  scripts read it; no probe summarizer does. With `CANARY_RESULTS_DIR` unset or
+  empty (no results dir named) the logger writes no `env.*`; `fired.log` and the
+  payloads still go to a fallback dir, so the hook never fails. `env.*` and a
+  results dir the logger creates are created under `umask 077`.
 - `turn1.out.*` / `turn1.err`, `turn2.out.*` / `turn2.err` — agent output.
 - `findings.md` — harness and version, date, the verdicts, a fired-event
   count table, per-event payload key listing, and the exact commands used.
@@ -248,9 +232,13 @@ writes a new `findings/run-*` dir and repoints `last-tested.json` at it, so
 the new one. Diff the new `findings.md` against that prior baseline to spot a
 regression. A clean run is already the new baseline: commit it and prune the
 prior dir. On a Claude Code version change also run
-`claude-code/identity/attendance.sh` (CC-E, every release): it records what
-`CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` hold at the four
-events Director registers, in `claude -p` and in an interactive session.
+`claude-code/identity/attendance.sh` (the every-release attendance check): it
+records what `CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` hold at
+the four events Director registers, in `claude -p` and in an interactive
+session. `claude-code/identity/m-project.sh` prepares a scratch project that
+does the same for the desktop app and the VS Code extension, which need a
+person at the keyboard; a surface not run on a release is named as untested on
+that version.
 
 **A new harness (adapter acceptance).** Build the canary module before the
 install adapter, not after. A green contract (hooks fire, injection lands,

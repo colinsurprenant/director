@@ -14,14 +14,6 @@
 #                         print the commands it WOULD run, do not call codex
 #   ./probe.sh --keep     keep the temp sandbox dirs after the run
 #
-# Environment: the probe unsets CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID,
-# OPENCODE_SESSION_ID, CLAUDE_CODE_SESSION_ATTENDED and CLAUDE_CODE_ENTRYPOINT for
-# every harness it launches (before the first launch, so the version check is
-# covered too). The logger saves those variables per firing into findings/ (env.*),
-# a directory that can be committed; run from inside another harness session the
-# probe would otherwise save THAT session's ids into the baseline. Everything else
-# of the caller's environment is inherited as before.
-#
 # Exit codes:
 #   0  the probe RAN (verdicts are data, including a negative one)
 #   1  operational error (setup failed, unexpected condition)
@@ -56,12 +48,6 @@ HARNESS="codex"
 
 # shellcheck source=../lib.sh
 . "$CANARY_DIR/lib.sh"
-
-# The caller's session ids must not reach a launched harness (see the header). The
-# unset happens here, before the first launch, and holds for the rest of the script.
-PROBE_UNSET_VARS="CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_ENTRYPOINT"
-# shellcheck disable=SC2086
-unset $PROBE_UNSET_VARS
 
 # ---------------------------------------------------------------------------
 # Flags
@@ -273,9 +259,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
   cat >&2 <<EOF
 [canary] --dry-run: setup complete, NOT invoking codex.
 
-Environment: unset $PROBE_UNSET_VARS
-  (the caller's values never reach codex; everything else is inherited)
-
 Would run (turn 1, injection probe):
   CODEX_HOME="$SANDBOX_HOME" $CODEX_BIN exec --dangerously-bypass-hook-trust \\
     --sandbox workspace-write -C "$WORKSPACE" "$TURN1_PROMPT"
@@ -403,7 +386,6 @@ canary_findings_header "$FINDINGS_MD" "$HARNESS" "$AGENT_VERSION" "$RUN_TS"
 
   printf '## Commands used\n\n'
   printf '```\n'
-  printf '# environment: unset %s\n' "$PROBE_UNSET_VARS"
   printf '# turn 1 (injection probe)\n'
   printf 'CODEX_HOME=<sandbox> %s exec --dangerously-bypass-hook-trust --sandbox workspace-write -C <ws> "%s"\n' "$CODEX_BIN" "$TURN1_PROMPT"
   printf '# turn 2 (tool-loop probe)\n'
