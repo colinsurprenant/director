@@ -1,0 +1,140 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/render"
+)
+
+// emit_report.go is what a handoff tells its writer around the append: the lines
+// printed before it (what the refs name that is no longer live, or not in the
+// log at all) and the second line of the echo after it (what the handoff
+// retired). Nothing here blocks a write: the refusals live in emit_route.go and
+// run first. A handoff's refs are P, the ids in them that are handoffs of this
+// log, and X, the rest; the fold retires exactly the elements of P below the new
+// handoff's own id, so the echo can state the retirement without folding.
+
+// healthEventEmit is the event name of the health-log lines `director emit`
+// writes: the pre-append report and the clock-skew warning, each once, through
+// hook.LogHealthQuietly.
+const healthEventEmit = "emit"
+
+// splitHandoffRefs splits refs (canonical ULIDs) into P, the ones that are
+// handoffs in events, and X, the rest, X sorted ascending like P. An id is a
+// handoff if ANY line carrying it is one, the fold's own rule (a merged or
+// hand-edited log can reuse an id).
+func splitHandoffRefs(events []event.Event, refs []string) (p, x []string) {
+	isHandoff := make(map[string]bool, len(refs))
+	named := make(map[string]bool, len(refs))
+	for _, r := range refs {
+		named[r] = true
+	}
+	for _, e := range events {
+		if named[e.ID] && e.Type == event.KindHandoff {
+			isHandoff[e.ID] = true
+		}
+	}
+	for _, r := range refs {
+		if isHandoff[r] {
+			p = append(p, r)
+		} else {
+			x = append(x, r)
+		}
+	}
+	sort.Strings(p)
+	sort.Strings(x)
+	return p, x
+}
+
+// handoffReport is the pre-append report of a handoff that carries refs, one
+// line per element worth saying anything about, replaced lines first and each
+// group ascending. events is the log as read before the append.
+//   - An element of P that is no longer live: either another live handoff already
+//     replaced it (that one stays live beside this handoff), or something else
+//     retired it, and naming it retires nothing more.
+//   - An element of X that is not in the log at all: kept in refs as an
+//     unresolved cross-link. An element of X that is a known non-handoff (a note,
+//     a decision, an open-item) is an ordinary cross-link and prints nothing.
+func handoffReport(events []event.Event, p, x []string) []string {
+	proj := render.Fold(events)
+	live := make(map[string]bool)
+	for _, stack := range proj.ResumeHandoffs {
+		for _, h := range stack {
+			live[h.ID] = true
+		}
+	}
+	var lines []string
+	for _, id := range p {
+		if live[id] {
+			continue
+		}
+		r, retired := proj.Retired[id]
+		switch {
+		case !retired:
+			// Not live and not retired by any rule the fold records: nothing to
+			// attribute, so the line says only what is true.
+			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live; naming it retires nothing more.", id))
+		case live[r.By]:
+			lines = append(lines, fmt.Sprintf("ℹ %s was already replaced by %s, which stays live beside this handoff.", id, r.By))
+		default:
+			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live (%s by %s); naming it retires nothing more.", id, r.Verb, r.By))
+		}
+	}
+
+	held := make(map[string]bool, len(x))
+	for _, id := range x {
+		held[id] = false
+	}
+	for _, e := range events {
+		if _, asked := held[e.ID]; asked {
+			held[e.ID] = true
+		}
+	}
+	for _, id := range x {
+		if !held[id] {
+			lines = append(lines, fmt.Sprintf("ℹ %s is not in this project's log; kept in refs as an unresolved cross-link.", id))
+		}
+	}
+	return lines
+}
+
+// handoffEcho is the second line of a handoff's echo, plus a warning per parent
+// that sorts above the minted id. p is the handoff's P. The elements of P below
+// the new id are what the fold retires (P↓): when there are any the line names
+// them. Otherwise the handoff is a root, a fact the line states without a recipe,
+// together with how many other positions are live on its workstream, read from the
+// log after the append (best effort: an unreadable log leaves the bare root form).
+// A parent above the new id cannot be retired (the fold only retires what sorts
+// below the handoff that names it), and a clock that moved back is the usual cause:
+// each gets a warning, and when every parent is above, the line is the root form,
+// never "replaces" with an empty list.
+func handoffEcho(store *event.Store, ev event.Event, p []string) (line string, skew []string) {
+	var below []string
+	for _, id := range p {
+		if id < ev.ID {
+			below = append(below, id)
+		} else {
+			skew = append(skew, fmt.Sprintf("⚠ %s sorts after this handoff (clock moved back?), so it is not retired and stays live.", id))
+		}
+	}
+	if len(below) > 0 {
+		return fmt.Sprintf("handoff %s: replaces %s", ev.ID, ulidList(below)), skew
+	}
+	line = fmt.Sprintf("handoff %s: root", ev.ID)
+	events, err := store.ReadAll()
+	if err != nil {
+		return line, skew
+	}
+	others := 0
+	for _, h := range render.Fold(events).ResumeHandoffs[ev.Workstream] {
+		if h.ID != ev.ID {
+			others++
+		}
+	}
+	if others > 0 {
+		line += fmt.Sprintf("; %d other live position(s) on [%s] stay live", others, ev.Workstream)
+	}
+	return line, skew
+}

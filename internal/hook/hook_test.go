@@ -258,9 +258,10 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed a handoff for THIS workstream so the resume-point anchor appears.
+	// Seed a handoff for THIS workstream so the resume choice appears.
 	store := event.NewStore(hub, ws.RepoKey)
-	if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindHandoff, Area: "x", Body: "doing X, next Y"}); err != nil {
+	seeded, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindHandoff, Area: "x", Body: "doing X, next Y"})
+	if err != nil {
 		t.Fatalf("seed handoff: %v", err)
 	}
 
@@ -303,13 +304,17 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 	if b, p := strings.Index(ctx, "## Acknowledge on entry"), strings.Index(ctx, "## Director protocol"); b < 0 || p < 0 || b > p {
 		t.Errorf("acknowledgment banner must precede the emit protocol (banner@%d, protocol@%d):\n%s", b, p, ctx)
 	}
-	if !strings.Contains(ctx, "Resume point") {
-		t.Errorf("injection missing the resume-point anchor for the current workstream:\n%s", ctx)
+	// One live position, on the checkout default: the one-position choice block,
+	// without a --workstream flag, ends the payload.
+	wantChoice := "## Resume choice\nOne live position: [" + ws.ID + "] " + seeded.ID + ". To continue it, read it in full (`director show " + seeded.ID + "`) and pass `--refs " + seeded.ID + "`. Other work starts its own workstream (`--workstream <name>` on every emit; default [" + ws.ID + "]); a handoff retires only what `--refs` names, so this position stays live.\n"
+	if !strings.HasSuffix(ctx, wantChoice) {
+		t.Errorf("injection should end with the one-position resume choice %q:\n%s", wantChoice, ctx)
 	}
-	// The resume point references the digest above it, so it must FOLLOW the
-	// digest — it is the one banner-adjacent block that stays in the tail.
-	if r, d := strings.Index(ctx, "## Resume point"), strings.Index(ctx, "# director render"); r < 0 || d < 0 || r < d {
-		t.Errorf("resume point must follow the render digest it references (resume@%d, digest@%d):\n%s", r, d, ctx)
+	// The choice points at the digest's handoffs above it, so it must FOLLOW the
+	// digest — it is the one block adjacent to the banner's concern that stays in
+	// the tail.
+	if r, d := strings.Index(ctx, "## Resume choice"), strings.Index(ctx, "# director render"); r < 0 || d < 0 || r < d {
+		t.Errorf("resume choice must follow the render digest it references (resume@%d, digest@%d):\n%s", r, d, ctx)
 	}
 	if !strings.Contains(ctx, "commits you to nothing and needs no approval") {
 		t.Errorf("injected protocol should clarify that emit RECORDS (not a commitment to act):\n%s", ctx)
@@ -330,25 +335,41 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"handoff at each natural boundary":                   "each natural boundary of work that will resume",
 		"starting a task needs no event":                     "Starting a task needs no event",
 		"decision refs reach any workstream":                 "supersedes the named decisions, any workstream's",
-		"handoff refs supersede same-workstream handoffs":    "supersedes the named same-workstream handoffs",
-		"ref-less handoff retires every older position":      "a handoff without refs retires every older position of its workstream",
-		"a note's refs may not name a handoff":               "On a note, `--refs` naming a handoff is refused",
-		"the cross-link remedy leads":                        "is refused (cite its ULID in the body instead); `--conclude <ulid>`",
-		"concluding is explicit on the note":                 "`--conclude <ulid>` concludes it and every older position of its workstream",
-		"only complete concludes a handoff":                  "which only `/director:complete` may do",
-		"conclude needs a live resume point":                 "and only on a live resume point",
-		"note refs on a decision retire nothing":             "a note's refs on a decision retire nothing",
+		"a handoff retires exactly the positions it names":   "On a handoff it retires exactly the named positions (one workstream's) and nothing else",
+		"other sessions' positions stay live":                "other sessions' positions stay live, so starting your own workstream beside them is safe",
+		"new work omits refs":                                "New work omits `--refs`.",
+		"each position read in full first":                   "each read in full first (`director show`)",
+		"your next handoff replaces your own previous one":   "your next handoff replaces your own previous one",
+		"a position only started from is cited, not named":   "A position you only started from is not replaced: cite its ULID in the body.",
+		"a note's refs may not name a handoff or unknown id": "A note's `--refs` may not name a handoff or an id this log does not hold (cite it in the body)",
+		"concluding is explicit on the note":                 "`--conclude <ulid,...>` on a note retires exactly those",
+		"complete, or a deliberate move, concludes":          "`/director:complete`, or a deliberate move",
+		"--workstream puts an event on a named workstream":   "`--workstream <name>` puts an event on a named workstream (default: this checkout's)",
+		"the line's name is chosen before its first emit":    "Choose your line's name before your first emit",
+		"the name rides on every emit":                       "pass it on every emit: close-out finds a line's items by its name",
+		"continuing another line repeats its name":           "Continuing another workstream's position repeats that workstream's name.",
 		"full bodies one show away":                          "`director show <ulid>`",
 		"handoff is the boundary suggestion":                 "suggest `/director:handoff`",
 		"handoff when context is filling up":                 "context filling up",
-		"handoff self-routes to complete when merged":        "on a merged, clean worktree branch it runs `/director:complete` itself",
-		"complete stays valid to run directly":               "also valid to run directly",
-		"close-out before the branch or worktree is deleted": "before the branch or worktree is deleted",
+		"a finished workstream gets complete, by name":       "When a workstream is finished, suggest `/director:complete <workstream>`",
 		"a one-shot task takes a note, never a handoff":      "takes a note, never a handoff",
 		"a handed-off one-shot task plants a phantom one":    "phantom resume point",
 	} {
 		if !strings.Contains(ctx, want) {
 			t.Errorf("injected protocol lost the %q rule; missing %q:\n%s", rule, want, ctx)
+		}
+	}
+	// The write rules changed with the schema stamp: none of the old sweep and
+	// self-routing wording may survive in what a session reads.
+	for _, gone := range []string{
+		"a handoff without refs retires every older position",
+		"concludes it and every older position of its workstream",
+		"on a merged, clean worktree branch it runs `/director:complete` itself",
+		"your-resume-point-ulid",
+		"supersedes the named same-workstream handoffs",
+	} {
+		if strings.Contains(ctx, gone) {
+			t.Errorf("injected protocol still carries the retired wording %q:\n%s", gone, ctx)
 		}
 	}
 	if !strings.Contains(ctx, "director resolve") {
@@ -393,14 +414,14 @@ func TestSessionStartProtocolScopedToAdopted(t *testing.T) {
 	if strings.Contains(got, "## Director protocol") {
 		t.Errorf("un-adopted repo must NOT get the emit protocol (would nag unrelated repos):\n%s", got)
 	}
-	// The banner and resume point are managed-gated for the same reason as the
+	// The banner and resume choice are managed-gated for the same reason as the
 	// protocol; lock their absence too so a refactor can't move their writes
 	// outside the managed guard unnoticed.
 	if strings.Contains(got, "## Acknowledge on entry") {
 		t.Errorf("un-adopted repo must NOT get the acknowledgment banner:\n%s", got)
 	}
-	if strings.Contains(got, "## Resume point") {
-		t.Errorf("un-adopted repo must NOT get a resume point:\n%s", got)
+	if strings.Contains(got, "## Resume choice") {
+		t.Errorf("un-adopted repo must NOT get a resume choice:\n%s", got)
 	}
 }
 
@@ -508,10 +529,10 @@ func TestSessionStartCodexCommandNames(t *testing.T) {
 	if strings.Contains(got, "/director:complete") || strings.Contains(got, "/director:handoff") {
 		t.Errorf("codex session must not be told CC command names:\n%s", got)
 	}
-	// This fixture is managed (seeded note) but has NO handoff for the
-	// workstream — the resume-point block must be absent, not empty-headed.
-	if strings.Contains(got, "## Resume point") {
-		t.Errorf("no handoff for this workstream, so no resume point should be injected:\n%s", got)
+	// This fixture is managed (seeded note) but holds NO live position on any
+	// workstream — the resume choice must be absent, not empty-headed.
+	if strings.Contains(got, "## Resume choice") {
+		t.Errorf("no live position anywhere, so no resume choice should be injected:\n%s", got)
 	}
 	// Codex alone is told the one dir to grant, resolved for this project. Match
 	// the decoded context: a Windows path's backslashes are JSON-escaped in got.
@@ -565,7 +586,7 @@ func TestSessionStartOpenCodeCommandNames(t *testing.T) {
 // TestSessionStartHasNoCloseOutNudge: the close-out nudge is gone. Its trigger
 // (a sibling workstream whose branch is deleted and which still owns an open
 // item) is set up exactly as it was, and the next session on the repo is handed
-// the digest, the protocol and the resume point and nothing about a close-out.
+// the digest, the protocol and the resume choice and nothing about a close-out.
 // The nudge repeated at every session start for as long as the state held, and
 // nothing in the close-out flow archives the sibling's fleet row any more.
 func TestSessionStartHasNoCloseOutNudge(t *testing.T) {
@@ -598,7 +619,7 @@ func TestSessionStartHasNoCloseOutNudge(t *testing.T) {
 		t.Fatalf("main session start exit = %d", code)
 	}
 	ctx := injectedContext(t, out.String())
-	for _, want := range []string{"## Director protocol", "## Resume point", "loose end"} {
+	for _, want := range []string{"## Director protocol", "## Resume choice", "loose end"} {
 		if !strings.Contains(ctx, want) {
 			t.Errorf("the payload lost %q (test setup):\n%.2000s", want, ctx)
 		}
@@ -666,10 +687,22 @@ func TestEmitGuardBlocksDecisionWithoutEmit(t *testing.T) {
 	}
 	// The guard fires at stop time, when an ad-hoc handoff is likeliest, so its
 	// emit template must teach the same refs contract every other surface does —
-	// a bare --type handoff here would coach the shape that buries a parallel
-	// session's position.
-	if !strings.Contains(got, "--refs") {
-		t.Errorf("block reason should carry the handoff's --refs contract, got %q", got)
+	// a bare --type handoff here would leave a session guessing what --refs does.
+	// Decoded, because the JSON envelope escapes < and > in the placeholders.
+	var env struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(got), &env); err != nil {
+		t.Fatalf("unmarshal block output: %v\n%s", err, got)
+	}
+	const wantRefs = "A handoff's `--refs` names exactly the position(s) it replaces, each read in full first; new work omits it and may name its workstream with `--workstream <name>`."
+	if !strings.Contains(env.Reason, wantRefs) {
+		t.Errorf("block reason should carry the handoff's --refs contract %q, got %q", wantRefs, env.Reason)
+	}
+	for _, gone := range []string{"your-resume-point-ulid", "injected ground truth", "omit only if it showed none"} {
+		if strings.Contains(env.Reason, gone) {
+			t.Errorf("block reason still carries the retired refs wording %q: %q", gone, env.Reason)
+		}
 	}
 	// The transcript lags the turn, so a block can land on a turn that DID emit;
 	// the reason must say not to emit that event a second time.
@@ -2536,13 +2569,14 @@ func TestShellSingleQuote(t *testing.T) {
 	}
 }
 
-// TestSessionStartResumePointStacksParallelPositions: when parallel sessions of
-// THIS workstream handed off without seeing each other, the digest carries both
-// positions and the resume block must say so — the single-position wording
-// ("resume from it") would let the model silently pick one and drop the other.
-// The block names the count, demands their UNION, and spells out the
-// consolidating --refs the next handoff owes.
-func TestSessionStartResumePointStacksParallelPositions(t *testing.T) {
+// TestSessionStartResumeChoiceStacksParallelPositions: when parallel sessions of
+// ONE workstream handed off without seeing each other, the digest carries both
+// positions and the resume choice must say so. It names no position as the
+// reader's own: it counts the project's live positions and workstreams and says
+// to continue the workstream the request belongs to. Consolidating with one
+// handoff that names both collapses the stack back to one position, and the
+// one-position wording returns.
+func TestSessionStartResumeChoiceStacksParallelPositions(t *testing.T) {
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "main")
 	ws := mustResolve(t, repo)
@@ -2567,36 +2601,27 @@ func TestSessionStartResumePointStacksParallelPositions(t *testing.T) {
 	}
 	ctx := injectedContext(t, out.String())
 
-	if !strings.Contains(ctx, "has 2 un-consolidated positions in the digest above") {
-		t.Errorf("multi-position resume block must name the count:\n%s", ctx)
+	wantSeveral := "## Resume choice\n2 live positions on 1 workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [" + ws.ID + "]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n"
+	if !strings.HasSuffix(ctx, wantSeveral) {
+		t.Errorf("injection should end with the several-position resume choice %q:\n%s", wantSeveral, ctx)
 	}
-	if !strings.Contains(ctx, "treat their union as your last position") {
-		t.Errorf("multi-position resume block must demand the union of the positions:\n%s", ctx)
-	}
-	if !strings.Contains(ctx, "--refs naming each of their ULIDs") {
-		t.Errorf("multi-position resume block must demand the consolidating refs:\n%s", ctx)
-	}
-	// The stacked wording must still disambiguate the OTHER workstreams' lines:
-	// "read ALL of them" is a trap next to a digest whose handoffs section also
-	// lists siblings, and the single-position wording is where that clause
-	// otherwise lives.
-	if !strings.Contains(ctx, "sibling workstreams' positions, for awareness only") {
-		t.Errorf("a stacked resume block must still mark the other workstreams' handoffs as awareness-only:\n%s", ctx)
-	}
-	if strings.Contains(ctx, "is YOUR last position") {
-		t.Errorf("the single-position wording must not survive a stack — it names one of several:\n%s", ctx)
+	// The several-position wording names no position as the reader's own.
+	for _, gone := range []string{"is YOUR last position", "treat their union", "un-consolidated", "YOUR workstream"} {
+		if strings.Contains(ctx, gone) {
+			t.Errorf("the choice block must not carry the old wording %q:\n%s", gone, ctx)
+		}
 	}
 	// Both positions must be IN the digest for the block to point at them, and
-	// the position they both consumed must be gone.
+	// the position they both named must be gone.
 	if !strings.Contains(ctx, "session A position") || !strings.Contains(ctx, "session B position") {
-		t.Errorf("both un-consolidated positions must render in the digest:\n%s", ctx)
+		t.Errorf("both live positions must render in the digest:\n%s", ctx)
 	}
 	if strings.Contains(ctx, "position both sessions read") {
-		t.Errorf("the explicitly superseded position must leave the digest:\n%s", ctx)
+		t.Errorf("the explicitly replaced position must leave the digest:\n%s", ctx)
 	}
 
-	// Consolidating with one handoff that refs BOTH collapses the stack back to
-	// a single position — and the original wording returns verbatim.
+	// Consolidating with one handoff that names BOTH collapses the stack back to
+	// a single position, and the one-position wording returns.
 	logged, err := store.ReadAll()
 	if err != nil {
 		t.Fatalf("read log: %v", err)
@@ -2605,9 +2630,10 @@ func TestSessionStartResumePointStacksParallelPositions(t *testing.T) {
 	for _, h := range render.Fold(logged).ResumeHandoffs[ws.ID] {
 		refs = append(refs, h.ID)
 	}
-	if _, err := event.Emit(store, ws.ID, event.EmitParams{
+	merged, err := event.Emit(store, ws.ID, event.EmitParams{
 		Type: event.KindHandoff, Area: "x", Refs: refs, Body: "consolidated position",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("seed consolidating handoff: %v", err)
 	}
 	out.Reset()
@@ -2615,19 +2641,111 @@ func TestSessionStartResumePointStacksParallelPositions(t *testing.T) {
 		t.Fatalf("exit code after consolidation = %d, want 0", code)
 	}
 	ctx = injectedContext(t, out.String())
-	if !strings.Contains(ctx, "is YOUR last position") {
-		t.Errorf("a consolidated single position must get the original resume wording:\n%s", ctx)
+	if want := "## Resume choice\nOne live position: [" + ws.ID + "] " + merged.ID + "."; !strings.Contains(ctx, want) {
+		t.Errorf("a consolidated single position must get the one-position wording %q:\n%s", want, ctx)
 	}
-	if strings.Contains(ctx, "un-consolidated positions") {
-		t.Errorf("consolidation must clear the multi-position block:\n%s", ctx)
+	if strings.Contains(ctx, "live positions on") {
+		t.Errorf("consolidation must clear the several-position block:\n%s", ctx)
 	}
 }
 
+// TestSessionStartResumeChoice is K13, the choice block: one live position
+// (with and without the --workstream flag, by whether its workstream is the
+// checkout default), several positions across workstreams, and none. The block
+// counts the project's live positions on EVERY workstream, not only the checkout
+// default's, so a project whose default has nothing live still gets it.
+func TestSessionStartResumeChoice(t *testing.T) {
+	start := func(t *testing.T, hub, repo string) string {
+		t.Helper()
+		in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
+		var out bytes.Buffer
+		if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		return injectedContext(t, out.String())
+	}
+	handoff := func(t *testing.T, store *event.Store, workstream string, refs ...string) string {
+		t.Helper()
+		ev, err := event.Emit(store, workstream, event.EmitParams{Type: event.KindHandoff, Area: "x", Refs: refs, Body: "position on " + workstream})
+		if err != nil {
+			t.Fatalf("seed handoff on %s: %v", workstream, err)
+		}
+		return ev.ID
+	}
+	choice := func(ctx string) string {
+		i := strings.Index(ctx, "## Resume choice\n")
+		if i < 0 {
+			return ""
+		}
+		return ctx[i:]
+	}
+
+	t.Run("one position on the checkout default names no --workstream", func(t *testing.T) {
+		hub := t.TempDir()
+		repo := gitRepo(t, "widget", "main")
+		ws := mustResolve(t, repo)
+		h := handoff(t, event.NewStore(hub, ws.RepoKey), ws.ID)
+		want := "## Resume choice\nOne live position: [" + ws.ID + "] " + h + ". To continue it, read it in full (`director show " + h + "`) and pass `--refs " + h + "`. Other work starts its own workstream (`--workstream <name>` on every emit; default [" + ws.ID + "]); a handoff retires only what `--refs` names, so this position stays live.\n"
+		if got := choice(start(t, hub, repo)); got != want {
+			t.Errorf("choice block = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("one position on another workstream names --workstream without brackets", func(t *testing.T) {
+		hub := t.TempDir()
+		repo := gitRepo(t, "widget", "main")
+		ws := mustResolve(t, repo)
+		h := handoff(t, event.NewStore(hub, ws.RepoKey), "billing-line")
+		want := "## Resume choice\nOne live position: [billing-line] " + h + ". To continue it, read it in full (`director show " + h + "`) and pass `--refs " + h + "` `--workstream billing-line`. Other work starts its own workstream (`--workstream <name>` on every emit; default [" + ws.ID + "]); a handoff retires only what `--refs` names, so this position stays live.\n"
+		got := choice(start(t, hub, repo))
+		if got != want {
+			t.Errorf("choice block = %q, want %q", got, want)
+		}
+		if strings.Contains(got, "`--workstream [") {
+			t.Errorf("the --workstream flag must print the name without brackets: %q", got)
+		}
+	})
+
+	t.Run("several positions count every workstream", func(t *testing.T) {
+		hub := t.TempDir()
+		repo := gitRepo(t, "widget", "main")
+		ws := mustResolve(t, repo)
+		store := event.NewStore(hub, ws.RepoKey)
+		shared := handoff(t, store, ws.ID)
+		handoff(t, store, ws.ID, shared) // two parallel positions on the default
+		handoff(t, store, ws.ID, shared)
+		handoff(t, store, "billing-line")
+		want := "## Resume choice\n3 live positions on 2 workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [" + ws.ID + "]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n"
+		if got := choice(start(t, hub, repo)); got != want {
+			t.Errorf("choice block = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no live position means no block", func(t *testing.T) {
+		hub := t.TempDir()
+		repo := gitRepo(t, "widget", "main")
+		ws := mustResolve(t, repo)
+		store := event.NewStore(hub, ws.RepoKey)
+		h := handoff(t, store, ws.ID)
+		if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindNote, Area: "x", Refs: []string{h}, Body: "closed out"}); err != nil {
+			t.Fatalf("seed concluding note: %v", err)
+		}
+		ctx := start(t, hub, repo)
+		if !strings.Contains(ctx, "## Director protocol") {
+			t.Fatalf("test setup: the repo must be managed:\n%s", ctx)
+		}
+		if got := choice(ctx); got != "" {
+			t.Errorf("no live position, so no block, got %q", got)
+		}
+	})
+}
+
 // TestSessionStartBudgetAnchorsOnOldestPosition pins WHICH position anchors the
-// ladder's first rung when parallel sessions left a stack: the OLDEST. The
-// decisions this session has not seen are the ones after the earliest
-// un-consolidated position — anchoring on the newest would elide exactly what
-// the author of the older position missed.
+// ladder's first rung when parallel sessions left a stack: the OLDEST live
+// position of the checkout default. It is a size heuristic, not ownership: the
+// oldest anchor keeps the widest band of decisions made after a position the
+// session may be continuing, where anchoring on the newest would elide exactly
+// what the author of the older position missed.
 func TestSessionStartBudgetAnchorsOnOldestPosition(t *testing.T) {
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "main")
@@ -2667,7 +2785,7 @@ func TestSessionStartBudgetAnchorsOnOldestPosition(t *testing.T) {
 	// post-anchor news and survives rung 1. Anchored on the newest, the kept
 	// band would be empty and rung 1 would be the all-collapse instead.
 	if !strings.Contains(ctx, "decision between the two positions must survive") {
-		t.Errorf("rung 1 must anchor on the OLDEST un-consolidated position:\n%.2000s", ctx)
+		t.Errorf("rung 1 must anchor on the OLDEST live position:\n%.2000s", ctx)
 	}
 	if !strings.Contains(ctx, "(120 older decision(s) elided for size — the newest 1 follow") {
 		t.Errorf("over-budget injection should elide only the pre-anchor decisions:\n%.2000s", ctx)

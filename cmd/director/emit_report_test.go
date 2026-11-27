@@ -1,0 +1,518 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/hook"
+	"github.com/colinsurprenant/director/internal/id"
+	"github.com/colinsurprenant/director/internal/render"
+)
+
+// The cases of this file are what a handoff and a concluding note say once the
+// writer stamps schema 2: the second line of the echo, the pre-append report
+// (replaced, unresolved), the clock-skew warning, and the health lines that
+// record the report. C1, C2, C6, C12, C20 and C31.
+
+// emitOut runs one emit that must succeed and returns stdout and stderr both.
+func emitOut(t *testing.T, args ...string) (stdout, stderr string) {
+	t.Helper()
+	var code int
+	stdout, stderr = captureStreams(t, func() { code = runEmit(args) })
+	if code != 0 {
+		t.Fatalf("emit %v exit = %d, want 0\nstderr: %s", args, code, stderr)
+	}
+	return stdout, stderr
+}
+
+// stderrLines is stderr without its trailing newline, split into lines.
+func stderrLines(stderr string) []string {
+	return strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+}
+
+// TestEmitEchoShapes pins exactly what emit prints for each shape the order of
+// the cutover names: stdout is the bare ULID and nothing else, line 1 of stderr
+// is the route, and a handoff (or a concluding note) adds its second line. A
+// handoff with refs, a handoff without, a handoff beside other live positions, a
+// handoff on a named workstream, and a concluding note.
+func TestEmitEchoShapes(t *testing.T) {
+	t.Run("a handoff with refs says what it replaces (C1)", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		first, _ := emitCapture(t, "--type", "handoff", "--area", "x", "first position")
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", first, "the next position")
+		newID := strings.TrimSuffix(stdout, "\n")
+		if _, err := id.Parse(newID); err != nil || strings.Count(stdout, "\n") != 1 {
+			t.Fatalf("stdout = %q, want one bare ULID", stdout)
+		}
+		want := "→ " + key + " · " + d + "\nhandoff " + newID + ": replaces " + first + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID}) {
+			t.Errorf("stack = %v, want exactly [%s]", got, newID)
+		}
+	})
+
+	t.Run("a handoff with several refs lists them ascending", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		start, _ := emitCapture(t, "--type", "handoff", "--area", "x", "starting position")
+		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session A")
+		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session B")
+		// Named in descending order: the line lists ascending regardless.
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", b+","+a, "both folded")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · " + d + "\nhandoff " + newID + ": replaces " + ulidSorted(a, b) + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	})
+
+	t.Run("a handoff without refs is a root, and offers no recipe (C2)", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "the first position here")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · " + d + "\nhandoff " + newID + ": root\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	})
+
+	t.Run("a root beside live positions counts them (C2)", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "session A")
+		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "session B")
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "new work beside them")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · " + d + "\nhandoff " + newID + ": root; 2 other live position(s) on [" + d + "] stay live\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if strings.Contains(stderr, a) || strings.Contains(stderr, b) {
+			t.Errorf("the root line must not name a sibling's ULID (a recipe for the next --refs): %q", stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{a, b, newID}) {
+			t.Errorf("stack = %v, want all three live [%s %s %s]", got, a, b, newID)
+		}
+	})
+
+	t.Run("a root counts the live positions of its own workstream only", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		emitCapture(t, "--type", "handoff", "--area", "x", "the default's position")
+		emitCapture(t, "--type", "handoff", "--area", "x", "--workstream", "alpha", "alpha's position")
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--workstream", "alpha", "alpha, second session")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · alpha (checkout default: " + d + ")\nhandoff " + newID + ": root; 1 other live position(s) on [alpha] stay live\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	})
+
+	t.Run("a handoff continuing a named workstream says so on both lines", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		first, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--workstream", "alpha", "alpha's position")
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--workstream", "alpha", "--refs", first, "alpha, continued")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · alpha (checkout default: " + d + ")\nhandoff " + newID + ": replaces " + first + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+	})
+
+	t.Run("a concluding note says which positions it concludes", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "session A")
+		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "session B")
+		stdout, stderr := emitOut(t, "--type", "note", "--area", "x", "--conclude", b+","+a, "both done")
+		if _, err := id.Parse(strings.TrimSuffix(stdout, "\n")); err != nil || strings.Count(stdout, "\n") != 1 {
+			t.Fatalf("stdout = %q, want one bare ULID", stdout)
+		}
+		want := "→ " + key + " · " + d + "\nconcludes " + ulidSorted(a, b) + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := resumeStack(t); len(got) != 0 {
+			t.Errorf("stack = %v, want both concluded", got)
+		}
+	})
+
+	t.Run("a note without --conclude, a decision and an open-item print the route only", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "a live position")
+		want := "→ " + key + " · " + d + "\n"
+		for _, args := range [][]string{
+			{"--type", "note", "--area", "x", "a plain note"},
+			{"--type", "decision", "--area", "x", "--risk", "low", "a decision"},
+			{"--type", "open-item", "--area", "x", "--risk", "low", "--refs", h, "an item about the position"},
+		} {
+			if _, stderr := emitOut(t, args...); stderr != want {
+				t.Errorf("%s: stderr = %q, want %q", args[1], stderr, want)
+			}
+		}
+	})
+}
+
+// TestEmitHandoffReport covers the pre-append report: the lines a handoff with
+// refs prints BEFORE it appends, for the named handoffs that are no longer live
+// (C12) and the named ids the log does not hold (C6). A live parent, and a known
+// non-handoff, print nothing. The report never blocks the write.
+func TestEmitHandoffReport(t *testing.T) {
+	t.Run("a parent already replaced by a live handoff (C12)", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the shared position")
+		q, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", p, "another session's replacement")
+
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p, "I started from the same position")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "ℹ " + p + " was already replaced by " + q + ", which stays live beside this handoff.\n" +
+			"→ " + key + " · " + d + "\n" +
+			"handoff " + newID + ": replaces " + p + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if strings.Contains(stderr, "unread") {
+			t.Errorf("no read receipt exists in this release, so no unread line: %q", stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{q, newID}) {
+			t.Errorf("stack = %v, want the replacement and the new handoff live side by side [%s %s]", got, q, newID)
+		}
+	})
+
+	t.Run("a parent concluded by a note", func(t *testing.T) {
+		emitRepo(t)
+		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
+		n, _ := emitCapture(t, "--type", "note", "--area", "x", "--conclude", p, "closed out")
+
+		_, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p, "work reopened from it")
+		want := "ℹ " + p + " is no longer live (concluded by " + n + "); naming it retires nothing more."
+		if lines := stderrLines(stderr); lines[0] != want {
+			t.Errorf("first stderr line = %q, want %q", lines[0], want)
+		}
+	})
+
+	t.Run("a parent replaced by a handoff that is itself no longer live", func(t *testing.T) {
+		emitRepo(t)
+		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "p")
+		q, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", p, "q")
+		emitCapture(t, "--type", "handoff", "--area", "x", "--refs", q, "r")
+
+		_, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p, "from the oldest")
+		want := "ℹ " + p + " is no longer live (superseded by " + q + "); naming it retires nothing more."
+		if lines := stderrLines(stderr); lines[0] != want {
+			t.Errorf("first stderr line = %q, want %q", lines[0], want)
+		}
+	})
+
+	t.Run("a live parent and a known non-handoff print nothing", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
+		note, _ := emitCapture(t, "--type", "note", "--area", "x", "an earlier note")
+		item, _ := emitCapture(t, "--type", "open-item", "--area", "x", "--risk", "low", "a loose end")
+
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+note+","+item, "continuing, cross-linking")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · " + d + "\nhandoff " + newID + ": replaces " + p + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := storedEvent(t, newID).Refs; !reflect.DeepEqual(got, []string{p, note, item}) {
+			t.Errorf("stored refs = %v, want the cross-links kept [%s %s %s]", got, p, note, item)
+		}
+	})
+
+	t.Run("an id the log does not hold is kept as an unresolved cross-link (C6)", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
+		unknown := mintID(t)
+
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "continuing, one ref stale")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link.\n" +
+			"→ " + key + " · " + d + "\n" +
+			"handoff " + newID + ": replaces " + p + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := storedEvent(t, newID).Refs; !reflect.DeepEqual(got, []string{p, unknown}) {
+			t.Errorf("stored refs = %v, want both kept [%s %s]", got, p, unknown)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID}) {
+			t.Errorf("stack = %v, want [%s]", got, newID)
+		}
+	})
+
+	t.Run("replaced lines come first, then unresolved, each ascending", func(t *testing.T) {
+		emitRepo(t)
+		p1, _ := emitCapture(t, "--type", "handoff", "--area", "x", "p1")
+		p2, _ := emitCapture(t, "--type", "handoff", "--area", "x", "p2")
+		emitCapture(t, "--type", "note", "--area", "x", "--conclude", p1+","+p2, "both closed")
+		lo, hi := mintID(t), mintID(t)
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		// A live handoff that supplies the one valid, live parent.
+		live, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live one")
+
+		_, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", hi+","+p2+","+live+","+lo+","+p1, "everything at once")
+		lines := stderrLines(stderr)
+		var got []string
+		for _, l := range lines {
+			if strings.HasPrefix(l, "ℹ ") {
+				got = append(got, strings.Fields(l)[1])
+			}
+		}
+		if want := []string{p1, p2, lo, hi}; !reflect.DeepEqual(got, want) {
+			t.Errorf("ℹ lines name %v in order, want %v (replaced ascending, then unresolved ascending):\n%s", got, want, stderr)
+		}
+	})
+}
+
+// TestEmitHandoffClockSkew is C20: a parent whose id sorts above the minted one
+// cannot be retired (the fold retires only what sorts below the handoff that
+// names it). It gets the skew warning, the `replaces` line lists only the parents
+// that were retired, and when every parent is above the line is the root form,
+// never `replaces` with an empty list.
+func TestEmitHandoffClockSkew(t *testing.T) {
+	future := func(t *testing.T) string {
+		t.Helper()
+		s, err := id.NewAt(time.Now().Add(2 * time.Hour))
+		if err != nil {
+			t.Fatalf("NewAt: %v", err)
+		}
+		return s
+	}
+	seedFuture := func(t *testing.T, fut string) {
+		t.Helper()
+		// A note first, so the project's directory exists for the raw append.
+		emitCapture(t, "--type", "note", "--area", "x", "seed the log")
+		appendRawLines(t, mustMarshal(t, event.Event{
+			ID: fut, SchemaVersion: event.SchemaV2, Type: event.KindHandoff, Workstream: currentWS(t),
+			Area: "x", TS: time.Now().UTC().Format(time.RFC3339), Body: "a position written by a clock that ran ahead",
+		}))
+	}
+	skew := func(fut string) string {
+		return "⚠ " + fut + " sorts after this handoff (clock moved back?), so it is not retired and stays live."
+	}
+
+	t.Run("every parent above: the root form, the warning, and the parent stays live", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		fut := future(t)
+		seedFuture(t, fut)
+
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", fut, "continuing a position from the future")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · " + d + "\n" +
+			"handoff " + newID + ": root; 1 other live position(s) on [" + d + "] stay live\n" +
+			skew(fut) + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if strings.Contains(stderr, "replaces") {
+			t.Errorf("never `replaces` with an empty list: %q", stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID, fut}) {
+			t.Errorf("stack = %v, want both live [%s %s]", got, newID, fut)
+		}
+	})
+
+	t.Run("one parent below and one above: replaces lists only the retired one", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
+		fut := future(t)
+		seedFuture(t, fut)
+
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+fut, "both named")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "→ " + key + " · " + d + "\n" +
+			"handoff " + newID + ": replaces " + p + "\n" +
+			skew(fut) + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID, fut}) {
+			t.Errorf("stack = %v, want the new handoff and the future one [%s %s]", got, newID, fut)
+		}
+	})
+}
+
+// TestEmitReportIsHealthLogged: each line of the report, and the skew warning, is
+// also written to the hook health log under the event `emit`, as an ok=true record
+// whose detail is the line. The record is in the form ParseHealthLine reads, and
+// doctor's mutes count (which reads only SessionStart lines) ignores it.
+func TestEmitReportIsHealthLogged(t *testing.T) {
+	emitRepo(t)
+	p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
+	q, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", p, "a replacement")
+	unknown := mintID(t)
+	emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "stale parent, unknown id")
+
+	hub, _, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext: %v", err)
+	}
+	path := hook.HealthLogPath(hub)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read health log %s: %v", path, err)
+	}
+	var details []string
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		ts, ev, detail, ok := hook.ParseHealthLine(line)
+		if !ok {
+			t.Fatalf("ParseHealthLine rejects the record %q", line)
+		}
+		if ev != "emit" || ts.IsZero() || !strings.Contains(line, "\tok=true\t") {
+			t.Errorf("record %q: event %q, want an ok=true `emit` record", line, ev)
+		}
+		details = append(details, detail)
+	}
+	want := []string{
+		"ℹ " + p + " was already replaced by " + q + ", which stays live beside this handoff.",
+		"ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link.",
+	}
+	if !reflect.DeepEqual(details, want) {
+		t.Errorf("health details = %q, want %q", details, want)
+	}
+
+	// Doctor counts muted SessionStart lines only: an `emit` record is no mute.
+	if _, byReason, total, err := countMutes(path, time.Now()); err != nil || total != 0 || len(byReason) != 0 {
+		t.Errorf("countMutes over the emit records = %v, %d, %v; want none", byReason, total, err)
+	}
+
+	// The notice of a ref-less handoff over a log that cannot be read is a report
+	// line too.
+	appendRawLines(t, "this line is not an event\n")
+	_, stderr := emitOut(t, "--type", "handoff", "--area", "x", "a ref-less handoff")
+	notice := stderrLines(stderr)[0]
+	if !strings.HasPrefix(notice, "ℹ this project's log could not be read (") {
+		t.Fatalf("first stderr line = %q, want the unreadable-log notice", notice)
+	}
+	raw, _ = os.ReadFile(path)
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if _, _, detail, ok := hook.ParseHealthLine(lines[len(lines)-1]); !ok || detail != notice {
+		t.Errorf("the last health record = %q, want the notice %q", lines[len(lines)-1], notice)
+	}
+}
+
+// TestEmitHealthWriteFailureIsSilent is C31: a health line that cannot be written
+// prints nothing. The health directory is made a regular file, so the write fails
+// on every platform and for root, and emit's whole stderr is exactly what it is
+// when the write works.
+func TestEmitHealthWriteFailureIsSilent(t *testing.T) {
+	emitRepo(t)
+	d, key := currentWS(t), currentKey(t)
+	hub, _, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "health"), []byte("not a directory\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
+	unknown := mintID(t)
+	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "one ref stale")
+	newID := strings.TrimSuffix(stdout, "\n")
+	want := "ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link.\n" +
+		"→ " + key + " · " + d + "\n" +
+		"handoff " + newID + ": replaces " + p + "\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want exactly %q (the failed health write must print nothing)", stderr, want)
+	}
+	if info, err := os.Stat(filepath.Join(hub, "health")); err != nil || info.IsDir() {
+		t.Errorf("the health path must be left as it was: %v, %v", info, err)
+	}
+}
+
+// TestEmitReadFailureLeavesOnlyTheSpecsLines: on a log that cannot be read, a
+// ref-less handoff appends with the one notice and the bare root line. The old
+// "handoff without --refs" warning is gone with the sweep it described.
+func TestEmitReadFailureLeavesOnlyTheSpecsLines(t *testing.T) {
+	emitRepo(t)
+	d, key := currentWS(t), currentKey(t)
+	emitCapture(t, "--type", "note", "--area", "x", "seed the log")
+	appendRawLines(t, "this line is not an event\n")
+
+	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "a ref-less handoff, log unreadable")
+	newID := strings.TrimSuffix(stdout, "\n")
+	lines := stderrLines(stderr)
+	if len(lines) != 3 ||
+		!strings.HasPrefix(lines[0], "ℹ this project's log could not be read (") ||
+		!strings.HasSuffix(lines[0], "); the handoff was appended without checks.") ||
+		lines[1] != "→ "+key+" · "+d ||
+		lines[2] != "handoff "+newID+": root" {
+		t.Errorf("stderr = %q, want the notice, the route and the bare root line only", stderr)
+	}
+	for _, gone := range []string{"supersedes ALL", "Retired by this handoff", "To recover", "Next time"} {
+		if strings.Contains(stderr, gone) {
+			t.Errorf("stderr still carries the old warning %q:\n%s", gone, stderr)
+		}
+	}
+}
+
+// TestReportHelpersAgreeWithTheFold: P and X split the way the fold reads refs,
+// and the retirement the echo states is the fold's own answer.
+func TestReportHelpersAgreeWithTheFold(t *testing.T) {
+	emitRepo(t)
+	start, _ := emitCapture(t, "--type", "handoff", "--area", "x", "start")
+	a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "A")
+	note, _ := emitCapture(t, "--type", "note", "--area", "x", "a note")
+	unknown := mintID(t)
+
+	hub, ws, err := resolveContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := event.NewStore(hub, ws.RepoKey).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, x := splitHandoffRefs(events, []string{unknown, note, a, start})
+	if want := ulidSorted(a, start); strings.Join(p, ", ") != want {
+		t.Errorf("P = %v, want the handoffs among the refs, ascending: %s", p, want)
+	}
+	if want := ulidSorted(note, unknown); strings.Join(x, ", ") != want {
+		t.Errorf("X = %v, want the rest, ascending: %s", x, want)
+	}
+
+	// The echo's `replaces` is what the fold retires: after emitting, every
+	// element of P below the new id is retired by it, and nothing else is.
+	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", a+","+start, "folds both")
+	newID := strings.TrimSuffix(stdout, "\n")
+	if !strings.HasSuffix(stderr, "handoff "+newID+": replaces "+ulidSorted(a, start)+"\n") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	events, err = event.NewStore(hub, ws.RepoKey).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := render.Fold(events)
+	// A was live: the new handoff is what retired it. START was already retired by
+	// A, and the lowest retiring event stands, so naming it again changes nothing.
+	if got := proj.Retired[a]; got.By != newID || got.Verb != render.VerbSuperseded {
+		t.Errorf("Retired[%s] = %+v, want superseded by %s (the fold retires what the echo says)", a, got, newID)
+	}
+	if got := proj.Retired[start]; got.By != a {
+		t.Errorf("Retired[%s].By = %q, want %s (the lowest retiring event stands)", start, got.By, a)
+	}
+	if got := proj.ResumeHandoffs[ws.ID]; len(got) != 1 || got[0].ID != newID {
+		t.Errorf("live positions = %v, want only the new handoff", got)
+	}
+}

@@ -64,12 +64,13 @@ const emitProtocol = "## Director protocol\n" +
 	"You coordinate with other sessions only through the LOG (digested below), written only via the `director` CLI, never by editing a log file. Emit in the turn a fact arises: state not written during a turn is lost on compaction. An emit records a fact; it commits you to nothing and needs no approval.\n" +
 	"- a decision you make: `director emit --type decision --area <area> - <<'DIRECTOR_EOF'` + what + why\n" +
 	"- a loop you defer: `director emit --type open-item --area <area> --risk <low|escalate> - <<'DIRECTOR_EOF'` + the loop\n" +
-	"- each natural boundary of work that will resume (sub-task done, switching focus, wrapping up mid-workstream): `director emit --type handoff --area <area> --refs <your-resume-point-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends (omit `--refs` when the ground truth shows no resume point for your workstream). Starting a task needs no event.\n" +
+	"- each natural boundary of work that will resume: `director emit --type handoff --area <area> --refs <position-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends. `--refs` names exactly the position(s) this handoff replaces, each read in full first (`director show`); your next handoff replaces your own previous one. A position you only started from is not replaced: cite its ULID in the body. New work omits `--refs`. Starting a task needs no event.\n" +
+	"- `--workstream <name>` puts an event on a named workstream (default: this checkout's). One of several long-running lines in this project? Choose your line's name before your first emit (a short name for what it does) and pass it on every emit: close-out finds a line's items by its name. Continuing another workstream's position repeats that workstream's name.\n" +
 	"- an open-item you finished: `director resolve <ulid>` (there is no reopen)\n" +
 	"The body is one line on stdin between the heredoc markers, never a double-quoted argument, never inside $( ), never drafted in a file first: terse, headline plus pointer (ULID, path, PR); a handoff's four parts joined with ` · `. Run an emit beside your next independent tool call rather than in a message of its own, several facts as parallel emits in one message; when no call is left, emit anyway as the turn's last call, since an extra message beats a lost fact. Never run it beside a call that removes the checkout or ends the session.\n" +
-	"`--refs` has side effects. On a decision it supersedes the named decisions, any workstream's: ref the one you replace, amend or withdraw. On a handoff it supersedes the named same-workstream handoffs; a handoff without refs retires every older position of its workstream, a parallel session's included. On a note, `--refs` naming a handoff is refused (cite its ULID in the body instead); `--conclude <ulid>` concludes it and every older position of its workstream, which only `/director:complete` may do, and only on a live resume point; a note's refs on a decision retire nothing.\n" +
+	"`--refs` has side effects. On a decision it supersedes the named decisions, any workstream's. On a handoff it retires exactly the named positions (one workstream's) and nothing else: other sessions' positions stay live, so starting your own workstream beside them is safe. A note's `--refs` may not name a handoff or an id this log does not hold (cite it in the body); `--conclude <ulid,...>` on a note retires exactly those: `/director:complete`, or a deliberate move.\n" +
 	"Entries below are capped headlines: `director show <ulid>` prints one in full. Pull an area's decisions before touching it.\n" +
-	"At a workstream boundary, suggest `/director:handoff`: it checkpoints work that will resume (context filling up, session ending mid-task, a degraded session to reset); on a merged, clean worktree branch it runs `/director:complete` itself (also valid to run directly), before the branch or worktree is deleted. A finished one-shot task (a PR review, an investigation) takes a note, never a handoff: it plants a phantom resume point.\n"
+	"At a workstream boundary, suggest `/director:handoff`: it checkpoints work that will resume (context filling up, session ending mid-task, a degraded session to reset). When a workstream is finished, suggest `/director:complete <workstream>`. A finished one-shot task (a PR review, an investigation) takes a note, never a handoff: it plants a phantom resume point.\n"
 
 // codexAddDirNote is the one line only a Codex session's protocol carries. The
 // quoted-heredoc emit is a shell redirect, so Codex's execpolicy sees one opaque
@@ -233,9 +234,9 @@ func utf16Units(s string) int {
 // byte-for-byte the `director render` / `--verify` output, so what the session
 // is handed is exactly what the cockpit shows. Over injectionBudgetUnits it
 // degrades down a deterministic ladder: first DigestCompact (older decisions
-// collapse to a count+pointer line, the newest — anchored to this workstream's
-// OLDEST surviving position, i.e. the ones no prior session of this workstream
-// has seen — survive), then DigestCompactShort (every open-item headline also
+// collapse to a count+pointer line, the newest — anchored to the oldest live
+// position of the checkout default's workstream, a size heuristic for the ones a
+// resuming session has likely not seen — survive), then DigestCompactShort (every open-item headline also
 // shortens, the same band still shown), then DigestCollapsedShort (the unseen
 // band collapses too). A rung that would not change the digest is skipped.
 // Open-items and handoff positions are never dropped, and a shortened
@@ -290,7 +291,7 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		if siblings > 0 {
 			concurrent = concurrencyNote(siblings)
 		}
-		resume = resumePoint(workstreamID, proj)
+		resume = resumeChoice(workstreamID, proj)
 	}
 
 	// Assembly order is survival order: any truncation (harness demotion, a
@@ -301,8 +302,8 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	// banner conditional on the model completing the file read, observed live
 	// 2026-07-04), then the write-side protocol, then identity (CHARTER), then
 	// the digest, whose own sections put deferrable decision rationale last.
-	// The resume-point anchor rides after the digest because it points INTO it
-	// ("the handoff labeled [...] above").
+	// The resume choice rides after the digest because it points INTO it: the
+	// positions it counts are the digest's `## handoffs` lines.
 	preamble := groundTruthPreamble
 	if proj.NewerSchema > 0 {
 		preamble = newerSchemaLead(proj.NewerSchema) + groundTruthDeliveryCheck
@@ -353,11 +354,12 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// and its full text is one `director show` away.
 		full := utf16Units(ctx)
 		anchor := ""
-		// The OLDEST surviving position anchors the band: with parallel
-		// sessions the stack holds several un-consolidated positions, and the
-		// decisions unseen by THIS session are the ones after the earliest of
-		// them — anchoring on the newest would elide what the author of an
-		// older position never saw.
+		// The oldest live position of the checkout default's workstream anchors
+		// the band. It is a size heuristic, not ownership: the digest cannot know
+		// which position is the reader's own, and the resume choice names none.
+		// Anchoring on the oldest keeps the widest band of decisions made after a
+		// position the session may be continuing, instead of eliding what the
+		// author of an older live position never saw.
 		if stack := proj.ResumeHandoffs[workstreamID]; len(stack) > 0 {
 			anchor = stack[0].ID
 		}
@@ -405,11 +407,11 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			// Still over after every rung: never drop the actionable sections —
 			// inject as-is and make the overflow visible. The split is reported,
 			// not guessed, and it picks the remedy: the digest (an ungroomed
-			// open-set, or a deep resume stack of un-consolidated parallel
-			// positions) overflows as readily as the fixed blocks (an oversized
-			// CHARTER), and misattributing it sends the human to the wrong place.
+			// open-set, or many live positions) overflows as readily as the fixed
+			// blocks (an oversized CHARTER), and misattributing it sends the
+			// human to the wrong place.
 			digestUnits := utf16Units(current)
-			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume point) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
+			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume choice) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
 		} else {
 			detail += fmt.Sprintf("; groom the log (%s)", groom)
 		}
@@ -526,27 +528,42 @@ func concurrencyNote(siblings int) string {
 		"%d other session(s) are mid-turn in this checkout: uncommitted changes here may be theirs.\n", siblings)
 }
 
-// resumePoint names THIS workstream's own surviving handoff(s) as the resume
-// anchor. Several workstreams can share one repo log, so the digest's handoffs
-// section lists each one's positions — without this, the model must guess which
-// are its continuation. Kept separate from startupBanner (which rides the
-// payload head) because it references the digest above it and so must follow it.
+// resumeChoice is the routing block under the digest. It counts the project's
+// live positions on EVERY workstream (not only the checkout default's) and names
+// none of them as the reader's own: whether a session continues a position or
+// starts new work is the session's call, made from its request, and the choice
+// is only where to look and what to pass. It points INTO the digest (the
+// positions are its `## handoffs` lines), so it must follow it, and it is empty
+// when no workstream has a live position. D, the checkout default, appears only
+// as the name that needs no --workstream flag.
 //
-// A stack deeper than one means parallel sessions of this workstream handed off
-// without seeing each other (§16): neither position supersedes the other, so the
-// resuming session is told to take their UNION and to consolidate them with an
-// explicit --refs on its own next handoff — otherwise a ref-less handoff would
-// retire a position it never read. Other workstreams' positions keep the
-// single-survivor wording's "for awareness only" framing.
-func resumePoint(workstreamID string, proj render.Projection) string {
-	stack := proj.ResumeHandoffs[workstreamID]
-	if len(stack) == 0 {
+// With one live position the block names it and the exact flags that continue
+// it (--workstream only when its workstream is not D). With several it names the
+// rule instead, since which one the reader continues cannot be told from here.
+func resumeChoice(defaultWS string, proj render.Projection) string {
+	positions, workstreams := 0, 0
+	var onlyWS, onlyID string
+	for ws, stack := range proj.ResumeHandoffs {
+		if len(stack) == 0 {
+			continue
+		}
+		workstreams++
+		positions += len(stack)
+		onlyWS, onlyID = ws, stack[0].ID
+	}
+	switch positions {
+	case 0:
 		return ""
+	case 1:
+		flag := ""
+		if onlyWS != defaultWS {
+			flag = " `--workstream " + onlyWS + "`"
+		}
+		return fmt.Sprintf("## Resume choice\nOne live position: [%s] %s. To continue it, read it in full (`director show %s`) and pass `--refs %s`%s. Other work starts its own workstream (`--workstream <name>` on every emit; default [%s]); a handoff retires only what `--refs` names, so this position stays live.\n",
+			onlyWS, onlyID, onlyID, onlyID, flag, defaultWS)
 	}
-	if len(stack) > 1 {
-		return fmt.Sprintf("## Resume point\nYOUR workstream [%s] has %d un-consolidated positions in the digest above — parallel sessions ended without seeing each other. Read ALL of them, treat their union as your last position, and consolidate: your next handoff must pass --refs naming each of their ULIDs. The other handoffs in the digest are sibling workstreams' positions, for awareness only.\n", workstreamID, len(stack))
-	}
-	return "## Resume point\nThe handoff labeled [" + workstreamID + "] in the digest above is YOUR last position — resume from it; the other handoffs are sibling workstreams' positions, for awareness only.\n"
+	return fmt.Sprintf("## Resume choice\n%d live positions on %d workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [%s]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n",
+		positions, workstreams, defaultWS)
 }
 
 // charterExists reports whether the repo has been adopted — a non-empty CHARTER.md

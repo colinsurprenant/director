@@ -34,14 +34,39 @@ func TestEraOfAnAbsentField(t *testing.T) {
 	}
 }
 
-// TestWriterStampStaysSchemaV1 pins that the schema-2 read side lands before the
-// writer flips: the stamp is SchemaV1 until the cutover changes it on purpose.
-func TestWriterStampStaysSchemaV1(t *testing.T) {
+// TestWriterStampIsSchemaV2 pins the cutover: the writer stamps schema 2, so a
+// handoff retires exactly what it names. The constant alone is not enough (the
+// stamp must reach the stored line), so it also reads back one event of each
+// writer path, Emit and Resolve, from the log, and checks the era the fold would
+// give it. Version 1 stays readable: its era is 1 and Validate still accepts it
+// (TestValidateSchemaEraF13).
+func TestWriterStampIsSchemaV2(t *testing.T) {
 	if SchemaV1 != 1 || SchemaV2 != 2 {
 		t.Fatalf("SchemaV1 = %d and SchemaV2 = %d, want 1 and 2", SchemaV1, SchemaV2)
 	}
-	if SchemaVersion != SchemaV1 {
-		t.Fatalf("SchemaVersion = %d, want SchemaV1 until the cutover", SchemaVersion)
+	if SchemaVersion != SchemaV2 {
+		t.Fatalf("SchemaVersion = %d, want SchemaV2", SchemaVersion)
+	}
+
+	store := NewStore(t.TempDir(), "stamp-repo")
+	item, err := Emit(store, "stamp", EmitParams{Type: KindOpenItem, Area: "x", Risk: RiskLow, Body: "loop"})
+	if err != nil {
+		t.Fatalf("Emit: %v", err)
+	}
+	if _, err := Resolve(store, "stamp", item.ID); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	stored, err := store.ReadAll()
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("log holds %d events, want 2", len(stored))
+	}
+	for _, e := range stored {
+		if e.SchemaVersion != SchemaV2 || Era(e) != 2 {
+			t.Errorf("stored %s %s: schema_version %d era %d, want 2 and 2", e.Type, e.ID, e.SchemaVersion, Era(e))
+		}
 	}
 }
 

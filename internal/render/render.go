@@ -46,15 +46,15 @@ func Digest(proj Projection, repoKey string) string {
 
 // DigestCompact is the hook's FIRST deterministic degradation rung: identical
 // to Digest except only the NEWEST decisions survive individually — those whose
-// id is above sinceID (this workstream's resume point — its OLDEST surviving
-// position when parallel sessions left several: anything decided after the
-// session's last recorded position is by definition unseen by it), capped
+// id is above sinceID (the hook passes the oldest live position of the checkout
+// default's workstream: a size heuristic for what a resuming session is likeliest
+// to be missing, not a claim that the position is the reader's own), capped
 // at recentDecisionsKept — while the older tail collapses to a count-plus-pointer
 // line. The newest decisions are precisely the ones a rehydrating session is
 // most likely to be missing (a sibling's course correction landed the splash
 // deferral reversal in exactly this band, and the all-or-nothing collapse hid
 // it — incident note 01KWW146C7), so they are the last decision content to go.
-// sinceID == "" (a workstream with no handoff yet) keeps the newest
+// sinceID == "" (no live position on that workstream) keeps the newest
 // recentDecisionsKept outright. Decisions are ULID-ascending, so "above sinceID"
 // is always a trailing suffix and the kept set is always "the newest N". With
 // nothing unseen (KeptDecisions == 0) every decision collapses to the
@@ -139,8 +139,9 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 	} else {
 		// One line per SURVIVING position: workstreams sorted, then the
 		// workstream's stack ULID-ascending. Parallel sessions leave more than
-		// one line under the same [ws] tag — the resume-point block below the
-		// digest is what tells the reading session to take their union.
+		// one line under the same [ws] tag; each is live until an event names it,
+		// and the Resume choice block below the digest tells the reading session
+		// to continue the one its request belongs to and replace only that.
 		for _, ws := range sortedKeys(proj.ResumeHandoffs) {
 			stack := proj.ResumeHandoffs[ws]
 			for _, h := range stack {
@@ -326,8 +327,9 @@ func oneLine(s string) string {
 //     never DROPPED on any rung: the headline shortens and the full text
 //     stays one `director show` away
 //   - the handoff is the resume point; cutting it defeats its purpose — and
-//     that holds for EVERY line of a multi-position stack, since the resuming
-//     session must take their union. No rung touches this cap
+//     that holds for EVERY line of a multi-position stack, since each is a
+//     live position the resuming session may be continuing. No rung touches
+//     this cap
 const (
 	decisionHeadlineRunes = 160
 	openItemBodyRunes     = 300

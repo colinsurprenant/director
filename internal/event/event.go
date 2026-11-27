@@ -22,10 +22,11 @@ const (
 	SchemaV2 = 2
 )
 
-// SchemaVersion is the version the writer stamps on every event it appends. It
-// stays at SchemaV1 until the cutover that makes the writer produce the exact
-// retirement shape; the fold and Validate already understand SchemaV2.
-const SchemaVersion = SchemaV1
+// SchemaVersion is the version the writer stamps on every event it appends: 2,
+// so a handoff retires exactly the positions its refs name and a conclusion
+// exactly the handoffs it names. Events already stored as version 1 keep folding
+// by the version-1 rules (Era); only what is appended from here on is stamped 2.
+const SchemaVersion = SchemaV2
 
 // MaxBodyBytes caps the model-authored body so a single event's marshaled NDJSON
 // line can never exceed the read path's scanner limit (store.maxLineBytes, 1 MiB).

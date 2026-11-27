@@ -5,8 +5,9 @@ import (
 	"os"
 )
 
-// retired.go holds the verbs that left the CLI with the fleet (session presence
-// is recorded by the hooks now): a deprecated alias and three stubs. Hook
+// retired.go holds the verbs that left the CLI (the hooks keep a session's fleet
+// row on their own, and the close-out ceremony has no archive step): a
+// deprecated alias and three stubs. Hook
 // configurations and command copies installed by an older director still call
 // them, so each keeps answering instead of failing as an unknown command.
 // The stubs read no argument, no environment, no hub and no working directory,

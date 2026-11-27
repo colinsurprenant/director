@@ -1,10 +1,12 @@
 // Package render holds Director's deterministic projections (§5.3): the fold that
-// collapses the raw LOG into a resolved view, and the three views over it —
-// `render` (the machine/hook digest), `status` (the fleet cockpit), and `brief`
-// (the human re-orientation narrative). Determinism is the contract these all
-// uphold: the same event SET must produce a byte-identical projection and digest
-// regardless of read order, which is what lets a fresh session trust the digest
-// it is handed and lets `--verify` assert it (§13 t4).
+// collapses the raw LOG into a resolved view, and the two views over it —
+// `render` (the machine/hook digest) and `brief` (the human re-orientation
+// narrative). status.go keeps the retired fleet-cockpit renderer, which no verb
+// calls, until its removal; `director status` is a deprecated alias of `brief`.
+// Determinism is the contract these all uphold: the same event SET must produce
+// a byte-identical projection and digest regardless of read order, which is what
+// lets a fresh session trust the digest it is handed and lets `--verify` assert
+// it (§13 t4).
 package render
 
 import (

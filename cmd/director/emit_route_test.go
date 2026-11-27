@@ -137,7 +137,11 @@ func TestEmitWorkstreamFlag(t *testing.T) {
 			if got := storedEvent(t, newID).Workstream; got != "alpha" {
 				t.Errorf("%s: stored workstream = %q, want alpha", args[1], got)
 			}
-			if want := "→ " + key + " · alpha (checkout default: " + d + ")\n"; stderr != want {
+			want := "→ " + key + " · alpha (checkout default: " + d + ")\n"
+			if args[1] == "handoff" {
+				want += "handoff " + newID + ": root\n"
+			}
+			if stderr != want {
 				t.Errorf("%s: stderr = %q, want %q", args[1], stderr, want)
 			}
 		}
@@ -247,7 +251,7 @@ func TestEmitWorkstreamFlag(t *testing.T) {
 		if got := storedEvent(t, newID).Workstream; got != "fresh" {
 			t.Errorf("stored workstream = %q, want fresh", got)
 		}
-		if want := "→ " + key + " · fresh (checkout default: " + d + ")\n"; stderr != want {
+		if want := "→ " + key + " · fresh (checkout default: " + d + ")\nhandoff " + newID + ": root\n"; stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
 	})
@@ -643,10 +647,18 @@ func TestEmitLogReadMatrix(t *testing.T) {
 		}
 
 		// A ref-less handoff still appends, with the notice, and the decision and
-		// open-item and note without refs do not read the log at all.
-		_, stderr = emitCapture(t, "--type", "handoff", "--area", "x", "a ref-less handoff")
-		if !strings.Contains(stderr, "ℹ this project's log could not be read (") || !strings.Contains(stderr, "); the handoff was appended without checks.\n") {
-			t.Errorf("a ref-less handoff over an unreadable log must say it was appended without checks:\n%s", stderr)
+		// open-item and note without refs do not read the log at all. Only the
+		// design's lines are printed: the notice, the route and the bare root line.
+		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "a ref-less handoff")
+		lines := stderrLines(stderr)
+		if len(lines) != 3 ||
+			!strings.HasPrefix(lines[0], "ℹ this project's log could not be read (") ||
+			!strings.HasSuffix(lines[0], "); the handoff was appended without checks.") ||
+			lines[2] != "handoff "+self+": root" {
+			t.Errorf("a ref-less handoff over an unreadable log must print the notice, the route and the root line only:\n%s", stderr)
+		}
+		if strings.Contains(stderr, "supersedes ALL") {
+			t.Errorf("the old implicit-handoff warning is gone:\n%s", stderr)
 		}
 	})
 
