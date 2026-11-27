@@ -10,9 +10,11 @@ import (
 
 // health.go is the §9 self-observability surface for the hook layer. Once the
 // human trusts the hub instead of being the message bus, a silently-failing hook
-// is catastrophic — silence reads as healthy. Every Dispatch outcome (success OR
-// failure) is appended here so a broken hook is loud and diffable rather than
-// invisible (§5.4: "success/failure is logged loudly to health/").
+// is catastrophic — silence reads as healthy. Every Dispatch outcome that runs a
+// handler (success OR failure) is appended here so a broken hook is loud and
+// diffable rather than invisible (§5.4: "success/failure is logged loudly to
+// health/"). A muted hook is the one silence by design: it logs nothing, except
+// that a muted SessionStart logs its one MutedPrefix line.
 //
 // The log is a plain append-only NDJSON-ish line file rather than the event
 // store: hook health is operational telemetry, not coordination state, and must
@@ -29,11 +31,10 @@ func hookLogPath(hub string) string {
 func HealthLogPath(hub string) string { return hookLogPath(hub) }
 
 // MutedPrefix starts the detail of the health line a muted SessionStart writes:
-// MutedPrefix followed by the reason (`muted: codex exec`). It is the one
-// spelling both ends use: the SessionStart handler writes the line, and
-// `director doctor` counts the lines that start this way, by reason. A hook
-// mute leaves no other trace, so the line is how a human finds one that should
-// not have happened.
+// MutedPrefix followed by the reason (`muted: subagent`). It is the one
+// spelling both ends use: Dispatch writes the line, and `director doctor`
+// counts the lines that start this way, by reason. A hook mute leaves no other
+// trace, so the line is how a human finds one that should not have happened.
 const MutedPrefix = "muted: "
 
 // ParseHealthLine splits one record of the health log, in the form logHealth

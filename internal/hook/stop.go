@@ -189,7 +189,7 @@ func markFleetDone(in Input, event, hub string) {
 	if err := fleet.Done(hub, ws.ID, sessionUUID(in), time.Now()); err != nil {
 		// An already-gone row (archived by a previous Stop with no tool call
 		// since, or never registered) is the steady state for repeated stops and
-		// for the SessionEnd that follows a one-shot run — log it as quiet success
+		// for the SessionEnd that follows an allowed Stop — log it as quiet success
 		// so ok=false lines in health/ stay meaningful.
 		if errors.Is(err, fleet.ErrRowNotFound) {
 			logSuccess(hub, event, in.SessionID, "fleet done: no live row (already archived or never registered)")

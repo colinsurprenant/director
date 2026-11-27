@@ -37,8 +37,22 @@ import (
 // The contract turns that silent degradation into a loud, self-healing one; it
 // is the delivery backstop, while keeping the payload small is the real fix
 // (§15.5 bounded digest).
-const groundTruthPreamble = "This is your authoritative current state; build on it, do not re-derive or re-read it.\n" +
-	"DELIVERY CHECK (overrides the line above when it applies): if what you received is a truncated or persisted-output rendering of this block (a 'saved to' file path plus a short preview instead of the full text), the state did NOT reach you — Read that full file before doing anything else; the file, not the preview, is the authoritative block."
+const groundTruthPreamble = groundTruthLead + groundTruthDeliveryCheck
+
+// groundTruthLead is the preamble's first sentence, and groundTruthDeliveryCheck
+// the rest. They are split so a log holding events from a newer director can
+// swap the first for newerSchemaLead while the delivery check always stays.
+const groundTruthLead = "This is your authoritative current state; build on it, do not re-derive or re-read it.\n"
+
+const groundTruthDeliveryCheck = "DELIVERY CHECK (overrides the line above when it applies): if what you received is a truncated or persisted-output rendering of this block (a 'saved to' file path plus a short preview instead of the full text), the state did NOT reach you — Read that full file before doing anything else; the file, not the preview, is the authoritative block."
+
+// newerSchemaLead replaces groundTruthLead when the projection counts n > 0
+// events written by a newer director (schema ≥3): the state below was folded by
+// the nearest rules this build knows, so it is told plainly that it is not
+// authoritative and the human is to upgrade.
+func newerSchemaLead(n int) string {
+	return fmt.Sprintf("⚠ This log holds %d event(s) written by a newer director (schema ≥3): the state below is an approximation, not authoritative; tell the human to upgrade director.\n", n)
+}
 
 // emitProtocol is the write-side habit, injected alongside the read-side Ground
 // Truth so it is always in context from turn one. It is PUSHED here rather than
@@ -99,11 +113,12 @@ func protocolFor(hub, repoKey, flavor string) string {
 // Ground-Truth injection. It degrades gracefully at every step: a fleet write
 // failure still injects context; an identity failure means there is nothing to
 // ground, so it logs and injects nothing (the session still starts — never
-// blocked). Subagent/throwaway sessions are filtered so they don't pollute
-// fleet/.
+// blocked). A muted session (a subagent, a Claude Code print-mode run) never
+// reaches it: Dispatch decides that first (muteReason). A session with no id is
+// filtered here so it doesn't pollute fleet/.
 func handleSessionStart(in Input, out io.Writer, hub string) error {
-	// Filter subagent/throwaway sessions BEFORE any fleet write; see
-	// isThrowawaySession for what the verdict does and does not gate.
+	// Filter id-less sessions BEFORE any fleet write; see isThrowawaySession for
+	// what the verdict does and does not gate.
 	throwaway := isThrowawaySession(in)
 
 	ws, err := identity.Resolve(in.CWD)
@@ -296,9 +311,13 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	// the digest, whose own sections put deferrable decision rationale last.
 	// The resume-point anchor rides after the digest because it points INTO it
 	// ("the handoff labeled [...] above").
+	preamble := groundTruthPreamble
+	if proj.NewerSchema > 0 {
+		preamble = newerSchemaLead(proj.NewerSchema) + groundTruthDeliveryCheck
+	}
 	assemble := func(digest string) string {
 		var b strings.Builder
-		b.WriteString(groundTruthPreamble)
+		b.WriteString(preamble)
 		b.WriteString("\n\n")
 		if managed {
 			b.WriteString(banner)
@@ -623,17 +642,14 @@ func charterText(hub, repoKey string) string {
 	return text + "\n"
 }
 
-// isThrowawaySession is a best-effort filter for subagent / throwaway sessions
-// so they don't register fleet rows for work that isn't a real workstream.
-//
-// v1 limitation (documented, per §5.4): CC's hook payload exposes no first-class
-// "is subagent" flag at SessionStart, so the signal here is APPROXIMATE. We treat
-// a missing session_id as throwaway (a real interactive session always carries
-// one). The verdict keeps such a session out of fleet/ (register and heartbeat)
-// and skips the handoff nudge (posttooluse.go); it does NOT stop the SessionStart
-// injection or the Stop guard. The explicit, complete opt-out is DIRECTOR_DISABLE,
-// which Dispatch honors before any handler runs. As CC surfaces a firmer signal,
-// this is the one place to tighten: the rest of the handler is signal-agnostic.
+// isThrowawaySession reports a session with no session_id (a real interactive
+// session always carries one), so it doesn't register a fleet row for work that
+// isn't a real workstream. The verdict keeps such a session out of fleet/
+// (register and heartbeat) and skips the handoff nudge (posttooluse.go); it does
+// NOT stop the SessionStart injection or the Stop guard. It is not the subagent
+// test: a subagent is recognised by its agent_id and muted whole in Dispatch
+// (muteReason), before any handler runs, so none reaches this. The complete
+// opt-outs are those mutes and DIRECTOR_DISABLE.
 func isThrowawaySession(in Input) bool {
 	return strings.TrimSpace(in.SessionID) == ""
 }

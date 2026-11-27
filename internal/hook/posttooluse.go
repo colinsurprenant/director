@@ -42,8 +42,10 @@ const flushNudgeText = "Director: context is accumulating. If you've made a deci
 func handlePostToolUse(in Input, out io.Writer, hub string) error {
 	// Identity is resolved ONCE for the whole hot path — it shells out to git,
 	// and both the heartbeat and the handoff nudge need the same workstream.
-	// Throwaway/subagent sessions (no session_id) skip both: they must not
-	// materialize a liveness row (H3) and their transcripts aren't this session's.
+	// A session with no session_id (throwaway) skips both: it must not
+	// materialize a liveness row (H3). A muted subagent never gets here: Dispatch
+	// returns before this handler, so its calls neither heartbeat the parent's row
+	// nor touch the flush counter or the nudge marker.
 	if !isThrowawaySession(in) {
 		if ws, err := identity.Resolve(in.CWD); err != nil {
 			logFailure(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("resolve workstream from %q: %v", in.CWD, err))

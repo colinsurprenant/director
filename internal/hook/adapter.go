@@ -101,6 +101,22 @@ type Input struct {
 	// detection doesn't depend on heuristics. CC and the Codex shims never set
 	// it; absent means "detect from the payload" (see agentFlavor).
 	Agent string `json:"agent"`
+
+	// AgentID is set on every hook payload a subagent sends and on none of the
+	// top-level session's (observed on Claude Code, Codex and Copilot, spec §5.1:
+	// O-CC6, O-CX9, O-CP1; snake_case on all three); it is the one signal
+	// subagent() reads. Lenient: a wrong-shaped value must not
+	// fail the whole parse and turn every hook into a no-op. `agent_type` is
+	// deliberately unmodeled: a top-level session started with --agent carries it
+	// on every payload and is no subagent.
+	AgentID lenientString `json:"agent_id"`
+}
+
+// subagent reports whether this hook fired inside a subagent: its payload
+// carries a non-empty agent_id. The check is exact, with no trim, as the
+// harnesses deliver the id.
+func (in Input) subagent() bool {
+	return in.AgentID != ""
 }
 
 // lenientString decodes a JSON string and reads any other JSON value (null, an
@@ -261,7 +277,9 @@ type handler func(in Input, out io.Writer, hub string) error
 // logged loudly to health/, and yields exit 0 with NO blocking output. The only
 // path that blocks is the Stop emit-guard, which writes its block from inside the
 // handler before returning nil. When DIRECTOR_DISABLE is truthy it does none of
-// that: it returns 0 at once and writes nothing anywhere.
+// that: it returns 0 at once and writes nothing anywhere. A muted event (see
+// muteReason) returns 0 before its handler runs; only a muted SessionStart
+// leaves a health line.
 //
 // It always returns 0 in v1: §13 t5 requires that a broken hook never blocks a
 // session, and the only "control" Director exerts (SessionStart injection, the
@@ -308,11 +326,59 @@ func Dispatch(event string, in io.Reader, out io.Writer, hub string) (code int) 
 		return 0
 	}
 
+	// The mutes run once, here, before any handler: a muted event reaches no
+	// fleet row, counter, nudge marker or guard. Only a SessionStart leaves a
+	// trace, so a mute that should not have happened can be found.
+	if reason := muteReason(parsed); reason != "" {
+		if event == EventSessionStart {
+			logSuccess(hub, event, parsed.SessionID, MutedPrefix+reason)
+		}
+		return 0
+	}
+
 	if err := h(parsed, out, hub); err != nil {
 		logFailure(hub, event, parsed.SessionID, fmt.Sprintf("handler error: %v", err))
 		return 0
 	}
 	return 0
+}
+
+// The fixed reasons a hook is muted, as the health line names them and as
+// `director doctor` groups them.
+const (
+	muteSubagent    = "subagent"
+	muteClaudePrint = "claude print mode"
+)
+
+// The two variables Claude Code sets in a print-mode run (`claude -p`). Neither
+// is documented; both were observed together only there, and the interactive
+// CLI, the desktop app and the VS Code extension each report attendance 1
+// (spec §5.4: O-CC3, O-CC16).
+const (
+	envClaudeAttended   = "CLAUDE_CODE_SESSION_ATTENDED"
+	envClaudeEntrypoint = "CLAUDE_CODE_ENTRYPOINT"
+)
+
+// muteReason says why Director stays out of this hook invocation, "" when it
+// does not. Two positive signals, in this order:
+//  1. a subagent (agent_id), on every harness;
+//  2. on Claude Code, this process's own environment holding BOTH
+//     CLAUDE_CODE_SESSION_ATTENDED exactly "0" and CLAUDE_CODE_ENTRYPOINT
+//     exactly "sdk-cli".
+//
+// Nothing is stored: each hook decides from its own payload and environment, so
+// one session id shared by an attended session and a `claude -p --resume` of it
+// is decided per process. The pair fails open: either variable absent, empty or
+// different (no trim, no case fold, unlike DisabledBy) leaves the hook unmuted,
+// so a surface that reports only one of them, or another value, is never muted.
+func muteReason(in Input) string {
+	if in.subagent() {
+		return muteSubagent
+	}
+	if os.Getenv(envClaudeAttended) == "0" && os.Getenv(envClaudeEntrypoint) == "sdk-cli" && agentFlavor(in) == "claude" {
+		return muteClaudePrint
+	}
+	return ""
 }
 
 // route maps a hook event name to its handler. Unknown events return ok=false so

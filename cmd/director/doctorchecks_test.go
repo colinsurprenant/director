@@ -1068,14 +1068,6 @@ func TestDoctorAbsenceUsesTheStoresRule(t *testing.T) {
 			t.Errorf("mutes = %+v ok=%v, want a cannot-read warning for the log under a dangling health/", c, ok)
 		}
 	})
-	t.Run("sessions dir", func(t *testing.T) {
-		in := checkInputs(t)
-		dangling(t, filepath.Join(in.hub, "sessions"))
-		c, ok := mutesOf(t, in)
-		if !ok || c.level != levelWarn || !strings.Contains(c.detail, "cannot list "+filepath.Join(in.hub, "sessions")+" (") {
-			t.Errorf("mutes = %+v ok=%v", c, ok)
-		}
-	})
 	t.Run("hub", func(t *testing.T) {
 		in := checkInputs(t)
 		hub := filepath.Join(t.TempDir(), "hub")
@@ -1085,8 +1077,8 @@ func TestDoctorAbsenceUsesTheStoresRule(t *testing.T) {
 		if got := titled(checks, "log lines"); len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot list "+filepath.Join(hub, "projects")+" (") {
 			t.Errorf("log lines = %+v, want the projects listing under a dangling hub reported", got)
 		}
-		if c, ok := mutesOf(t, in); !ok || c.level != levelWarn || !strings.Contains(c.detail, "cannot read ") || !strings.Contains(c.detail, "cannot list ") {
-			t.Errorf("mutes = %+v ok=%v, want both the log and the sessions dir reported", c, ok)
+		if c, ok := mutesOf(t, in); !ok || c.level != levelWarn || !strings.Contains(c.detail, "cannot read ") {
+			t.Errorf("mutes = %+v ok=%v, want the log reported", c, ok)
 		}
 	})
 	t.Run("commands dir", func(t *testing.T) {
@@ -1397,8 +1389,8 @@ func TestDoctorMutesIgnoresRecordsFromTheFuture(t *testing.T) {
 	}
 }
 
-// TestDoctorMutesReportsWhatItCannotRead: a health log that cannot be read and a
-// sessions directory that cannot be listed are warnings, not a count of zero.
+// TestDoctorMutesReportsWhatItCannotRead: a health log that cannot be read is a
+// warning, not a count of zero.
 func TestDoctorMutesReportsWhatItCannotRead(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	skipWithoutPermissionBits(t)
@@ -1412,68 +1404,18 @@ func TestDoctorMutesReportsWhatItCannotRead(t *testing.T) {
 			t.Errorf("mutes = %+v ok=%v", c, ok)
 		}
 	})
-	t.Run("sessions directory, with a count to report", func(t *testing.T) {
-		in := checkInputs(t)
-		writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"subagent"))
-		sessions := filepath.Join(in.hub, "sessions")
-		if err := os.MkdirAll(sessions, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		deny(t, sessions, 0o000, 0o755)
-		c, ok := mutesOf(t, in)
-		if !ok || c.level != levelWarn || !strings.Contains(c.detail, "1 session start(s) (subagent 1)") ||
-			!strings.Contains(c.detail, "cannot list "+sessions+" (") || !strings.HasSuffix(c.detail, "): Codex mute markers are not counted.") {
-			t.Errorf("mutes = %+v ok=%v", c, ok)
-		}
-	})
-	t.Run("sessions directory alone", func(t *testing.T) {
-		in := checkInputs(t)
-		sessions := filepath.Join(in.hub, "sessions")
-		if err := os.MkdirAll(sessions, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		deny(t, sessions, 0o000, 0o755)
-		c, ok := mutesOf(t, in)
-		if !ok || c.level != levelWarn || !strings.HasPrefix(c.detail, "cannot list "+sessions+" (") {
-			t.Errorf("mutes = %+v ok=%v", c, ok)
-		}
-	})
 }
 
-// TestDoctorMutesMarkers: with a Codex mute marker and no counted start the line
-// is the marker count alone; with both the count follows the sentence; with
-// neither the line is absent.
-func TestDoctorMutesMarkers(t *testing.T) {
+// TestDoctorMutesAbsentWithoutAMutedStart: with no health log, or a log that
+// holds no muted start, the mutes line is absent.
+func TestDoctorMutesAbsentWithoutAMutedStart(t *testing.T) {
 	in := checkInputs(t)
 	if _, ok := mutesOf(t, in); ok {
-		t.Fatal("no log and no marker: the line must be absent")
+		t.Fatal("no log: the line must be absent")
 	}
 	writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", "injected 10 bytes"))
 	if _, ok := mutesOf(t, in); ok {
-		t.Fatal("a log with no muted start and no marker: the line must be absent")
-	}
-
-	sessions := filepath.Join(in.hub, "sessions")
-	if err := os.MkdirAll(sessions, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"019aaa.muted", "019bbb.muted", "019aaa.json", "019aaa.gen"} {
-		if err := os.WriteFile(filepath.Join(sessions, name), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The check writes the directory in the OS's own spelling, with a trailing separator.
-	markerSentence := "2 Codex mute marker(s) are kept under " + sessions + string(filepath.Separator) + " (empty files; safe to delete when no headless Codex run is in progress)."
-	c, ok := mutesOf(t, in)
-	if !ok || c.level != levelOK || c.detail != markerSentence {
-		t.Fatalf("marker only: %+v ok=%v\nwant: %s", c, ok, markerSentence)
-	}
-
-	writeHealthLog(t, in.hub, healthLogLine(checkNow.Add(-dayDur), "sessionstart", hook.MutedPrefix+"codex exec"))
-	c, ok = mutesOf(t, in)
-	want := "since " + checkNow.Add(-dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex exec 1)" + mutesTail + " " + markerSentence
-	if !ok || c.detail != want {
-		t.Fatalf("both: %+v ok=%v\nwant: %s", c, ok, want)
+		t.Fatal("a log with no muted start: the line must be absent")
 	}
 }
 

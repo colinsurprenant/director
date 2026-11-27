@@ -15,9 +15,11 @@ import (
 // handler writes nothing and every failure degrades to a health-log line.
 
 // handleSessionEnd archives the session's fleet row. Row-not-found is the COMMON
-// path here, not an anomaly: in one-shot (`claude -p`) usage SessionEnd fires right
-// after the Stop that already archived the row, so markFleetDone's quiet-success
-// line is the steady state.
+// path here, not an anomaly: SessionEnd fires right after the Stop that already
+// archived the row, so markFleetDone's quiet-success line is the steady state.
+// A muted session (a subagent, a Claude Code print-mode run) never reaches this:
+// Dispatch returns first, so a `claude -p --resume <id>` that ends under an
+// attended session's id cannot archive that session's row.
 func handleSessionEnd(in Input, _ io.Writer, hub string) error {
 	markFleetDone(in, EventSessionEnd, hub)
 	// Neutral wording on purpose: markFleetDone owns the outcome detail (silence

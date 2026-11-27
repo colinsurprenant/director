@@ -648,45 +648,23 @@ func readAtMost(path string, n int64) ([]byte, error) {
 // --- mutes ------------------------------------------------------------------
 
 // mutesCheck reports how often Director stayed out of a session recently, from
-// the SessionStart lines of the hook health log that carry hook.MutedPrefix, and
-// how many Codex mute markers are kept. It reads at most the last mutesTailBytes
-// of the log and counts from the later of mutesWindow ago and the oldest line it
-// read, and it names that date, so a tail shorter than the window does not claim
-// the whole week. It is informational (OK) and silent when there is nothing to
-// say, except that a count it could not make (the health log cannot be read, the
-// sessions directory cannot be listed) is a warning that says so, not a zero.
+// the SessionStart lines of the hook health log that carry hook.MutedPrefix. It
+// reads at most the last mutesTailBytes of the log and counts from the later of
+// mutesWindow ago and the oldest line it read, and it names that date, so a tail
+// shorter than the window does not claim the whole week. It is informational
+// (OK) and silent when there is nothing to say, except that a count it could not
+// make (the health log cannot be read) is a warning that says so, not a zero.
 func mutesCheck(in doctorInputs) (check, bool) {
 	now := in.clock()
-	logPath, sessions := hook.HealthLogPath(in.hub), filepath.Join(in.hub, "sessions")
+	logPath := hook.HealthLogPath(in.hub)
 	since, byReason, total, logErr := countMutes(logPath, now)
-	markers, markerErr := countMuteMarkers(sessions)
-	// A count that could not be made says so, as a warning, instead of reading as
-	// zero.
-	level := levelOK
-	var problems []string
 	if logErr != nil {
-		problems = append(problems, fmt.Sprintf("cannot read %s (%v): muted starts are not counted.", logPath, logErr))
-	}
-	if markerErr != nil {
-		problems = append(problems, fmt.Sprintf("cannot list %s (%v): Codex mute markers are not counted.", sessions, markerErr))
-	}
-	if len(problems) > 0 {
-		level = levelWarn
-	}
-	if total == 0 && markers == 0 && len(problems) == 0 {
-		return check{}, false
-	}
-	markerText := ""
-	if markers > 0 {
-		markerText = fmt.Sprintf("%d Codex mute marker(s) are kept under %s (empty files; safe to delete when no headless Codex run is in progress).",
-			markers, sessions+string(filepath.Separator))
+		// A count that could not be made says so, as a warning, instead of reading
+		// as zero.
+		return check{"mutes", levelWarn, fmt.Sprintf("cannot read %s (%v): muted starts are not counted.", logPath, logErr)}, true
 	}
 	if total == 0 {
-		parts := problems
-		if markerText != "" {
-			parts = append([]string{markerText}, problems...)
-		}
-		return check{"mutes", level, strings.Join(parts, " ")}, true
+		return check{}, false
 	}
 	type reasonCount struct {
 		reason string
@@ -708,13 +686,7 @@ func mutesCheck(in doctorInputs) (check, bool) {
 	}
 	detail := fmt.Sprintf("since %s Director stayed out of %d session start(s) (%s). If a session you were driving is among them, see \"Sessions Director stays out of\" in the README.",
 		since.UTC().Format("2006-01-02"), total, strings.Join(parts, ", "))
-	if markerText != "" {
-		detail += " " + markerText
-	}
-	if len(problems) > 0 {
-		detail += " " + strings.Join(problems, " ")
-	}
-	return check{"mutes", level, detail}, true
+	return check{"mutes", levelOK, detail}, true
 }
 
 // countMutes reads the tail of the health log at path and counts the muted
@@ -797,21 +769,4 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 		}
 	}
 	return since, byReason, total, nil
-}
-
-// countMuteMarkers counts the Codex mute markers (`<sid>.muted`, empty files)
-// kept under the sessions directory. No directory is no markers; one that cannot
-// be listed is an error.
-func countMuteMarkers(dir string) (int, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil && !event.PathTrulyAbsent(dir, err) {
-		return 0, err
-	}
-	n := 0
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".muted") {
-			n++
-		}
-	}
-	return n, nil
 }
