@@ -2,6 +2,7 @@ package hook
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -16,10 +17,19 @@ import (
 // (session recognition, the hook dialect, the nudges) so a shell that exports
 // them (the sandbox case it exists for) cannot turn every hook test into a no-op
 // or change what a session or an output dialect resolves to. The tests below set
-// what they need with t.Setenv.
+// what they need with t.Setenv. Isolate moves the hub and the home directory
+// under a temporary root, so a test that forgets to set its own cannot reach the
+// developer's real ones.
 func TestMain(m *testing.M) {
 	testenv.Clear()
-	os.Exit(m.Run())
+	remove, err := testenv.Isolate()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	remove() // os.Exit skips deferred calls
+	os.Exit(code)
 }
 
 // hubSnapshot maps every file under hub to its contents, so "untouched" is an

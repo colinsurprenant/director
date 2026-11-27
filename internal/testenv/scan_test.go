@@ -1,8 +1,11 @@
 package testenv
 
 // scan_test.go is the static scan behind the drift guard in testenv_test.go: it
-// finds every environment variable the non-test code reads. It is separate from
-// the guard so that its own rules are tested on small synthetic trees
+// finds the environment variables the non-test code reads in the conventional
+// forms listed below. It is best-effort: a read written in another form (a
+// shadowed or build-tagged constant, a spaced or optional-chained process.env,
+// shell arithmetic) is caught in review, not here. It is separate from the guard
+// so that its own rules are tested on small synthetic trees
 // (scan_selftest_test.go), not only trusted on the real one.
 
 import (
@@ -28,13 +31,19 @@ var envReaders = map[string][]string{
 }
 
 // implicitReaders are the functions that read fixed variables without naming
-// them: each variable they read is a read, however the function is reached.
+// them: each variable they read is a read, however the function is reached. A
+// function that reads a different set on each platform lists the union. They are
+// keyed by import path.
 var implicitReaders = map[string]map[string][]string{
 	"os": {
 		"UserHomeDir":   {"HOME", "USERPROFILE"},
 		"UserConfigDir": {"XDG_CONFIG_HOME", "HOME", "APPDATA"},
 		"UserCacheDir":  {"XDG_CACHE_HOME", "HOME", "LocalAppData"},
 		"TempDir":       {"TMPDIR", "TMP", "TEMP", "USERPROFILE"},
+		"Getwd":         {"PWD"},
+	},
+	"os/exec": {
+		"LookPath": {"PATH", "PATHEXT", "NoDefaultCurrentDirectoryInExePath"},
 	},
 }
 
@@ -180,7 +189,7 @@ var (
 	jsEnvAnyIndex = regexp.MustCompile(`\b(?:process|Bun)\.env\b`)
 )
 
-// scanShell lists every variable a shell script references, as $NAME or ${NAME}
+// scanShell lists the variables a shell script references, as $NAME or ${NAME}
 // (with the ${#NAME} length form), comment lines aside. It cannot tell a variable
 // the script assigns itself from one it inherits, and does not try: every name
 // must be accounted for, the script's locals included. An indirect expansion,
@@ -203,7 +212,7 @@ func scanShell(text string) (names, problems []string) {
 	return names, problems
 }
 
-// scanJS lists every variable a JavaScript file reads as process.env.NAME or
+// scanJS lists the variables a JavaScript file reads as process.env.NAME or
 // process.env["NAME"] (Bun.env likewise). Any other use of process.env (a computed
 // key, a spread, a destructuring, a pass-through) reads variables it does not name
 // and is a problem.

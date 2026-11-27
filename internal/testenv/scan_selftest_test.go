@@ -201,6 +201,31 @@ func TestScanCountsUserHomeDirAsReadingBothHomeVariables(t *testing.T) {
 	wantReads(t, scan, "APPDATA,HOME,LocalAppData,TEMP,TMP,TMPDIR,USERPROFILE,XDG_CACHE_HOME,XDG_CONFIG_HOME")
 }
 
+// TestScanCountsGetwdAndLookPathAsReadingTheirVariables: os.Getwd reads PWD on
+// Unix, and exec.LookPath reads PATH and, on Windows, PATHEXT and
+// NoDefaultCurrentDirectoryInExePath. Each counts however its package is imported
+// and as a reference that is not a call, like os.UserHomeDir.
+func TestScanCountsGetwdAndLookPathAsReadingTheirVariables(t *testing.T) {
+	for name, c := range map[string]struct{ src, want string }{
+		"Getwd call":      {"package x\nimport \"os\"\nfunc F() { os.Getwd() }", "PWD"},
+		"Getwd alias":     {"package x\nimport stdos \"os\"\nfunc F() { stdos.Getwd() }", "PWD"},
+		"Getwd dot":       {"package x\nimport . \"os\"\nfunc F() { Getwd() }", "PWD"},
+		"Getwd reference": {"package x\nimport \"os\"\nvar wd = os.Getwd", "PWD"},
+		"LookPath call":   {"package x\nimport \"os/exec\"\nfunc F() { exec.LookPath(\"git\") }", lookPathReads},
+		"LookPath alias":  {"package x\nimport osexec \"os/exec\"\nfunc F() { osexec.LookPath(\"git\") }", lookPathReads},
+		"LookPath dot":    {"package x\nimport . \"os/exec\"\nfunc F() { LookPath(\"git\") }", lookPathReads},
+		"LookPath ref":    {"package x\nimport \"os/exec\"\nvar look = exec.LookPath", lookPathReads},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scan := tree(t, map[string]string{"internal/x/x.go": c.src})
+			wantProblems(t, scan)
+			wantReads(t, scan, c.want)
+		})
+	}
+}
+
+const lookPathReads = "NoDefaultCurrentDirectoryInExePath,PATH,PATHEXT"
+
 // TestScanFlagsWholeEnvironmentUse: os.Environ and os.ExpandEnv read variables
 // they do not name, so the file that uses one is reported, to be accounted for as
 // a whole.

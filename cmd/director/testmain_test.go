@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -11,9 +12,16 @@ import (
 // variable testenv.Clear lists (the disable switch, the print-mode pair, a session
 // key, the hook dialect, an install path override, ...) would otherwise change
 // what every command and hook test resolves. A test that needs one sets it with
-// t.Setenv.
+// t.Setenv. Isolate then moves the hub and the home directory under a temporary
+// root, so a test that forgets to set its own (the _hook cases of main_test.go
+// did) cannot reach the developer's real ones.
 func TestMain(m *testing.M) {
 	testenv.Clear()
+	remove, err := testenv.Isolate()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	// doctorInputsFromEnv fills the inputs that reach a real executable from these
 	// variables: the version probe would execute every `director` on the
 	// developer's PATH and the Go test binary the shim fallback points at (which,
@@ -34,5 +42,7 @@ func TestMain(m *testing.M) {
 	doctorCodexExecpolicy = func(rules, command []string) string {
 		panic("a test reached the real `codex execpolicy check` runner" + hint)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	remove() // os.Exit skips deferred calls
+	os.Exit(code)
 }

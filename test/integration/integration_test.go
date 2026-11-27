@@ -50,7 +50,18 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build director: %v\n%s", err, out)
 		os.Exit(1)
 	}
+	// Isolate comes after the build: `go build` finds its caches under the home
+	// directory, which Isolate moves. The binary and every command it runs inherit
+	// the isolated environment, so one that forgets its own hub resolves a
+	// temporary one.
+	remove, err := testenv.Isolate()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.RemoveAll(tmp)
+		os.Exit(1)
+	}
 	code := m.Run()
+	remove() // os.Exit skips deferred calls
 	os.RemoveAll(tmp)
 	os.Exit(code)
 }

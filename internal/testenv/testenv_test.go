@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -33,12 +35,18 @@ var pinned = []string{
 	"DIRECTOR_COPILOT_HOOKS_PATH",
 }
 
-// notCleared names every variable the code reads that Clear leaves alone, and why.
+// notCleared names each variable the scan finds the code reading that Clear leaves
+// alone, and why.
 var notCleared = map[string]string{
-	"DIRECTOR_HUB": "every test that needs a hub sets it; clearing it would send a test that forgets to $HOME/.director",
+	"DIRECTOR_HUB": "every test that needs a hub sets it; clearing it would send a test that forgets to $HOME/.director, so a TestMain calls Isolate, which points it at a temporary directory instead",
 	"PATH":         "the tests that run git and the built binary need it; doctor reads it only to list the directories whose `director` it would probe, and a test that reaches doctorInputsFromEnv stubs both that list and the probe (doctorPathDirs, doctorDirectorVersion), so no test depends on its value",
-	"HOME":         "os.UserHomeDir reads it on Unix, and every default path under it (~/.claude, ~/.agents, ~/.config/opencode, ~/.director) is resolved from it; the tests that reach a default set it (isolateDoctorHome) or the path override, and git, which the tests run, reads its configuration from it",
-	"USERPROFILE":  "os.UserHomeDir reads it on Windows, where the tests that reach a default path set it beside HOME (isolateDoctorHome); the same reasons as HOME",
+	"HOME":         "os.UserHomeDir reads it on Unix, and every default path under it (~/.claude, ~/.agents, ~/.config/opencode, ~/.director) is resolved from it; a TestMain calls Isolate, which points it at a temporary directory, and the tests that reach a default set it themselves (isolateDoctorHome) or the path override; git, which the tests run, reads its global configuration from it, so a test that commits sets a local identity",
+	"USERPROFILE":  "os.UserHomeDir reads it on Windows, where Isolate sets it beside HOME and the tests that reach a default path set it beside HOME (isolateDoctorHome); the same reasons as HOME",
+
+	// Names that exec.LookPath and os.Getwd read implicitly (the scan counts both).
+	"PWD":                                "os.Getwd (resolveContext in cmd/director/context.go, doctorInputsFromEnv in doctorcmd.go) returns it on Unix only when it is an absolute name of the current directory, so a stale or hostile value changes at most how the directory is spelled, never which directory; the tests that change directory use t.Chdir, which sets it to match",
+	"PATHEXT":                            "exec.LookPath reads it on Windows to decide which extensions make a bare command name executable (doctor's binary lookups); it is the machine's own setting, an empty value means Go's built-in list, and no code or test of ours branches on its value",
+	"NoDefaultCurrentDirectoryInExePath": "exec.LookPath on Windows only tests whether it is set: unset, the current directory is searched for a bare command name before PATH (doctor's binary lookups); it is the machine's own setting, which no code or test of ours branches on",
 
 	// Names the shell shims reference that are not inherited variables. The scan of
 	// a shell script lists every $NAME it sees and cannot tell these apart.
@@ -47,8 +55,9 @@ var notCleared = map[string]string{
 	"here":         "a local the shims assign before they read it: the directory the shim lives in",
 }
 
-// wholeEnvUses names every file that uses the environment as a whole (os.Environ,
-// os.ExpandEnv): the guard cannot say which variables such a use reads.
+// wholeEnvUses names each file the scan finds using the environment as a whole
+// (os.Environ, os.ExpandEnv): the guard cannot say which variables such a use
+// reads.
 var wholeEnvUses = map[string]string{
 	"internal/identity/git.go": "passes the inherited environment on to the git it runs, adding LC_ALL=C, and names no variable itself; the variables git reads (GIT_DIR and the like) are not cleared by testenv.Clear",
 }
@@ -94,13 +103,17 @@ func moduleName(t *testing.T, root string) string {
 }
 
 // TestEveryVariableTheCodeReadsIsAccountedFor is the drift guard behind the
-// list: it finds every environment variable the non-test code under cmd/ and
-// internal/ reads (scanEnvReads: os.Getenv and os.LookupEnv calls, however os is
-// imported, resolving the constant they name in its own package; the variables
-// os.UserHomeDir and its kin read; every variable the shell shims reference and
-// the OpenCode plugin reads) and requires each to be cleared or excluded with a
-// reason. A reference that hides the variable it reads, such as `getenv :=
-// os.Getenv`, fails as unaccountable. A new read added without deciding which
+// list. It is best-effort: it finds the environment variables the non-test code
+// under cmd/ and internal/ reads in the conventional forms (scanEnvReads:
+// os.Getenv and os.LookupEnv calls, however os is imported, resolving the
+// constant they name in its own package; the variables os.UserHomeDir, os.Getwd,
+// exec.LookPath and their kin read; the variables the shell shims reference as
+// $NAME or ${NAME} and the OpenCode plugin reads as process.env.NAME) and
+// requires each to be cleared or excluded with a reason. A read written in
+// another form (a shadowed or build-tagged constant, a spaced or optional-chained
+// process.env, shell arithmetic) is caught in review, not here. A reference that
+// hides the variable it reads, such as `getenv := os.Getenv`, fails as
+// unaccountable. A new read in a conventional form added without deciding which
 // fails here.
 func TestEveryVariableTheCodeReadsIsAccountedFor(t *testing.T) {
 	root := filepath.Join("..", "..")
@@ -161,5 +174,189 @@ func TestEveryVariableTheCodeReadsIsAccountedFor(t *testing.T) {
 		if _, ok := scan.whole[file]; !ok {
 			t.Errorf("wholeEnvUses lists %s, which no longer uses the environment as a whole: drop it", file)
 		}
+	}
+}
+
+// isolatedNames are the variables Isolate points under its root.
+func isolatedNames() []string {
+	names := []string{"DIRECTOR_HUB", "HOME", "XDG_CONFIG_HOME"}
+	if runtime.GOOS == "windows" {
+		names = append(names, "USERPROFILE")
+	}
+	return names
+}
+
+// homeVar is the variable os.UserHomeDir reads here.
+func homeVar() string {
+	if runtime.GOOS == "windows" {
+		return "USERPROFILE"
+	}
+	return "HOME"
+}
+
+// isolate runs Isolate for one test: the variables it moves hold a recognizable
+// value first (t.Setenv puts the original back when the test ends), and the root
+// is removed when the test ends if the test has not removed it.
+func isolate(t *testing.T) (remove func()) {
+	t.Helper()
+	for _, n := range isolatedNames() {
+		t.Setenv(n, "before-"+n)
+	}
+	remove, err := Isolate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remove)
+	return remove
+}
+
+func TestIsolatePointsTheHubTheHomeAndTheConfigDirectoryUnderOneRoot(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "kept-cache")
+	isolate(t)
+	dir := Root()
+	if dir == "" {
+		t.Fatal("Root is empty after Isolate")
+	}
+	seen := map[string]string{}
+	for _, n := range isolatedNames() {
+		v := os.Getenv(n)
+		if !within(dir, v) || v == dir {
+			t.Errorf("%s = %q, want a directory under the root %q", n, v, dir)
+		}
+		if fi, err := os.Stat(v); err != nil || !fi.IsDir() {
+			t.Errorf("%s = %q is not an existing directory: %v", n, v, err)
+		}
+		if n != "USERPROFILE" {
+			if other, dup := seen[v]; dup {
+				t.Errorf("%s and %s are both %q", n, other, v)
+			}
+			seen[v] = n
+		}
+	}
+	if home, err := os.UserHomeDir(); err != nil || home != os.Getenv(homeVar()) {
+		t.Errorf("os.UserHomeDir() = %q, %v; want %s %q", home, err, homeVar(), os.Getenv(homeVar()))
+	}
+	if got := os.Getenv("XDG_CACHE_HOME"); got != "kept-cache" {
+		t.Errorf("Isolate touched XDG_CACHE_HOME: %q", got)
+	}
+	if err := CheckIsolated(os.Getenv("DIRECTOR_HUB")); err != nil {
+		t.Errorf("CheckIsolated(the hub): %v", err)
+	}
+}
+
+func TestRemoveDeletesTheRootAndPutsTheVariablesBack(t *testing.T) {
+	remove := isolate(t)
+	dir := Root()
+	if err := os.WriteFile(filepath.Join(os.Getenv("DIRECTOR_HUB"), "written"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	remove()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the root %s is still there after remove: %v", dir, err)
+	}
+	if Root() != "" {
+		t.Errorf("Root() = %q after remove, want empty", Root())
+	}
+	for _, n := range isolatedNames() {
+		if got := os.Getenv(n); got != "before-"+n {
+			t.Errorf("%s = %q after remove, want %q", n, got, "before-"+n)
+		}
+	}
+	if err := CheckIsolated(os.Getenv("DIRECTOR_HUB")); err == nil || !strings.Contains(err.Error(), "has not run") {
+		t.Errorf("CheckIsolated after remove = %v, want the error that Isolate has not run", err)
+	}
+	remove() // a second call is harmless
+}
+
+// TestIsolateLeavesNothingBehindWhenItCannotCreateTheRoot: a TMPDIR that does not
+// exist makes the temporary root impossible; the variables stay as they were.
+func TestIsolateLeavesNothingBehindWhenItCannotCreateTheRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.TempDir does not read TMPDIR on Windows")
+	}
+	for _, n := range isolatedNames() {
+		t.Setenv(n, "before-"+n)
+	}
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	remove, err := Isolate()
+	if err == nil {
+		remove()
+		t.Fatal("Isolate succeeded under a TMPDIR that does not exist")
+	}
+	if remove != nil || Root() != "" {
+		t.Errorf("a failed Isolate returned a remove function (%v) or set a root (%q)", remove != nil, Root())
+	}
+	for _, n := range isolatedNames() {
+		if got := os.Getenv(n); got != "before-"+n {
+			t.Errorf("%s = %q after a failed Isolate, want %q", n, got, "before-"+n)
+		}
+	}
+}
+
+func TestCheckIsolatedRefusesWhatIsNotUnderTheRoot(t *testing.T) {
+	if err := CheckIsolated(t.TempDir()); err == nil || !strings.Contains(err.Error(), "has not run") {
+		t.Fatalf("CheckIsolated before Isolate = %v, want the error that Isolate has not run", err)
+	}
+	isolate(t)
+	hub := os.Getenv("DIRECTOR_HUB")
+	outside := t.TempDir()
+
+	for name, c := range map[string]struct {
+		hub  string
+		want string
+	}{
+		"a hub outside the root":  {outside, "hub is "},
+		"a hub that is no path":   {"", "hub resolved to no path"},
+		"a sibling of the root":   {Root() + "-sibling", "hub is "},
+		"the parent of the root":  {filepath.Dir(Root()), "hub is "},
+		"a hub that has no place": {filepath.Join(outside, "no", "such", "hub"), "hub is "},
+	} {
+		if err := CheckIsolated(c.hub); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: CheckIsolated(%q) = %v, want an error containing %q", name, c.hub, err, c.want)
+		}
+	}
+	if err := CheckIsolated(filepath.Join(hub, "not", "created", "yet")); err != nil {
+		t.Errorf("a hub path under the root that does not exist yet: %v", err)
+	}
+
+	t.Run("a home outside the root", func(t *testing.T) {
+		t.Setenv(homeVar(), outside)
+		if err := CheckIsolated(hub); err == nil || !strings.Contains(err.Error(), "home directory") {
+			t.Errorf("CheckIsolated with the home moved out = %v, want an error naming the home directory", err)
+		}
+	})
+	t.Run("a configuration directory outside the root", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", outside)
+		if err := CheckIsolated(hub); err == nil || !strings.Contains(err.Error(), "XDG_CONFIG_HOME") {
+			t.Errorf("CheckIsolated with the configuration directory moved out = %v, want an error naming it", err)
+		}
+	})
+}
+
+// TestCheckIsolatedComparesAfterResolvingSymlinks: the temporary directory sits
+// behind a symlink on macOS, so a spelling that goes through one is the same place
+// as the other, and a link inside the root that leads out of it is not under it.
+func TestCheckIsolatedComparesAfterResolvingSymlinks(t *testing.T) {
+	isolate(t)
+	hub := os.Getenv("DIRECTOR_HUB")
+	links := t.TempDir()
+
+	into := filepath.Join(links, "into")
+	if err := os.Symlink(hub, into); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	if err := CheckIsolated(into); err != nil {
+		t.Errorf("a symlink from outside to the hub: %v", err)
+	}
+	if err := CheckIsolated(filepath.Join(into, "later")); err != nil {
+		t.Errorf("a not-yet-created path behind that symlink: %v", err)
+	}
+
+	out := filepath.Join(hub, "out")
+	if err := os.Symlink(links, out); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+	if err := CheckIsolated(out); err == nil {
+		t.Error("a symlink inside the root that leads outside it passed")
 	}
 }
