@@ -20,15 +20,16 @@ import (
 // reaches the log.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
-	var typ, area, risk, to, refs, conclude string
+	var typ, area, risk, to, refs, conclude, workstream string
 	fs.StringVar(&typ, "type", "", "event kind: decision|open-item|handoff|note")
 	fs.StringVar(&area, "area", "", "subsystem/path tag")
 	fs.StringVar(&risk, "risk", "", "low|escalate (decisions and open-items)")
 	fs.StringVar(&to, "to", "", "addressed-to handle (optional)")
 	// refs and conclude are once-only: the stdlib string flag keeps the LAST
 	// value, so a repeated --conclude would silently drop the first handoff.
-	fs.Var(&onceValue{name: "refs", dst: &refs}, "refs", "comma-separated ULIDs this references/supersedes; a handoff ref naming a same-workstream handoff SUPERSEDES that position (see /director:handoff), a decision ref naming a decision SUPERSEDES it (it leaves the digest's active decisions); a note's refs may not name a handoff: cite its ULID in the note's body instead")
-	fs.Var(&onceValue{name: "conclude", dst: &conclude}, "conclude", "note only, and only the /director:complete close-out of a finished workstream: comma-separated handoff ULIDs this note CONCLUDES, each a live resume point (a concluded or superseded one is refused); each is retired from the digest's resume points together with every older position of its workstream, a parallel session's included")
+	fs.Var(&onceValue{name: "refs", dst: &refs, list: true}, "refs", "comma-separated ULIDs this references/supersedes; a handoff ref naming a same-workstream handoff SUPERSEDES that position (see /director:handoff), a decision ref naming a decision SUPERSEDES it (it leaves the digest's active decisions); a note's refs may not name a handoff: cite its ULID in the note's body instead")
+	fs.Var(&onceValue{name: "conclude", dst: &conclude, list: true}, "conclude", "note only, and only the /director:complete close-out of a finished workstream: comma-separated handoff ULIDs this note CONCLUDES, each a live resume point (a concluded or superseded one is refused); each is retired from the digest's resume points together with every older position of its workstream, a parallel session's included")
+	fs.Var(&onceValue{name: "workstream", dst: &workstream}, "workstream", "the workstream this event belongs to (default: this checkout's). Required on a handoff whose --refs belong to another workstream.")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -95,26 +96,102 @@ func runEmit(args []string) int {
 		return 2
 	}
 
+	// Passed, not valued, for the same reason as --conclude: a --workstream that
+	// came out empty (an unset shell variable) must fail loudly, not degrade to the
+	// checkout's default and put the event on the wrong line of work.
+	workstreamSet := false
+	fs.Visit(func(f *flag.Flag) { workstreamSet = workstreamSet || f.Name == "workstream" })
+	if workstreamSet {
+		switch {
+		case workstream == "":
+			failf("emit: --workstream needs a name\n")
+			return 2
+		case !event.ValidWorkstreamName(workstream):
+			failf("emit: %s\n", invalidWorkstreamFlagMessage(workstream))
+			return 2
+		}
+	}
+
 	hub, ws, err := resolveContext()
 	if err != nil {
 		failf("emit: %v\n", err)
 		return 1
 	}
 	store := event.NewStore(hub, ws.RepoKey)
-	if event.Kind(typ) == event.KindNote && len(refList)+len(concludeList) > 0 {
+	kind := event.Kind(typ)
+	d := ws.ID // this checkout's default workstream
+
+	// Which workstream the event lands on, and what the log must say first. Reads
+	// follow the matrix of the design: a write whose effect depends on what the log
+	// holds (a handoff with refs, a note with refs or --conclude, a decision with
+	// refs) reads it and fails CLOSED, on an unreadable log and on one holding
+	// events from a newer director; a handoff without refs reads it best effort and
+	// appends either way; every other write does not read it. The newer-schema
+	// check comes right after the read.
+	target := workstream
+	if target == "" {
+		target = d
+	}
+	var notices []string
+	switch {
+	case kind == event.KindNote && len(refList)+len(concludeList) > 0:
 		if code, err := vetNoteRefs(store, refList, concludeList); err != nil {
 			failf("emit: %v\n", err)
 			return code
 		}
+	case kind == event.KindHandoff && len(refList) > 0:
+		events, err := store.ReadAll()
+		if err != nil {
+			failf("emit: refused, nothing written: cannot read this project's log to check --refs (%v). To record the handoff now as new work, drop --refs and cite those ULIDs in the body; to replace them, fix what the read error reports first.\n", err)
+			return 1
+		}
+		if n := event.NewerCount(events); n > 0 {
+			failf("emit: %v\n", emitNewerSchemaRefusal(n))
+			return 1
+		}
+		routed, code, err := routeHandoff(events, refList, workstream, d)
+		if err != nil {
+			failf("emit: %v\n", err)
+			return code
+		}
+		target = routed
+	case kind == event.KindHandoff:
+		if events, err := store.ReadAll(); err != nil {
+			notices = append(notices, fmt.Sprintf("ℹ this project's log could not be read (%v); the handoff was appended without checks.", err))
+		} else if n := event.NewerCount(events); n > 0 {
+			notices = append(notices, fmt.Sprintf("⚠ this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director.", n))
+		}
+	case kind == event.KindDecision && len(refList) > 0:
+		events, err := store.ReadAll()
+		if err != nil {
+			failf("emit: refused, nothing written: cannot read this project's log to check a decision's --refs (%v); fix what the read error reports, or drop --refs and cite the ULIDs in the body.\n", err)
+			return 1
+		}
+		if n := event.NewerCount(events); n > 0 {
+			failf("emit: %v\n", emitNewerSchemaRefusal(n))
+			return 1
+		}
 	}
+
+	// The default is checked last, and only when the event would carry it: a
+	// --workstream, or a handoff continuing another workstream's position, never
+	// reads .director/workstream-id, so a bad default there does not matter.
+	if target == d && !event.ValidWorkstreamName(d) {
+		failf("emit: %s\n", invalidDefaultMessage("emit", d))
+		return 1
+	}
+	for _, n := range notices {
+		fmt.Fprintln(os.Stderr, n)
+	}
+
 	// The stored shape is the fold's own: a concluding note is a note whose refs
 	// name the handoff, exactly as before --conclude existed. The flag only moves
 	// the intent to the write site, where it can be checked. The two lists are
 	// disjoint here (vetNoteRefs refused a handoff in --refs and requires
 	// --conclude to name handoffs), so appending is the whole merge.
 	refList = append(refList, concludeList...)
-	ev, err := event.Emit(store, ws.ID, event.EmitParams{
-		Type:        event.Kind(typ),
+	ev, err := event.Emit(store, target, event.EmitParams{
+		Type:        kind,
 		Area:        area,
 		Risk:        event.Risk(risk),
 		AddressedTo: to,
@@ -128,12 +205,17 @@ func runEmit(args []string) int {
 	// stdout stays the bare ULID and nothing else: callers read it from the
 	// command output (the protocol forbids wrapping the call in command
 	// substitution, which bash 3.2 breaks on a heredoc body with an odd
-	// apostrophe count). The routing echo therefore goes to stderr,
-	// naming the project and workstream the event actually landed in so a session
-	// whose cwd drifted sees the misroute in its own transcript.
+	// apostrophe count). The routing echo therefore goes to stderr, naming the
+	// project and the workstream the event actually landed on, with the checkout
+	// default when the two differ, so a session whose cwd drifted, or that named
+	// another workstream, sees where its event went in its own transcript.
 	fmt.Println(ev.ID)
-	fmt.Fprintf(os.Stderr, "→ %s · %s\n", ws.RepoKey, ws.ID)
-	switch event.Kind(typ) {
+	echo := fmt.Sprintf("→ %s · %s", ws.RepoKey, target)
+	if target != d {
+		echo += fmt.Sprintf(" (checkout default: %s)", d)
+	}
+	fmt.Fprintln(os.Stderr, echo)
+	switch kind {
 	case event.KindHandoff:
 		warnHandoffRefs(store, ev, refList)
 	case event.KindNote:
@@ -149,7 +231,11 @@ func runEmit(args []string) int {
 // retired, and that loss is invisible after the fact. Each opening clause is
 // followed by the recovery that actually works (handoffRecovery), because the
 // obvious one does not: the implicit mark counts every implicit handoff, so a
-// retired position stays retired even if a later handoff names it.
+// retired position stays retired even if a later handoff names it. The
+// wrong-refs shape is no longer written for a ref that names no handoff or a
+// handoff of another workstream (routeHandoff refuses both before the append, so
+// the causes the second head lists never reach it); what still reaches it is a
+// ref to a position of this workstream that sorts above the new handoff.
 const (
 	warnHandoffNoRefsHead = "⚠ handoff without --refs: it supersedes ALL older handoffs of this workstream, including parallel positions you may not have seen"
 
@@ -198,8 +284,11 @@ func handoffRecovery(self string, lost []string) string {
 // warnHandoffRefs classifies a freshly-appended handoff against the log and warns
 // on stderr when the fold will read it as IMPLICIT — the legacy shape that retires
 // every older position of the workstream, including a parallel session's the
-// emitter never saw. Two shapes land there: no refs at all, and refs that name
-// nothing this workstream ever handed off (a mis-copied ULID).
+// emitter never saw. Two shapes land there: no refs at all, and refs that name no
+// handoff of this workstream below the new one. The usual cause of the second, a
+// ULID mis-copied from another line of the digest, is refused before the append
+// now, so only a ref to a position above the new handoff (a clock that moved
+// back) still gets here.
 //
 // Both are warned only when there is something to LOSE: the workstream's resume
 // stack as the fold saw it BEFORE this append. A genuinely first handoff, a
@@ -362,13 +451,15 @@ func confirmNoteConcluded(store *event.Store, ev event.Event, wsID string) {
 // /director:complete concludes dead siblings' too) and each must be a CURRENTLY
 // LIVE resume point. A --refs that names a handoff is refused outright, even
 // when --conclude also names it: --conclude alone is the way. --refs naming
-// open-items, decisions, notes or ULIDs the log does not hold stays the ordinary
-// cross-link it always was.
+// open-items, decisions or notes stays the ordinary cross-link it always was; one
+// naming a ULID the log does not hold is refused as well, because a merged log
+// could later deliver that id as a handoff and the note would then conclude it.
 //
-// It fails CLOSED when the log cannot be read (exit 1): a wrong guess silently
-// destroys positions, and the cost of refusing is a retried emit. A missing or
-// empty log reads as no events, so there refs name nothing and the note passes
-// (--conclude cannot, since there is no handoff to name).
+// It fails CLOSED when the log cannot be read (exit 1), and when it holds events
+// from a newer director (exit 1): a wrong guess silently destroys positions, and
+// the cost of refusing is a retried emit. A missing or empty log reads as no
+// events, so there every id a note names is unknown: a --refs id is refused and a
+// --conclude id cannot name a handoff, so the note passes only with neither.
 //
 // The returned code follows runEmit's convention: 2 for misuse, 1 for the
 // unreadable log.
@@ -384,6 +475,9 @@ func vetNoteRefs(store *event.Store, refs, conclude []string) (int, error) {
 		}
 		list := strings.Join(flags, " and ")
 		return 1, fmt.Errorf("cannot read this project's log to vet the note's %s (%v); refusing to append, since a handoff ULID there silently retires resume points. To record the note now, drop %s and cite the ULIDs in its body; to conclude, fix what the read error reports first", list, err, list)
+	}
+	if n := event.NewerCount(events); n > 0 {
+		return 1, emitNewerSchemaRefusal(n)
 	}
 
 	named := make(map[string]bool, len(refs)+len(conclude))
@@ -448,16 +542,32 @@ func vetNoteRefs(store *event.Store, refs, conclude []string) (int, error) {
 		// --conclude is the destructive one.
 		return 2, fmt.Errorf("a note's --refs cannot name a handoff (%s): naming one concludes it. To cross-link, drop it from --refs and cite its ULID in the note's body. --conclude <ULID> is solely the /director:complete close-out of a finished workstream, and it retires every older position of that workstream, a parallel session's included", strings.Join(offending, ", "))
 	}
+
+	// After the handoff check: an id the log does not hold is not yet a handoff,
+	// but a merged log can deliver it as one later, and the note would conclude it.
+	var unknown []string
+	for _, r := range refs {
+		if _, found := kind[r]; !found {
+			unknown = append(unknown, r)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return 2, fmt.Errorf("a note's --refs names id(s) this project's log does not hold (%s): if such an id later arrives as a handoff (a merged log), this note would conclude it. Cite them in the note's body instead", strings.Join(unknown, ", "))
+	}
 	return 0, nil
 }
 
 // onceValue is a string flag that refuses a second occurrence. The stdlib
 // string flag keeps the last value, which for --conclude means a repeated flag
 // silently concludes only the final handoff; failing at parse makes the
-// one-comma-separated-list rule loud (exit 2).
+// one-comma-separated-list rule loud (exit 2). list marks the two flags that
+// take a comma-separated list, whose error says to pass one; a single-valued
+// flag (--workstream) has no list to point to.
 type onceValue struct {
 	name string
 	dst  *string
+	list bool
 	set  bool
 }
 
@@ -470,6 +580,9 @@ func (o *onceValue) String() string {
 
 func (o *onceValue) Set(v string) error {
 	if o.set {
+		if !o.list {
+			return fmt.Errorf("--%s given twice", o.name)
+		}
 		return fmt.Errorf("--%s given twice; pass one comma-separated list", o.name)
 	}
 	o.set = true

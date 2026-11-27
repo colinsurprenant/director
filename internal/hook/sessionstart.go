@@ -242,9 +242,9 @@ func utf16Units(s string) int {
 // open-item's full text is one `director show` away. Every rung is
 // deliberately NOT the render output: the divergence is announced in the
 // digest itself and health-logged. sessionID is only for health-logging a
-// nudge/concurrency failure (both fail-open, never blocking the injection);
+// concurrency-check failure (fail-open, never blocking the injection);
 // uuid is this session's fleet-row key, used to exclude its own row from the
-// concurrent-session count. flavor switches the protocol/nudge command names
+// concurrent-session count. flavor switches the protocol command names
 // to the starting agent's namespace (see commandNamesFor) and, on Codex, adds
 // the protocol's add-dir line (see protocolFor).
 func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string) (string, error) {
@@ -256,24 +256,16 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	proj := render.Fold(events)
 
 	// Managed = a CHARTER exists or the LOG already has events. The write-side
-	// protocol and nudges are injected only then, so they never nag in an
-	// unrelated repo when the hooks are installed user-level.
+	// protocol is injected only then, so it never nags in an unrelated repo when
+	// the hooks are installed user-level.
 	managed := charterExists(hub, repoKey) || len(events) > 0
 
-	// Compute the managed-only blocks once, outside the assembler: closeOutNudge
-	// reads the fleet and health-logs its own failure, so a budget re-assembly
-	// must not run it twice.
-	var protocol, nudge, banner, concurrent, resume string
+	// Compute the managed-only blocks once, outside the assembler: the concurrency
+	// check reads the fleet and health-logs its own failure, so a budget
+	// re-assembly must not run it twice.
+	var protocol, banner, concurrent, resume string
 	if managed {
 		protocol = protocolFor(hub, repoKey, flavor)
-		n, err := closeOutNudge(hub, repoKey, workstreamID, proj, time.Now().UTC())
-		if err != nil {
-			// Fail open: the nudge is advisory — a fleet read problem must never
-			// cost the session its Ground Truth. Log it and inject without.
-			logFailure(hub, EventSessionStart, sessionID, fmt.Sprintf("close-out nudge: %v", err))
-		} else if n != "" {
-			nudge = commandNamesFor(n, flavor)
-		}
 		// Sibling sessions live on this same workstream (same checkout). "Live"
 		// is a row with a heartbeat younger than the idle TTL — but note what a
 		// row's lifetime actually is: PostToolUse heartbeats materialize it,
@@ -282,8 +274,8 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// turns. So a live row means a sibling is MID-TURN right now, or was
 		// killed ungracefully within the TTL. A sibling sitting at its prompt
 		// between turns has no row and is NOT detected — the signal is honest but
-		// narrow. Fail open like the nudge: a fleet read problem costs the hint,
-		// never the Ground Truth.
+		// narrow. Fail open: a fleet read problem costs the hint, never the Ground
+		// Truth.
 		siblings := 0
 		if uuids, err := fleet.LiveSessions(hub, workstreamID, time.Now().UTC(), render.IdleAfter); err != nil {
 			logFailure(hub, EventSessionStart, sessionID, fmt.Sprintf("concurrent-session check: %v", err))
@@ -296,7 +288,7 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		}
 		banner = startupBanner(workstreamID, proj, siblings)
 		if siblings > 0 {
-			concurrent = concurrencyNote(siblings, workstreamID)
+			concurrent = concurrencyNote(siblings)
 		}
 		resume = resumePoint(workstreamID, proj)
 	}
@@ -323,8 +315,8 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			b.WriteString(banner)
 			b.WriteString("\n")
 			// The concurrency note rides high (right after the banner) because it
-			// changes how the model must read everything below it — the resume
-			// point and this checkout's uncommitted state may be a sibling's.
+			// changes how the model must read the working tree under everything
+			// below it — uncommitted changes there may be a sibling's.
 			if concurrent != "" {
 				b.WriteString(concurrent)
 				b.WriteString("\n")
@@ -340,18 +332,9 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// Ground-Truth frame — in the normal (under-budget) case, byte-for-byte
 		// the render output.
 		b.WriteString(digest)
-		if managed {
-			// Resume before nudge: within the tail, survival order still applies —
-			// the resume anchor is session-critical while the close-out nudge is
-			// advisory and grows a line per gone sibling.
-			if resume != "" {
-				b.WriteString("\n")
-				b.WriteString(resume)
-			}
-			if nudge != "" {
-				b.WriteString("\n")
-				b.WriteString(nudge)
-			}
+		if managed && resume != "" {
+			b.WriteString("\n")
+			b.WriteString(resume)
 		}
 		return b.String()
 	}
@@ -426,7 +409,7 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			// positions) overflows as readily as the fixed blocks (an oversized
 			// CHARTER), and misattributing it sends the human to the wrong place.
 			digestUnits := utf16Units(current)
-			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume point, nudge) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
+			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume point) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
 		} else {
 			detail += fmt.Sprintf("; groom the log (%s)", groom)
 		}
@@ -466,7 +449,7 @@ func isCodexTranscript(path string) bool {
 const hookAgentEnv = "DIRECTOR_HOOK_AGENT"
 
 // agentFlavor resolves which agent this hook is running under — the namespace
-// for the injected protocol/nudge blocks AND the output dialect. Priority: an
+// for the injected protocol block AND the output dialect. Priority: an
 // adapter that fabricates its own payloads (the OpenCode plugin) names itself in
 // the `agent` field; then the DIRECTOR_HOOK_AGENT env channel the install writes
 // into the command string; then Codex, detected from the transcript path; and
@@ -491,8 +474,8 @@ func agentFlavor(in Input) string {
 // ($director-complete — the boundary commands install as agent skills on both
 // Codex and Copilot, which share the same ~/.agents/skills dir and list them
 // under those names) or OpenCode's flat custom commands (/director-complete).
-// Applied ONLY to the protocol and nudge blocks Director authors — never to the
-// digest, which must stay byte-for-byte the render output.
+// Applied ONLY to the protocol block Director authors — never to the digest,
+// which must stay byte-for-byte the render output.
 func commandNamesFor(s, flavor string) string {
 	switch flavor {
 	case "codex", "copilot":
@@ -502,56 +485,6 @@ func commandNamesFor(s, flavor string) string {
 	default:
 		return s
 	}
-}
-
-// closeOutNudge surfaces dead SIBLING workstreams of this repo — branch gone,
-// open-items still attached — as a pre-computed /director:complete suggestion.
-// This is the "later session" surface for the branch-gone signal: a session's
-// own branch ref survives while its worktree lives (git refuses to delete a
-// checked-out branch), so gone always identifies a sibling, never the current
-// workstream. Gating, all required: state gone, same repo (another project's
-// corpses are noise here), not the current workstream, and ≥1 open item owned
-// by it (a zero-loop gone row keeps its status remedy but earns no model nudge
-// — nudge signal-to-noise is the scarce resource). No once-marker: the
-// condition self-clears when /director:complete archives the rows. proj is the
-// repo fold the caller already performed — counting from it avoids a second
-// log read.
-func closeOutNudge(hub, repoKey, currentWS string, proj render.Projection, now time.Time) (string, error) {
-	// The branch check spawns a git subprocess per row; short-circuit it for
-	// other repos' rows (the RepoKey gate below discards them regardless of
-	// derived state) so SessionStart latency scales with THIS repo's rows, not
-	// the whole fleet's.
-	branchAlive := func(r fleet.Row) bool {
-		if r.RepoKey != repoKey {
-			return true
-		}
-		return fleet.BranchAlive(r)
-	}
-	live, _, err := fleet.List(hub, now, render.IdleAfter, render.DormantAfter, branchAlive)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	for _, l := range live {
-		if l.State != fleet.StateGone || l.RepoKey != repoKey || l.Workstream == currentWS {
-			continue
-		}
-		open := 0
-		for _, o := range proj.OpenItems {
-			if o.Workstream == l.Workstream {
-				open++
-			}
-		}
-		if open == 0 {
-			continue
-		}
-		if b.Len() == 0 {
-			b.WriteString("## Close-out pending\n")
-		}
-		fmt.Fprintf(&b, "Sibling workstream %s looks complete — its branch is gone and it still owns %d open item(s). Suggest `/director:complete %s` to the human; do not resolve its items outside that flow.\n",
-			l.Workstream, open, l.Workstream)
-	}
-	return b.String(), nil
 }
 
 // startupBanner tells the model to surface a one-line Director acknowledgment as
@@ -584,14 +517,13 @@ func startupBanner(workstreamID string, proj render.Projection, siblings int) st
 }
 
 // concurrencyNote is the model-facing counterpart of the banner's ⚠ marker: it
-// spells out what sharing a checkout with a live sibling session means for how
-// the rest of the injected block must be read. Awareness only — Director nudges
-// toward the worktree convention, it never gates (§ non-goals: not a methodology).
-func concurrencyNote(siblings int, workstreamID string) string {
-	return fmt.Sprintf("## Concurrent sessions on this checkout\n"+
-		"%d other live session(s) are working this same checkout right now, under the same workstream id [%s]. "+
-		"Their handoffs interleave with yours — the resume point below may be a sibling's position, not yours — and uncommitted changes in this tree may be theirs; verify before building on either. "+
-		"If the parallel work is more than a quick exchange, suggest a separate worktree to the human.\n", siblings, workstreamID)
+// says what sharing a checkout with a live sibling session means for the working
+// tree, the one thing a mid-turn sibling shares with this session for certain. It
+// makes no claim about whose handoff is whose. Awareness only — Director never
+// gates (§ non-goals: not a methodology).
+func concurrencyNote(siblings int) string {
+	return fmt.Sprintf("## Other sessions\n"+
+		"%d other session(s) are mid-turn in this checkout: uncommitted changes here may be theirs.\n", siblings)
 }
 
 // resumePoint names THIS workstream's own surviving handoff(s) as the resume

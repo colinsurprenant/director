@@ -113,9 +113,32 @@ func Era(e Event) int {
 	}
 }
 
+// NewerCount is how many of events carry a schema version this build does not
+// know (era "newer"). The write path refuses what would replace, conclude,
+// supersede, resolve or promote on a log that holds any, because this build
+// cannot fold those events by their own rules.
+func NewerCount(events []Event) int {
+	n := 0
+	for _, e := range events {
+		if Era(e) == EraNewer {
+			n++
+		}
+	}
+	return n
+}
+
 // workstreamName is the charset a schema-2 workstream must use. v1 workstreams
 // are not checked: they are whatever the old writer derived.
 var workstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// ValidWorkstreamName reports whether name is a workstream name the schema-2
+// rules accept: one token of letters, digits, '.', '_' and '-', and not "." or
+// "..". There is no length bound, because derived names are unbounded. The CLI
+// checks a name with it before the write, so a bad one is refused with a message
+// that names the cause instead of surfacing as a Validate error.
+func ValidWorkstreamName(name string) bool {
+	return workstreamName.MatchString(name) && name != "." && name != ".."
+}
 
 // Validate enforces the structural invariants of an event. It rejects unknown
 // kinds, tags applied to the wrong kind, and malformed ULIDs — the contract the
@@ -134,7 +157,7 @@ func (e Event) Validate() error {
 	// A schema-2 name is one path-safe token. There is no length bound: derived
 	// names are unbounded.
 	if e.SchemaVersion == SchemaV2 {
-		if !workstreamName.MatchString(e.Workstream) || e.Workstream == "." || e.Workstream == ".." {
+		if !ValidWorkstreamName(e.Workstream) {
 			return fmt.Errorf("event: invalid workstream %q (schema 2 allows letters, digits, '.', '_' and '-', and not '.' or '..')", e.Workstream)
 		}
 	}

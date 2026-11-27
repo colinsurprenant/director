@@ -45,7 +45,10 @@
 # alters the copied projects/ tree; a coverage gap (the compared projects are not
 # exactly the directories under projects/, or one lacks a command or a manifest; a
 # handoff line that is not a reused id has no saved show; the shows compared are
-# not the distinct handoff ids); a dangling symlink in projects/; a log line the
+# not the distinct handoff ids); a dangling symlink in projects/; a special file
+# in projects/ (a FIFO, a socket, a device: anything that is neither a directory
+# nor a regular file once symlinks are followed), refused before anything is
+# copied because reading a FIFO with no writer never returns; a log line the
 # handoff helper cannot read (not JSON, over the store's length limit, a handoff
 # `show` could never address) or a read error on a log; and any other operational
 # error. A REUSED id never fails the replay by itself. On top of those:
@@ -158,8 +161,9 @@ usage: $0 [--mode wo2|zero] <hub> <old-binary> <new-binary>
 
 both modes also fail on: a missing render manifest, a write outside health/ in
 the temp hub, a coverage gap (a project, a command or a handoff show left
-unchecked), an unreadable log, and any other operational error. A reused id
-alone never fails the replay.
+unchecked), an unreadable log, a special file (a FIFO and the like) in the hub's
+projects/ tree, and any other operational error. A reused id alone never fails
+the replay.
 exit: 0 as asked, 1 a failure, 2 usage
 EOF
 	exit 2
@@ -260,6 +264,15 @@ mkdir -- "$hub" "$out" "$home" "$cwd" "$work/bin" "$work/ids"
 # instead of letting cp fail halfway or skip it.
 dangling=$(find "$hub_in/projects" -type l ! -exec test -e {} \; -print 2>/dev/null | head -n 1 || true)
 [ -z "$dangling" ] || die "dangling symlink in the hub's projects/ tree: $dangling"
+
+# A FIFO with no writer hangs whatever opens it for reading: the copy below, and
+# the cksum fingerprint further down, would never return. Nothing in a hub holds a
+# special file, so refuse one here, before anything is copied. find -L follows
+# symlinks, so a link to a FIFO is found too, and a directory behind a link is
+# searched; the dangling links are already refused above. find only stats, it
+# never opens, so it cannot block on what it reports.
+special=$(find -L "$hub_in/projects" ! -type d ! -type f -print 2>/dev/null | head -n 1 || true)
+[ -z "$special" ] || die "special file (neither a directory nor a regular file) in the hub's projects/ tree: $special"
 
 # Copy once, following symlinks (a binary reads the content behind a link), then
 # make the whole tree read-only so no command can alter an input.

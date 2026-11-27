@@ -74,9 +74,13 @@ func (s *Store) Append(ev Event) error {
 	// hand-crafted id, the single-writer shape the scan does catch; (2) a log
 	// that cannot be READ skips the check rather than failing the append —
 	// emission must survive a read-broken log (the emit-on-unreadable-log
-	// degradation the CLI promises, except for a note carrying refs, which
-	// cmd/director's vetNoteRefs refuses before it reaches this append), and
-	// the fold's stable sort keeps even an undetected duplicate deterministic.
+	// degradation the CLI promises). Three writes are exceptions, because each
+	// one's effect depends on what the log holds and cmd/director refuses them
+	// before they reach this append: a handoff carrying refs (it replaces what
+	// they name), a note carrying refs or --conclude (vetNoteRefs), and a decision
+	// carrying refs (it supersedes what they name). A handoff without refs, and
+	// every other kind, still appends. The fold's stable sort keeps even an
+	// undetected duplicate deterministic.
 	// The scan makes each append O(log-length) — Θ(n²) cumulatively — accepted
 	// deliberately: writes are human-rate and logs human-scale, and the
 	// snapshot design (§15.5) is the planned answer if that ever stops being true.

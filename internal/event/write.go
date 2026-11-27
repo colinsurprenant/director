@@ -51,6 +51,22 @@ var (
 	ErrInvalidDoc = errors.New("promote: invalid destination")
 )
 
+// ErrNewerSchema matches a *NewerSchemaError with errors.Is: the log holds events
+// from a newer director, so a write that acts on the log's state is refused.
+var ErrNewerSchema = errors.New("log holds events from a newer director")
+
+// NewerSchemaError is what Resolve and Promote return when the log they just read
+// holds N events of era "newer" (schema 3 or later). The CLI takes N from it, so
+// the message needs no second pass over the log.
+type NewerSchemaError struct{ N int }
+
+func (e *NewerSchemaError) Error() string {
+	return fmt.Sprintf("this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director", e.N)
+}
+
+// Is makes errors.Is(err, ErrNewerSchema) true for every NewerSchemaError.
+func (e *NewerSchemaError) Is(target error) bool { return target == ErrNewerSchema }
+
 // EmitParams carries the model-supplied fields of a new event. The id, schema
 // version, workstream, timestamp, and (for open-items) the initial open status
 // are stamped by Emit, not the caller.
@@ -106,7 +122,10 @@ func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
 // validates hard: target must parse, must already exist as an original open
 // open-item, and must not already be closed. On success it appends a marker of
 // the locked shape (type: open-item, status: closed, refs: [target] — §17) and
-// returns it. Rejections come back as ErrTargetNotFound / ErrAlreadyResolved.
+// returns it. Rejections come back as ErrTargetNotFound / ErrAlreadyResolved. A
+// log that holds an event from a newer director is refused before the target is
+// looked at (*NewerSchemaError): this build cannot tell what the newer events did
+// to the item.
 func Resolve(store *Store, workstreamID, target string) (Event, error) {
 	canonical, err := id.Parse(target)
 	if err != nil {
@@ -116,6 +135,9 @@ func Resolve(store *Store, workstreamID, target string) (Event, error) {
 	events, err := store.ReadAll()
 	if err != nil {
 		return Event{}, fmt.Errorf("resolve: read log: %w", err)
+	}
+	if n := NewerCount(events); n > 0 {
+		return Event{}, &NewerSchemaError{N: n}
 	}
 
 	// One pass over history: confirm the target is a real open-item and detect a
@@ -168,11 +190,12 @@ func Resolve(store *Store, workstreamID, target string) (Event, error) {
 // superseded by an ordinary decision, and not already claimed by a LIVE
 // promote-marker (a target whose marker was itself superseded is deliberately
 // re-promotable — the recovery path). The whole batch is validated before
-// anything is appended (one bad target rejects the marker, writes nothing). Like Resolve,
-// the validate-then-append window is single-process: a concurrent writer can
-// land a duplicate or superseding event in between. That is accepted by design
-// — the fold is a monotone set union, so duplicate markers coexist harmlessly
-// and nothing is lost; a lock could only ever cover one machine anyway.
+// anything is appended (one bad target rejects the marker, writes nothing). A log
+// that holds an event from a newer director is refused first, as in Resolve.
+// Like Resolve, the validate-then-append window is single-process: a concurrent
+// writer can land a duplicate or superseding event in between. That is accepted
+// by design — the fold is a monotone set union, so duplicate markers coexist
+// harmlessly and nothing is lost; a lock could only ever cover one machine anyway.
 func Promote(store *Store, workstreamID string, targets []string, doc string) (Event, error) {
 	if len(targets) == 0 {
 		return Event{}, fmt.Errorf("%w: at least one target is required", ErrInvalidTarget)
@@ -203,6 +226,9 @@ func Promote(store *Store, workstreamID string, targets []string, doc string) (E
 	events, err := store.ReadAll()
 	if err != nil {
 		return Event{}, fmt.Errorf("promote: read log: %w", err)
+	}
+	if n := NewerCount(events); n > 0 {
+		return Event{}, &NewerSchemaError{N: n}
 	}
 
 	// Pass 1: every id named by any decision's refs. Supersession is monotone,

@@ -68,13 +68,14 @@ func TestRunEmitRoutingEcho(t *testing.T) {
 }
 
 // TestRunEmitImplicitHandoffWarns locks the write-side counterpart of the fold's
-// supersession rule. emit reads the log after appending a handoff and warns when
-// the fold will classify it IMPLICIT — the shape that retires every older
-// position of the workstream, including a parallel session's the emitter never
-// saw. Two shapes reach that: no refs at all, and refs naming nothing this
-// workstream ever handed off (a ULID mis-copied off a sibling's digest line).
-// A workstream's genuinely FIRST handoff has no position to name and is NOT
-// warned: warning the one correct ref-less emit is how a nudge becomes wallpaper.
+// supersession rule. emit reads the log after appending a ref-less handoff and
+// warns when the fold will classify it IMPLICIT — the shape that retires every
+// older position of the workstream, including a parallel session's the emitter
+// never saw. A workstream's genuinely FIRST handoff has no position to name and
+// is NOT warned: warning the one correct ref-less emit is how a nudge becomes
+// wallpaper. The other shape that used to land there, refs naming nothing this
+// workstream ever handed off (a ULID mis-copied off a sibling's digest line), is
+// no longer written: emit refuses it before the append.
 func TestRunEmitImplicitHandoffWarns(t *testing.T) {
 	repo := emitRepo(t)
 
@@ -114,8 +115,9 @@ func TestRunEmitImplicitHandoffWarns(t *testing.T) {
 	}
 
 	// Refs that name a NOTE, an id no event carries, or a SIBLING workstream's
-	// handoff all leave the handoff implicit — the fold treats them exactly like
-	// no refs at all, so the write path must say so.
+	// handoff used to leave the handoff implicit (the fold treats them exactly like
+	// no refs at all), which retired positions the emitter never meant to touch.
+	// emit now refuses each with exit 2 and writes nothing.
 	noteID, _ := emitCapture(t, "--type", "note", "--area", "x", "an ordinary note")
 	unknown, err := id.New()
 	if err != nil {
@@ -132,22 +134,22 @@ func TestRunEmitImplicitHandoffWarns(t *testing.T) {
 	if strings.Contains(stderr, "⚠") {
 		t.Errorf("the sibling's own first handoff must not warn either, got %q", stderr)
 	}
+	_, siblingWS := foldStacks(t)
 	t.Chdir(repo)
+	_, mainWS := foldStacks(t)
 
-	for name, ref := range map[string]string{
-		"a note of this workstream":      noteID,
-		"an id no event carries":         unknown,
-		"a sibling workstream's handoff": siblingHandoff,
+	for name, tc := range map[string]struct{ ref, want string }{
+		"a note of this workstream": {noteID, "--refs names no handoff in this project's log (" + noteID + ")"},
+		"an id no event carries":    {unknown, "--refs names no handoff in this project's log (" + unknown + ")"},
+		"a sibling workstream's handoff": {siblingHandoff,
+			"--refs names position(s) of [" + siblingWS + "] (" + siblingHandoff + "), not this checkout's default [" + mainWS + "]"},
 	} {
-		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", ref, "refs "+name)
-		if !strings.Contains(stderr, wrongRefsWarning) {
-			t.Errorf("--refs naming %s must warn (the fold reads it as ref-less), got %q", name, stderr)
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", tc.ref, "refs "+name)
+		if code != 2 {
+			t.Errorf("--refs naming %s: exit = %d, want 2", name, code)
 		}
-		if !strings.Contains(stderr, "emit it with --refs "+self+" (this handoff)") {
-			t.Errorf("--refs naming %s: the warning must name this handoff %s for the corrected one, got %q", name, self, stderr)
-		}
-		if strings.Contains(stderr, noRefsWarning) {
-			t.Errorf("--refs naming %s must take the wrong-refs warning, not the no-refs one: %q", name, stderr)
+		if !strings.Contains(stderr, "emit: refused, nothing written: "+tc.want) {
+			t.Errorf("--refs naming %s: stderr lacks %q:\n%s", name, tc.want, stderr)
 		}
 	}
 
@@ -160,11 +162,8 @@ func TestRunEmitImplicitHandoffWarns(t *testing.T) {
 	}
 }
 
-// The two warning prefixes every handoff-classification assertion keys on.
-const (
-	noRefsWarning    = "⚠ handoff without --refs"
-	wrongRefsWarning = "⚠ handoff --refs names no handoff of this workstream"
-)
+// The warning prefix every handoff-classification assertion keys on.
+const noRefsWarning = "⚠ handoff without --refs"
 
 // emitRepo gives a test its own hub and git repo — its own workstream over its
 // own log — and chdirs into it, so each scenario classifies against exactly the
@@ -280,8 +279,9 @@ func TestRunEmitBodyFromStdin(t *testing.T) {
 // lose. The classification is the fold's own answer over the log as it stood
 // BEFORE the append — not a count of prior handoffs — so a workstream whose
 // every position is already concluded or superseded is silent, while one with a
-// surviving position is not. Both implicit shapes share the exemption: a
-// mis-copied ref over a dead stack loses no more than a ref-less handoff does.
+// surviving position is not. A handoff whose refs name no handoff at all is no
+// longer an implicit one to warn about: emit refuses it, over a dead stack or a
+// live one alike.
 func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
 	t.Run("concluded position leaves nothing live", func(t *testing.T) {
 		emitRepo(t)
@@ -300,9 +300,12 @@ func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
 		emitRepo(t)
 		note, _ := emitCapture(t, "--type", "note", "--area", "x", "context the handoff cross-links")
 
-		_, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", note, "first position, cross-linking a note")
-		if strings.Contains(stderr, "⚠") {
-			t.Errorf("a first handoff has no position to lose whatever its refs name, got %q", stderr)
+		// A first handoff has no position to lose, but a ref that names no handoff
+		// replaces nothing either, so the write is refused: the cross-link belongs
+		// in the body.
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", note, "first position, cross-linking a note")
+		if code != 2 || !strings.Contains(stderr, "--refs names no handoff in this project's log ("+note+")") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the names-no-handoff refusal naming %s", code, stderr, note)
 		}
 	})
 
@@ -432,13 +435,11 @@ func TestRunEmitImplicitHandoffRecovery(t *testing.T) {
 		return a, b
 	}
 
+	// "refs naming no handoff" was a second implicit shape. It is refused now, so
+	// there is nothing to recover from (see the refusal subtest below).
 	shapes := map[string]func(t *testing.T) (self, stderr string){
 		"ref-less": func(t *testing.T) (string, string) {
 			return emitCapture(t, "--type", "handoff", "--area", "x", "ref-less position")
-		},
-		"refs naming no handoff": func(t *testing.T) (string, string) {
-			note, _ := emitCapture(t, "--type", "note", "--area", "x", "a note, mis-copied as a ref")
-			return emitCapture(t, "--type", "handoff", "--area", "x", "--refs", note, "position with a mis-copied ref")
 		},
 	}
 	for name, implicit := range shapes {
@@ -485,6 +486,22 @@ func TestRunEmitImplicitHandoffRecovery(t *testing.T) {
 			}
 		})
 	}
+
+	// The shape that used to be a second way to land implicit: refs naming a note
+	// (a mis-copied ULID). It is refused with exit 2 and the two parallel
+	// positions stay exactly as they were.
+	t.Run("refs naming no handoff is refused and both positions survive", func(t *testing.T) {
+		a, b := parallelPositions(t)
+		note, _ := emitCapture(t, "--type", "note", "--area", "x", "a note, mis-copied as a ref")
+
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", note, "position with a mis-copied ref")
+		if code != 2 || !strings.Contains(stderr, "--refs names no handoff in this project's log ("+note+")") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the names-no-handoff refusal naming %s", code, stderr, note)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{a, b}) {
+			t.Errorf("stack = %v, want [%s %s] untouched", got, a, b)
+		}
+	})
 }
 
 // concludedLines picks the note-conclusion confirmations out of emit's stderr
@@ -759,8 +776,13 @@ func TestRunEmitNoteConclusionRecovery(t *testing.T) {
 		}
 
 		// From HERE the handoff belongs to this workstream: it cannot restore the
-		// sibling's position, which is why the line says to emit from there.
-		emitCapture(t, "--type", "handoff", "--area", "x", "--refs", theirs, "emitted from the wrong workstream")
+		// sibling's position, which is why the line says to emit from there. emit
+		// now says so itself, refusing the lone foreign ref before it writes.
+		_, mainWS := foldStacks(t)
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", theirs, "emitted from the wrong workstream")
+		if want := "--refs names position(s) of [" + siblingWS + "] (" + theirs + "), not this checkout's default [" + mainWS + "]"; code != 2 || !strings.Contains(stderr, want) {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the foreign-workstream refusal %q", code, stderr, want)
+		}
 		if stacks, _ := foldStacks(t); len(stacks[siblingWS]) != 0 {
 			t.Errorf("a handoff from another workstream must not restore %s, stack = %v", siblingWS, stacks[siblingWS])
 		}
@@ -907,17 +929,12 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		dec, _ := emitCapture(t, "--type", "decision", "--area", "x", "--risk", "low", "a decision")
 		note, _ := emitCapture(t, "--type", "note", "--area", "x", "an earlier note")
 		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
-		unknown, err := id.New()
-		if err != nil {
-			t.Fatalf("id.New: %v", err)
-		}
 
 		for name, ref := range map[string]string{
 			"an open-item":              item,
 			"a decision":                dec,
 			"a note":                    note,
-			"an id the log never saw":   unknown,
-			"several, in one flag":      item + "," + dec + "," + note + "," + unknown,
+			"several, in one flag":      item + "," + dec + "," + note,
 			"a repeated non-handoff id": item + "," + item,
 		} {
 			newID, stderr := emitCapture(t, "--type", "note", "--area", "x", "--refs", ref, "cross-link to "+name)
@@ -933,7 +950,64 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		}
 	})
 
-	t.Run("an empty log passes: refs name nothing yet", func(t *testing.T) {
+	// C26. An id the log does not hold is refused: a merged log could deliver it
+	// later as a handoff, and the note would then conclude it. The id belongs in
+	// the note's body.
+	t.Run("an id the log never saw is refused and the log is untouched", func(t *testing.T) {
+		emitRepo(t)
+		item, _ := emitCapture(t, "--type", "open-item", "--area", "x", "--risk", "low", "a loose end")
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
+		unknown, err := id.New()
+		if err != nil {
+			t.Fatalf("id.New: %v", err)
+		}
+
+		for name, refs := range map[string]string{
+			"alone":                      unknown,
+			"beside an open-item":        item + "," + unknown,
+			"lowercase, as a typed copy": strings.ToLower(unknown),
+		} {
+			code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", refs, "cites an id, "+name)
+			if code != 2 {
+				t.Errorf("%s: exit = %d, want 2", name, code)
+			}
+			want := "a note's --refs names id(s) this project's log does not hold (" + unknown + "): if such an id later arrives as a handoff (a merged log), this note would conclude it. Cite them in the note's body instead"
+			if !strings.Contains(stderr, want) {
+				t.Errorf("%s: stderr lacks %q:\n%s", name, want, stderr)
+			}
+			if strings.Contains(stderr, item) {
+				t.Errorf("%s: only the unknown id may be named, not the open-item %s:\n%s", name, item, stderr)
+			}
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{h}) {
+			t.Errorf("stack = %v, want [%s] untouched", got, h)
+		}
+	})
+
+	t.Run("several unknown ids are listed ascending", func(t *testing.T) {
+		emitRepo(t)
+		emitCapture(t, "--type", "note", "--area", "x", "seed the log")
+		lo, hi := mintID(t), mintID(t)
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		_, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", hi+","+lo, "cites two ids")
+		if !strings.Contains(stderr, "("+lo+", "+hi+")") {
+			t.Errorf("stderr must list %s then %s:\n%s", lo, hi, stderr)
+		}
+	})
+
+	// The handoff refusal wins when a note names both: it is the destructive one.
+	t.Run("a handoff and an unknown id: the handoff refusal comes first", func(t *testing.T) {
+		emitRepo(t)
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
+		_, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", h+","+mintID(t), "names both")
+		if !strings.Contains(stderr, "a note's --refs cannot name a handoff ("+h+")") || strings.Contains(stderr, "does not hold") {
+			t.Errorf("want the handoff refusal alone, got:\n%s", stderr)
+		}
+	})
+
+	t.Run("an empty log refuses refs: nothing is held yet", func(t *testing.T) {
 		emitRepo(t)
 		unknown, err := id.New()
 		if err != nil {
@@ -942,7 +1016,12 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		if got := projectLog(t); got != nil {
 			t.Fatalf("setup: the log should not exist yet, got %q", got)
 		}
-		emitCapture(t, "--type", "note", "--area", "x", "--refs", unknown, "first event in the project, citing an id")
+		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", unknown, "first event in the project, citing an id")
+		if code != 2 || !strings.Contains(stderr, "does not hold ("+unknown+")") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the unknown-id refusal", code, stderr)
+		}
+		// With no refs there is nothing to check, so the first event still lands.
+		emitCapture(t, "--type", "note", "--area", "x", "first event in the project, citing it in the body: "+unknown)
 	})
 
 	t.Run("other kinds are unchanged", func(t *testing.T) {
