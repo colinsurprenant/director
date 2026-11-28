@@ -213,7 +213,7 @@ v1.24.0 is a minor release that changes write semantics, so an older `director` 
 
 - A handoff retires exactly the positions its `--refs` name. A handoff without `--refs` is a **root**: it retires nothing and lands beside any live positions. A note's `--conclude` retires exactly the handoffs it names ([emit](#emit-the-model-write-path)).
 - `--workstream <name>` names a line of work on any emit. Continuing a named line takes `--refs` and `--workstream <name>`.
-- `emit` refuses foreign, spanning and handoff-less `--refs` on a handoff, and a note `--refs` to an id the log does not hold. Nothing is written when it refuses.
+- `emit` refuses foreign, spanning and handoff-less `--refs` on a handoff, a note `--refs` to an id the log does not hold, and a `--refs` holding no id on any event (exit 2; it used to exit 0). Nothing is written when it refuses.
 - `register`, `heartbeat` and `done` are retired stubs, and `status` is a deprecated alias of `brief`. All four go in the next release.
 - Director now stays out of subagents and `claude -p` runs ([Sessions Director stays out of](#sessions-director-stays-out-of)).
 

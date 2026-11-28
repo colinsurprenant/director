@@ -79,15 +79,16 @@ const emitProtocol = "## Director protocol\n" +
 // prompt. The one write an emit needs outside the checkout is to the project's
 // log dir (inside it, a checkout with no persisted identity also gets a
 // .director/, writable under workspace-write anyway), so that is the directory to
-// grant (`codex --add-dir`). When an emit has something to report it also appends
-// a line to <hub>/health/hook.log (hook.LogHealthQuietly); under a grant limited
-// to the project dir that write is refused and skipped silently, and nothing else
-// changes. An execpolicy allow rule for director is the wrong fix: a matched
+// grant (`codex --add-dir`). When an emit has something to report it may also
+// append a line to <hub>/health/hook.log (hook.LogHealthQuietly), which that grant
+// does not cover. The line is optional and emit ignores a failure to write it; how
+// Codex's sandbox treats that write has not been observed. An execpolicy allow
+// rule for director is the wrong fix: a matched
 // allow runs the command OUTSIDE the sandbox, which let a read-only dispatched
 // agent write the log. %s is the project dir, already
 // shell-quoted (ShellSingleQuote) so a hub path with spaces or an apostrophe
 // survives the shell it is pasted into.
-const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it appends elsewhere in the hub when it has something to report is skipped silently under this grant); never add an execpolicy allow rule for director.\n"
+const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it may also add elsewhere in the hub is optional, and emit ignores its failure); never add an execpolicy allow rule for director.\n"
 
 // ShellSingleQuote returns s as one POSIX shell word: wrapped in single quotes,
 // with each embedded single quote written as close-quote, backslash-quote,

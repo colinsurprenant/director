@@ -1,8 +1,11 @@
 package event
 
 // write.go is the emit + resolve + promote orchestration the CLI calls — the
-// sanctioned way new lines reach the LOG (§5.3). Emit mints the id, stamps the
-// schema and timestamp, and appends a fresh event; Resolve appends a close-marker
+// sanctioned way new lines reach the LOG (§5.3). PrepareEmit mints the id, stamps
+// the schema and timestamp, and builds a validated event; CommitEmit appends it.
+// The CLI calls those two halves itself (cmd/director/emit.go), so its report can
+// sit between them; Emit, the two in one call, has no caller outside tests.
+// Resolve appends a close-marker
 // after validating the target is a real, still-open open-item (§15.6); Promote
 // appends a promote-marker after validating every target is a known original
 // decision not superseded and not already claimed by a live promote-marker.
@@ -80,14 +83,16 @@ type EmitParams struct {
 }
 
 // Emit mints a ULID, builds the event from p, validates it, and appends it. It
-// is the only sanctioned creator of new log lines (§4.1). Open-items are stamped
-// Status=open so the renderer's open-set fold and Resolve can find them. The
-// event is appended only if it validates, so a bad param (e.g. a risk on a note)
-// surfaces the validation error and writes nothing.
+// is PrepareEmit followed by CommitEmit. Open-items are stamped Status=open so
+// the renderer's open-set fold and Resolve can find them. The event is appended
+// only if it validates, so a bad param (e.g. a risk on a note) surfaces the
+// validation error and writes nothing.
 //
-// Emit is PrepareEmit followed by CommitEmit. A caller that has something to say
-// between the two (the CLI's pre-append report) calls them itself: what it prints
-// is then about an event that is known to be valid.
+// Nothing outside tests calls Emit: a caller that has something to say between
+// the two halves (the CLI's pre-append report) calls them itself, so what it
+// prints is about an event that is known to be valid. The sanctioned creators of
+// new log lines (§4.1) are CommitEmit, Resolve and Promote; Store.Append has no
+// other non-test caller.
 func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
 	ev, err := PrepareEmit(workstreamID, p)
 	if err != nil {
