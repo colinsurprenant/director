@@ -44,7 +44,7 @@ func runInstall(args []string) int {
 			fmt.Fprintln(os.Stderr, "install: native Windows is not supported yet — the hook shims are bash scripts, which Claude Code on Windows cannot execute.")
 		}
 		fmt.Fprintln(os.Stderr, "  Use WSL with the Linux binary for the full ambient layer (hooks included).")
-		fmt.Fprintln(os.Stderr, "  The manual CLI verbs (emit, render, status, brief, show, resolve) all work natively without install.")
+		fmt.Fprintln(os.Stderr, "  The manual CLI verbs (emit, render, brief, show, resolve) all work natively without install.")
 		fmt.Fprintln(os.Stderr, "  Details: https://github.com/colinsurprenant/director/blob/main/docs/getting-started.md")
 		return 1
 	}

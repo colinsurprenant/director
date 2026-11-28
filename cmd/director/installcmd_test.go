@@ -221,11 +221,17 @@ func TestInstallRefusesNativeWindows(t *testing.T) {
 	t.Cleanup(func() { installGOOS = old })
 
 	settings := filepath.Join(t.TempDir(), "settings.json")
-	if code := runInstall([]string{"--settings", settings}); code != 1 {
+	var code int
+	_, stderr := captureStreams(t, func() { code = runInstall([]string{"--settings", settings}) })
+	if code != 1 {
 		t.Fatalf("install on native windows: exit = %d, want 1", code)
 	}
 	if _, err := os.Stat(settings); !os.IsNotExist(err) {
 		t.Fatal("refused install must not write the settings file")
+	}
+	// `status` is a deprecated alias of brief, not a verb to recommend.
+	if !strings.Contains(stderr, "(emit, render, brief, show, resolve) all work natively without install") || strings.Contains(stderr, "status") {
+		t.Errorf("the refusal must list the live manual verbs and not status:\n%s", stderr)
 	}
 
 	hooks := filepath.Join(t.TempDir(), "hooks.json")

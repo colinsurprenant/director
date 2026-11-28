@@ -134,6 +134,10 @@ func runEmit(args []string) int {
 		target = d
 	}
 	var notices []string // the pre-append report, printed (and health-logged) before the append
+	// afterNotices are the notices that describe the append itself, so they are
+	// printed (and health-logged) only once it has succeeded: a failed append must
+	// not leave a line claiming the handoff was written.
+	var afterNotices []string
 	var parents []string // P: the handoffs a handoff's --refs names (none without refs)
 	switch {
 	case kind == event.KindNote && len(refList)+len(concludeList) > 0:
@@ -162,7 +166,7 @@ func runEmit(args []string) int {
 		notices = handoffReport(events, parents, unresolved)
 	case kind == event.KindHandoff:
 		if events, err := store.ReadAll(); err != nil {
-			notices = append(notices, fmt.Sprintf("ℹ this project's log could not be read (%v); the handoff was appended without checks.", err))
+			afterNotices = append(afterNotices, fmt.Sprintf("ℹ this project's log could not be read (%v); the handoff was appended without checks.", err))
 		} else if n := event.NewerCount(events); n > 0 {
 			notices = append(notices, fmt.Sprintf("⚠ this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director.", n))
 		}
@@ -207,6 +211,10 @@ func runEmit(args []string) int {
 	if err != nil {
 		failf("emit: %v\n", err)
 		return 1
+	}
+	for _, n := range afterNotices {
+		fmt.Fprintln(os.Stderr, n)
+		hook.LogHealthQuietly(hub, healthEventEmit, n)
 	}
 	// stdout stays the bare ULID and nothing else: callers read it from the
 	// command output (the protocol forbids wrapping the call in command

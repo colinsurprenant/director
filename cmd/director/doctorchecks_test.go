@@ -27,6 +27,11 @@ var checkNow = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 
 const dayDur = 24 * time.Hour
 
+// wantReinstall is the remedy the doctor lines end with, pinned here as a literal
+// rather than read from the code. A bare `install --all` would wire all four
+// harnesses for a user who wired one.
+const wantReinstall = "run director install again with the targets you wired (--all only if you wired all four)"
+
 // idAgo mints an id minted `age` before checkNow.
 func idAgo(t *testing.T, age time.Duration) string {
 	t.Helper()
@@ -482,7 +487,7 @@ func TestDoctorLateSchema1Writes(t *testing.T) {
 
 	got := titled(deepChecks(in), "late schema-1 writes")
 	want := "late schema-1 write(s) in widget in the last 14 days: " + late1 + ", " + late2 +
-		": a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and run director install --all"
+		": a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and " + wantReinstall
 	if len(got) != 1 || got[0].level != levelWarn || got[0].detail != want {
 		t.Fatalf("late writes = %+v\nwant one warn: %s", got, want)
 	}
@@ -543,7 +548,7 @@ func TestDoctorLateSchema1WritesWindowIsTheLast14Days(t *testing.T) {
 	writeRawLog(t, in.hub, "widget", events...)
 	got := titled(deepChecks(in), "late schema-1 writes")
 	want := "late schema-1 write(s) in widget in the last 14 days: " + inside1 + ", " + atNow +
-		": a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and run director install --all"
+		": a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and " + wantReinstall
 	if len(got) != 1 || got[0].detail != want {
 		t.Fatalf("late writes = %+v\nwant one warn: %s", got, want)
 	}
@@ -981,7 +986,7 @@ func TestDoctorCopiesReportsEveryKindOfStaleCopy(t *testing.T) {
 		}
 	}
 	for _, p := range stale {
-		want := "stale copy: " + p + " differs from what this binary installs; run director install --all"
+		want := "stale copy: " + p + " differs from what this binary installs; " + wantReinstall
 		found := false
 		for _, c := range got {
 			found = found || c.detail == want
@@ -1020,7 +1025,7 @@ func TestDoctorCopiesDanglingSymlinkIsNotAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := titled(deepChecks(in), "copies")
-	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read "+cmds[0].Path+": ") || !strings.HasSuffix(got[0].detail, "; run director install --all") {
+	if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read "+cmds[0].Path+": ") || !strings.HasSuffix(got[0].detail, "; "+wantReinstall) {
 		t.Errorf("copies = %+v, want one cannot-read row for the dangling copy", got)
 	}
 }
@@ -1034,7 +1039,7 @@ func TestDoctorUnreadablePluginIsReported(t *testing.T) {
 	deny(t, in.opencodePlugin, 0o000, 0o644)
 	rep := diagnose(in)
 	copies := titled(rep.checks, "copies")
-	if len(copies) != 1 || copies[0].level != levelWarn || !strings.HasPrefix(copies[0].detail, "cannot read "+in.opencodePlugin+": ") {
+	if len(copies) != 1 || copies[0].level != levelWarn || !strings.HasPrefix(copies[0].detail, "cannot read "+in.opencodePlugin+": ") || !strings.HasSuffix(copies[0].detail, "; "+wantReinstall) {
 		t.Errorf("copies = %+v", copies)
 	}
 	oc := titled(rep.checks, "opencode hooks")
@@ -1156,6 +1161,9 @@ func TestDoctorCopiesAreReadOnlyIfRegularAndNoFurtherThanNeeded(t *testing.T) {
 		}
 		if !matched || c.level != levelWarn {
 			t.Errorf("unexpected row %+v", c)
+		}
+		if strings.Contains(c.detail, "is not a regular file") && !strings.HasSuffix(c.detail, "): remove it and "+wantReinstall) {
+			t.Errorf("the non-regular-file row must end with the re-install remedy: %q", c.detail)
 		}
 	}
 }

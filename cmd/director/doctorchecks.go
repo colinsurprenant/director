@@ -45,6 +45,11 @@ import (
 // older, and a conclusion as retiring only up to the mark.
 const firstSchemaV2Release = "v1.24.0"
 
+// reinstallRemedy is the remedy every doctor line uses when a re-install repairs
+// what it found. It does not say a bare --all: that wires all four harnesses, so
+// a user who wired one and followed it would wire three more.
+const reinstallRemedy = "run director install again with the targets you wired (--all only if you wired all four)"
+
 const (
 	// lateWriteWindow bounds the late schema-1 writes doctor reports. The log is
 	// append-only, so without a bound one stale write would warn forever.
@@ -515,7 +520,7 @@ func lateWriteChecks(scan []projectSchema) []check {
 			continue
 		}
 		out = append(out, check{"late schema-1 writes", levelWarn, fmt.Sprintf(
-			"late schema-1 write(s) in %s in the last 14 days: %s: a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and run director install --all",
+			"late schema-1 write(s) in %s in the last 14 days: %s: a stale director binary or an old copy of the protocol wrote here after this project's first schema-2 event; check the binaries above and "+reinstallRemedy,
 			p.key, listIDs(p.lateV1))})
 	}
 	return out
@@ -594,7 +599,7 @@ func copiesChecks(in doctorInputs) []check {
 		present, perr := install.OpenCodePluginPresent(in.opencodePlugin)
 		switch {
 		case perr != nil:
-			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", in.opencodePlugin, perr)})
+			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; %s", in.opencodePlugin, perr, reinstallRemedy)})
 		case present:
 			f, err := install.OpenCodePluginFile(in.opencodePlugin, in.hooksDir)
 			out = append(out, add([]install.File{f}, err)...)
@@ -608,12 +613,12 @@ func copiesChecks(in doctorInputs) []check {
 			// above it, an ancestor that is a file, or an error that is not "not
 			// found" is a copy that exists and cannot be read.
 			if !event.PathTrulyAbsent(f.Path, err) {
-				out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", f.Path, err)})
+				out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; %s", f.Path, err, reinstallRemedy)})
 			}
 			continue
 		}
 		if !fi.Mode().IsRegular() {
-			out = append(out, check{"copies", levelWarn, fmt.Sprintf("%s is not a regular file (%s): remove it and run director install --all", f.Path, fi.Mode())})
+			out = append(out, check{"copies", levelWarn, fmt.Sprintf("%s is not a regular file (%s): remove it and %s", f.Path, fi.Mode(), reinstallRemedy)})
 			continue
 		}
 		// At most one byte more than the expected copy, so a longer file is read
@@ -621,10 +626,10 @@ func copiesChecks(in doctorInputs) []check {
 		have, err := readAtMost(f.Path, int64(len(f.Data))+1)
 		switch {
 		case err != nil:
-			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; run director install --all", f.Path, err)})
+			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; %s", f.Path, err, reinstallRemedy)})
 		case !bytes.Equal(have, f.Data):
 			out = append(out, check{"copies", levelWarn, fmt.Sprintf(
-				"stale copy: %s differs from what this binary installs; run director install --all", f.Path)})
+				"stale copy: %s differs from what this binary installs; %s", f.Path, reinstallRemedy)})
 		}
 	}
 	return out

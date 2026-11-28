@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -465,6 +466,79 @@ func TestEmitReadFailureLeavesOnlyTheSpecsLines(t *testing.T) {
 			t.Errorf("stderr still carries the old warning %q:\n%s", gone, stderr)
 		}
 	}
+}
+
+// TestEmitAppendedNoticeFollowsTheAppend: the notice that a ref-less handoff "was
+// appended without checks" describes the append, so it is printed and health-
+// logged only once the append has succeeded. With the log unreadable and the
+// append failing too (no permission bit at all on the log file), nothing may
+// claim the handoff was written; with the append succeeding (write-only), the
+// notice is on stderr and in the health log exactly once.
+func TestEmitAppendedNoticeFollowsTheAppend(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod permission bits do not gate reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses the permission bits this case needs")
+	}
+	const claim = "was appended without checks"
+
+	// healthLog is the hook health log's text ("" when none was written).
+	healthLog := func(t *testing.T) string {
+		t.Helper()
+		hub, _, err := resolveContext()
+		if err != nil {
+			t.Fatalf("resolveContext: %v", err)
+		}
+		raw, err := os.ReadFile(hook.HealthLogPath(hub))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read health log: %v", err)
+		}
+		return string(raw)
+	}
+	// setup seeds the log file, then sets its permission bits.
+	setup := func(t *testing.T, mode os.FileMode) {
+		t.Helper()
+		emitRepo(t)
+		emitCapture(t, "--type", "note", "--area", "x", "seed the log file")
+		hub, ws, err := resolveContext()
+		if err != nil {
+			t.Fatalf("resolveContext: %v", err)
+		}
+		logPath := event.NewStore(hub, ws.RepoKey).Path()
+		if err := os.Chmod(logPath, mode); err != nil {
+			t.Fatalf("chmod log: %v", err)
+		}
+		t.Cleanup(func() { os.Chmod(logPath, 0o644) })
+	}
+
+	t.Run("a failed append claims nothing", func(t *testing.T) {
+		setup(t, 0o000)
+		var code int
+		stdout, stderr := captureStreams(t, func() {
+			code = runEmit([]string{"--type", "handoff", "--area", "x", "a ref-less handoff, nothing writable"})
+		})
+		if code != 1 || stdout != "" {
+			t.Fatalf("exit = %d, stdout = %q; want 1 and no ULID\nstderr: %s", code, stdout, stderr)
+		}
+		if !strings.HasPrefix(stderr, "emit: ") || strings.Contains(stderr, claim) || strings.Contains(stderr, "appended") {
+			t.Errorf("stderr = %q; want the emit error and no claim that the handoff was appended", stderr)
+		}
+		if h := healthLog(t); strings.Contains(h, "appended") {
+			t.Errorf("the health log claims an append that failed:\n%s", h)
+		}
+	})
+
+	t.Run("a successful append says so, once, in both places", func(t *testing.T) {
+		setup(t, 0o200)
+		_, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "a ref-less handoff, log unreadable")
+		if got := strings.Count(stderr, claim); got != 1 {
+			t.Errorf("stderr carries the notice %d times, want 1:\n%s", got, stderr)
+		}
+		if got := strings.Count(healthLog(t), claim); got != 1 {
+			t.Errorf("the health log carries the notice %d times, want 1:\n%s", got, healthLog(t))
+		}
+	})
 }
 
 // TestReportHelpersAgreeWithTheFold: P and X split the way the fold reads refs,
