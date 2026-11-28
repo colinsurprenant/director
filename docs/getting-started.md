@@ -488,7 +488,9 @@ done: what's done belongs in a handoff body when the work resumes, or in a `note
 
 A handoff without `--refs` is a **root**: a new position that retires nothing, beside whatever is already
 live. Flags go before the body: `emit` refuses its own flags placed after it (anything else there becomes
-body text), and refuses `--refs`, `--conclude` or `--workstream` given twice. A write whose effect depends
+body text), and refuses `--refs`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
+(empty, for example from an unset shell variable) is refused on every event type, exit 2 and nothing
+written, with `emit: --refs needs at least one ULID`. A write whose effect depends
 on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs`) is
 refused, exit 1 and nothing written, when the log cannot be read or holds events from a newer director; to
 record it anyway, drop the flag and cite the ULIDs in the body. `emit` confirms on stderr what it did:

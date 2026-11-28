@@ -252,15 +252,16 @@ F14 check (D, from §3.1-3.2): S = {(R,s),(R,t)}; C1 = {(t,N1)}; C2 = {(t,N2)}; 
 1. Parse flags (existing code, :21-96).
    - `--workstream` must match the charset; otherwise exit 2: `emit: invalid --workstream "<W>": a workstream name uses only [A-Za-z0-9._-] and is not "." or ".."`.
    - `--workstream` passed but empty (an unset shell variable) exits 2: `emit: --workstream needs a name`. Detection is by `fs.Visit`, as `--conclude` does today (:73-77).
+   - `--refs` passed but yielding no id (empty, or only commas and spaces) exits 2 on every event type: `emit: --refs needs at least one ULID`.
 2. `resolveContext()` gives the hub, D (`ws.ID`) and the project.
 3. Read the log per the matrix below.
 4. **Newer-schema fail-closed** (exit 1, log unchanged) for the fail-closed rows: `emit: refused, nothing written: this project's log holds N event(s) from a newer director (schema ≥3); upgrade director before any write that replaces, concludes, supersedes, resolves or promotes.`
 5. Derive the workstream and run the handoff guards (below). A note runs `vetNoteRefs` with the two changes listed under "Other text and removals".
    - When the event would carry D and D is not a valid name (a character outside the charset, or `.` or `..`), exit 1: `emit: this checkout's default workstream id "<D>" (from .director/workstream-id) is not a valid workstream name (only [A-Za-z0-9._-], and not "." or ".."); pass --workstream <name>, or fix that file`. The check sits here because only the derivation says whether the event carries D.
-6. Pre-append report (handoffs only, stderr).
-7. Append (`event.Emit` mints the id).
-8. stdout: the bare ULID (unchanged, :134).
-9. stderr: the echo.
+6. Build and validate the event (`event.PrepareEmit`); a failure prints only its error.
+7. Pre-append report (stderr).
+8. Append (`event.CommitEmit`).
+9. stdout ULID, the echo, then the health-log records: the report lines, the notices and the skew warning.
 
 **Log-read matrix:**
 
@@ -312,9 +313,9 @@ A decision with refs fails closed on an unreadable log for the same reason `reso
 - vetNoteRefs is the precedent (emit.go:375-451).
 - Agents take the first remedy offered (emit.go:446-448). Without evidence of a read, the remedy that retires nothing leads.
 
-**Pre-append report** (stderr; never blocks; each line best-effort health-logged with event `emit`, the CLI health-line rule below):
+**Pre-append report** (stderr; never blocks; printed before the append, and health-logged (best effort) only after the append succeeded, with event `emit`, the CLI health-line rule below):
 - **replaced**, per element of P that is no longer live:
-  - if Retired[p].By is a live handoff Q: `ℹ <ULID> was already replaced by <Q>, which stays live beside this handoff.`
+  - if Retired[p].By is a live handoff Q that is not itself in P: `ℹ <ULID> was already replaced by <Q>, which stays live beside this handoff.` A Q that is in P is retired by this handoff, or sits above it under clock skew, so the line claims neither fate for it.
   - otherwise: `ℹ <ULID> is no longer live (<verb> by <By>); naming it retires nothing more.`
 - **unresolved**, per element of X that is not in the log: `ℹ <ULID> is not in this project's log; kept in refs as an unresolved cross-link.` X elements that are known non-handoffs print nothing (ordinary cross-links).
 
@@ -339,9 +340,9 @@ The root line states a fact and offers no recipe. A recipe there would put a sib
   - The comments at :355-374 and :412-417 stop teaching the high-water mark.
 - **Kept:** the `--conclude` merge into refs (:110-115). It is the stored shape of a conclusion.
 - **Removed:** :147-272 (`warnHandoff*`, `handoffRecovery`, `warnHandoffRefs`) and :274-353 (`confirmNoteConcluded`).
-- **CLI health lines are silent on failure.** The hook helpers print to stderr when the health log cannot be written (health.go:76-86). The CLI must not: it uses a best-effort append that never prints.
+- **CLI health lines are silent on failure.** The hook helpers print to stderr when the health log cannot be written (health.go:76-86). The CLI must not: it uses a best-effort append that never prints. No health line is written before the append succeeds.
 
-**Details fixed on 2026-11-26** (the text above left them open): ULIDs in a message are listed ascending, joined with `, `; the workstreams of guard 2 are listed by name; `emit` runs the invalid-default check after the guards, and `resolve` and `promote` run it right after `resolveContext`; the newer-schema check comes right after the log is read. In the remedy lines, `<their live ULIDs>` is printed as that literal placeholder and never filled in: a filled-in list would put a destructive command one paste away. **Accepted limit:** a schema-1 workstream whose name is outside the charset (possible only through a hand-edited `.director/workstream-id`) cannot be named with `--workstream`, so its positions cannot be continued by name; a note on another workstream can still conclude them (I1). **Fixed on 2026-11-28:** the matrix's "appended without checks" notice prints, and is health-logged, only after the append succeeds, so it is never shown for an append that failed.
+**Details fixed on 2026-11-26** (the text above left them open): ULIDs in a message are listed ascending, joined with `, `; the workstreams of guard 2 are listed by name; `emit` runs the invalid-default check after the guards, and `resolve` and `promote` run it right after `resolveContext`; the newer-schema check comes right after the log is read. In the remedy lines, `<their live ULIDs>` is printed as that literal placeholder and never filled in: a filled-in list would put a destructive command one paste away. **Accepted limit:** a schema-1 workstream whose name is outside the charset (possible only through a hand-edited `.director/workstream-id`) cannot be named with `--workstream`, so its positions cannot be continued by name; a note on another workstream can still conclude them (I1). **Fixed on 2026-11-28:** the matrix's "appended without checks" notice prints, and is health-logged, only after the append succeeds, so it is never shown for an append that failed. `event.Emit` is `event.PrepareEmit` followed by `event.CommitEmit`, so that the report can sit between validation and the append.
 
 ### 4.2 resolve, promote (resolve.go, promote.go, event/write.go)
 - `event.Resolve` and `event.Promote` already read the log (write.go:116-119, :203-206). Each adds a check: if any event has era "newer", return a typed error, `*event.NewerSchemaError{N int}`, whose `Is` method matches the sentinel `event.ErrNewerSchema`. The CLI takes N from the error (one read, no second pass) and exits 1 with `<verb>: refused, nothing written: this project's log holds N event(s) from a newer director (schema ≥3); upgrade director.`
@@ -1027,7 +1028,7 @@ Replace "Then run `director open-items` (from that directory) and keep the list"
 - **C8:** the full log-read matrix, including an unreadable log.
 - **C9:** a note `--refs` naming a handoff exits 2, with the new text.
 - **C10:** `--workstream` charset, `.` and `..` refused; a 200-char valid name accepted.
-- **C12:** an already-retired parent prints the replaced line and no unread line.
+- **C12:** an already-retired parent prints the replaced line and no unread line. A ref already replaced by a position that is itself in the refs prints the "no longer live (superseded by ...)" form and never "stays live beside this handoff".
 - **C13:** continuing a 93-char existing workstream from another checkout: the guard's `--workstream <L>` retry appends.
 - **C14:** lone-foreign remedy order: drop-and-cite always comes first, then read-in-full and `--workstream <L>`. No text says "printed with director show".
 - **C15:** the spanning text leads with drop-and-cite.
@@ -1060,10 +1061,11 @@ Replace "Then run `director open-items` (from that directory) and keep the list"
 - **C25:** `open-items --all` lists every tag.
 - **C26:** a note `--refs` naming an id the log does not hold exits 2 and the log is byte-identical.
 - **C27:** `--workstream ""` exits 2; a repeated `--workstream` exits 2 with no comma-list remedy.
+- **C34:** `--refs` passed with no id (empty, a lone comma, spaces) is refused with exit 2 and nothing written, on every event type; no `--refs` at all is still a root.
 - (Deferred, §0.1) **C28:** a receipt filed under another project's `reads/` counts at emit; an unreadable project dir is skipped.
 - **C29:** `show`'s first two lines for a handoff are `<ULID> handoff…` and `workstream: …` (the contract the deferred receipt hook matches).
 - **C30:** the brief age line skips a position whose id does not parse, and is absent when the newest id does not parse.
-- **C31:** a CLI health line that cannot be written prints nothing.
+- **C31:** a CLI health line that cannot be written prints nothing. A refused or failed emit writes no health line.
 - **C32:** `open-items` flags: any two of `--workstream`, `--all` and `--closeout` exit 2; `--closeout ""` and `--workstream ""` exit 2 with their messages; `--workstream .` is a literal name and lists `(none)`.
 - **C33:** doctor: a schema-1 event above the first schema-2 event warns when its id time is within 14 days and does not when it is older; the mutes line counts `muted:` SessionStart lines by reason and names the date it counts from (7 days back, or the oldest line read when the tail is shorter); with no counted start it is absent; no doctor test executes a `director` binary (the probe is injected).
 
@@ -1323,7 +1325,7 @@ The writer keeps stamping schema 1 through the hooks step. That is what lets WO1
        - the choice block, which replaces `resumePoint` (§5.5; sessionstart.go:286, :590-599): 'a handoff retires only what `--refs` names' is false under the schema-1 stamp, so it lands here and not earlier;
        - the texts: emit flag help; §6.1; §6.2; §6.4; §6.5; §6.6; §6.7; the stamp comment at event.go:25-27; the package doc of fold.go (:1-7, §6.3), which still names `status` as a view; the comment at retired.go:8.
    - **Rewrites:** emit_test.go `TestRunEmitRoutingEcho` (:24), `TestRunEmitImplicitHandoffWarns` (:78), `TestRunEmitHandoffWarningNeedsALivePosition` (:285), `TestRunEmitImplicitHandoffRecovery` (:420), `TestRunEmitNoteConclusionConfirms` (:508), `TestRunEmitNoteConclusionRecovery` (:680), `TestRunEmitNoteRefsRefuseHandoffs` (:815), `TestRunEmitConclude` (:962), `TestCompleteCommandTemplateIsAcceptedByEmit` (:1322, C22); hook_test.go's protocol and guard strings (:319-366, :764-769); complete_conclude_test.go (its `--conclude <handoff-ulid>` constant at :19 no longer matches the template; the A4 pin is added); handoff_route_test.go (becomes "no installed copy names `gh pr view`"); write_test.go:44-45 keeps asserting the stamp and needs no edit. `TestWriterStampStaysSchemaV1` (era_test.go:38-45) becomes the schema-2 pin. hook_test.go seeds its logs through `event.Emit` (44 call sites), so those events become schema 2 here; its stacked-position cases name their parents in refs (:2648-2752) and fold the same in both eras. Any test that passes `event.Emit` a workstream name outside the charset, or that relied on a ref-less handoff sweeping, surfaces when the suite runs and is rewritten here under rule 3. From the payload: hook_test.go's resume-point block (:306-311, :402, :513, :2667-2718) and the wordings at :2726 and :2767 are rewritten around the choice block; the four close-out nudge tests (:571-741) are removed with the nudge; the two concurrency-note tests (:2790-2878) are reworded.
-   - **Accept:** the gate; C1-C10, C12-C16, C17(c), C20, C22-C24, C26, C27 and C31, as reworded in §9.2; A1, A2, A3 and A4; K13 (its choice-block part); the legacy replay re-run with the permitted deltas of this step. Then STOP for review of the cutover commit and of the step's whole diff.
+   - **Accept:** the gate; C1-C10, C12-C16, C17(c), C20, C22-C24, C26, C27, C31 and C34, as reworded in §9.2; A1, A2, A3 and A4; K13 (its choice-block part); the legacy replay re-run with the permitted deltas of this step. Then STOP for review of the cutover commit and of the step's whole diff.
 6. **The docs step.**
    - **Scope:** §6.8 as amended; §8 as a docs section; the release-notes draft with its four required parts (§8); `spec_lifecycle_test` if the lifecycle table it checks changes. Also the documents that entered main after the line lists of §6.8 were taken: docs/getting-started.md:268-280, which restates the `DIRECTOR_DISABLE` and shared-service text and must name Codex beside OpenCode 2 as the amended README row (§6.8) does; and docs/architecture/02-constraints.md, 08-crosscutting-concepts.md and 11-risks-and-technical-debt.md, which restate the implicit mark, the conclusion high-water mark and `director status`. How ADRs 0001 and 0004 are superseded is the maintainer's call when this step's order is written.
    - **Accept:** the gate. `TestNoRetiredVocabulary` is not built (§0.1); the one search of the ship sequence uses the lists below.
