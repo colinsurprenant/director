@@ -19,9 +19,9 @@ Director exists to take the message-bus job off you. The ledger relays the state
 You don't operate Director; your agents do. It installs into Claude Code, Codex, OpenCode, and GitHub Copilot CLI as hooks, so the writing happens as sessions work and the state is there waiting when the next one starts. What it maintains is a shared, durable, **append-only event log** per repo (one static Go binary: no daemon, no database, no cloud, no telemetry), plus **deterministic projections** over it:
 
 - Sessions **emit** typed events as they work, using exactly four kinds (`decision`, `open-item`, `handoff`, `note`), and **resolve** open-items when they are truly closed.
-- The log collapses deterministically (no LLM in the loop) into three views: `render` (the machine digest), `brief` (the human re-orientation view), and `status` (the one-line-per-workstream cockpit with a *Needs-you* band).
+- The log collapses deterministically (no LLM in the loop) into two views: `render` (the machine digest) and `brief` (the human re-orientation view).
 - A SessionStart hook **injects** the project CHARTER plus the digest into every new session as authoritative ground truth. Push, not pull: a protocol the model must remember to invoke is a protocol that never fires.
-- `/director:handoff` is the one command to run at a workstream boundary: when pausing it records the resume point, and in a worktree whose PR is already merged it runs `/director:complete` instead (human-confirmed close-out of its open loops).
+- `/director:handoff` is the command to run when pausing a workstream: it records the resume point. `/director:complete <workstream>` closes out a finished one, with human confirmation of its open loops.
 
 The log is NDJSON: plain, greppable, git-trackable text. If Director disappeared tomorrow, your coordination history would still be readable, no tooling required.
 
@@ -33,11 +33,11 @@ Most multi-agent tooling assumes the swarm: many simultaneous sessions on one re
 
 That shapes the design:
 
-- **Dormant is a first-class state.** A workstream untouched for three weeks with its resume point recorded in a handoff isn't stale data to clean up. It's a project between blocks, waiting for re-entry, and `status` and `brief` treat it that way.
+- **Dormant is a first-class state.** A workstream untouched for three weeks with its resume point recorded in a handoff isn't stale data to clean up. It's a project between blocks, waiting for re-entry, and `brief` treats it that way.
 - **Block boundaries are handoffs to your future self.** The `/director:handoff` you write when leaving a project is the rehydration your next block starts from, injected automatically instead of re-derived from git archaeology.
 - **Re-entry is the payoff.** Opening a session on a repo you haven't touched since last month, and having it already know what was decided, what's open, and what's next: that's the moment Director is built for. And it's the same mechanism at every scale: the next session after a `/clear` and a cold re-entry three weeks later rehydrate from the same parked checkpoint.
 - **The next session doesn't have to be the same model.** A handoff is model-agnostic: an agent that hasn't cracked the problem parks its checkpoint, failed hypotheses included, and a stronger model picks up at the frontier instead of re-deriving the dead ends. Escalate with context, not with amnesia. Native memory follows a vendor's model; the log is neutral ground.
-- **Simultaneous sessions work too.** Parallel worktree sessions share the same log, see each other's decisions, and appear side by side in the cockpit. Supported and proven, just not the headline, because for most developers it's the occasional burst rather than the norm.
+- **Simultaneous sessions work too.** Parallel worktree sessions share the same log, see each other's decisions, and keep their own positions side by side: a handoff replaces only what it names. Supported and proven, just not the headline, because for most developers it's the occasional burst rather than the norm.
 
 ## The git of coordination
 
@@ -52,7 +52,7 @@ Git enforces content integrity, append-only history, and the DAG, and could not 
 | History is append-only; events are superseded, never rewritten | Branch strategy, merge style, release cadence |
 | The record is human-legible and lives with your repos | Which planning or documentation tools you use |
 
-The enforcement style follows from the analogy: **make silence loud, never gate the path.** Director nudges (a Stop-hook that notices a session ending without recording anything, a cockpit band for items that need you), but it never blocks a merge, never gates a commit, never inserts itself into your critical path. A linter that warns, not a CI gate that fails. The honest corollary: visibility without forcing functions is only as good as its signal-to-noise, which is why nudge calibration is treated as permanent tuning work rather than a solved problem.
+The enforcement style follows from the analogy: **make silence loud, never gate the path.** Director nudges (a Stop-hook that notices a session ending without recording anything, a need-you count in every session's banner), but it never blocks a merge, never gates a commit, never inserts itself into your critical path. A linter that warns, not a CI gate that fails. The honest corollary: visibility without forcing functions is only as good as its signal-to-noise, which is why nudge calibration is treated as permanent tuning work rather than a solved problem.
 
 This is also why Director is **not a methodology** and doesn't enforce one. A methodology constrains the *path*: steps, ceremonies, ordering. Director constrains *state*: docs reflect reality, decisions are visible, loops don't vanish. Any methodology (or none) satisfies its invariants.
 
@@ -74,7 +74,7 @@ The slow layer independently validates the design. Nygard's original ADR discipl
 
 ## Steering is a hat, not a daemon
 
-Director has **no master session.** The big picture, the thing every "orchestrator" architecture centralizes in a coordinator that must stay alive, is here a *durable projection owned by nobody*. Any session (or the human, directly) can wear the steering hat for a moment by reading `brief` and `status`. The integrator is the fold of the log into its projections, not a process.
+Director has **no master session.** The big picture, the thing every "orchestrator" architecture centralizes in a coordinator that must stay alive, is here a *durable projection owned by nobody*. Any session (or the human, directly) can wear the steering hat for a moment by reading `brief`. The integrator is the fold of the log into its projections, not a process.
 
 The design test: **if a session dying loses real information, that's a liability, not an architecture.** A long-lived "cockpit" session is fine as a convenience, but it must hold no privileged knowledge; everything it knows is in the stream, so losing it costs only scrollback. Corollary: if you feel you need a master session, the stream isn't rich enough. Fix the stream, don't anoint an owner.
 
@@ -89,7 +89,7 @@ Different question. Memory tools answer *"what does the agent know?"*: recall ac
 The default answer, and the wrong layer. Compaction compresses the transcript when the window fills: a lossy summary produced at an arbitrary moment, with no say over what survives, and each pass summarizes the previous summary. That is the poisoning failure mode of context rot, not its cure; the now-standard advice (reset a degraded session, carry distilled state forward, not the transcript) exists precisely because pushing a compacted session onward degrades it, and Letta's Recovery-Bench measured the same thing for carried history (agents handed the full history of their failed attempts did worse than agents starting clean). Director is what makes following that advice free: it never summarizes the conversation. It records the work itself, typed facts written at the moment they happen, with lifecycle, durable beyond the session, injected into the fresh start. Compaction tries to save the session; Director makes the session disposable.
 
 **vs. beads (and issue trackers as agent memory).**
-Closest neighbor, different shape. Beads is *task-shaped*: a git-backed dependency graph of work items, and excellent at that. Director is *event-shaped*: **the narrative between tasks**. The decision that reframed the task, the loop deferred while doing it, the handoff parked when the block ended. A decision is not a task; forcing it into an issue tracker strips its "why" of ordering and provenance. They compose rather than compete: track your work in beads, carry your narrative in Director. Director is also portfolio-wide by construction (one hub, many repos, one cockpit), where a tracker's world is one repo's graph.
+Closest neighbor, different shape. Beads is *task-shaped*: a git-backed dependency graph of work items, and excellent at that. Director is *event-shaped*: **the narrative between tasks**. The decision that reframed the task, the loop deferred while doing it, the handoff parked when the block ended. A decision is not a task; forcing it into an issue tracker strips its "why" of ordering and provenance. They compose rather than compete: track your work in beads, carry your narrative in Director. Director is also portfolio-wide by construction (one hub, many repos, one brief), where a tracker's world is one repo's graph.
 
 **vs. Backlog.md (and in-repo task boards).**
 Same verdict as beads, with heavier tooling. Backlog.md turns a repo into a markdown kanban: one file per task with acceptance criteria, implementation plan, and notes, driven by CLI/MCP so agents update state cheaply. Excellent at what it aims for, which is planning: the human reviews specs and acceptance criteria instead of bulk diffs. But it is task-shaped and mutable-in-place: a status flip destroys the previous state's context (git blame is the only history), retrieval is pull (its CLAUDE.md injection is static usage instructions, not current state), and its world is one repo. An instructive detail: it grew config machinery (`checkActiveBranches`) to recompute a task's "true" status when parallel worktrees mutate the same files, a problem class an append-only log makes structurally impossible. They compose: the board holds the plan, Director carries the narrative between the tasks.

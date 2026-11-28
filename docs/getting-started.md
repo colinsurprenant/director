@@ -6,7 +6,7 @@ boundary is where the state leaks**, whether it's a reset, a compaction, or week
 the reset free: sessions write durable coordination state (decisions, open loops, handoffs) to a shared
 append-only LOG as they work, and every new session starts from that record instead of from git
 archaeology, so re-entering a parked project picks up exactly where the last block left off. You
-don't operate it: you read the projections (`status`, `brief`) and step in only
+don't operate it: you read the projection (`brief`) and step in only
 where a human is actually needed.
 
 This guide walks the first run end to end, written in Claude Code terms with the Codex, OpenCode, and
@@ -77,7 +77,7 @@ the recommended Windows setup: with the Linux binary, install and hooks work the
 Linux. On native Windows the CLI itself works (build and tests run in CI on `windows-latest`), but
 `director install` refuses to run there: the hook shims are bash scripts, which Claude Code on
 native Windows cannot execute, so the ambient layer (session-start injection, heartbeats, boundary
-nudges) is not wired there yet. You can still use the manual verbs (`emit`, `render`, `status`, `brief`, `show`,
+nudges) is not wired there yet. You can still use the manual verbs (`emit`, `render`, `brief`, `show`,
 `resolve`) from PowerShell.
 
 **Single-machine note.** Director's hub lives on the machine you install it on; there is no
@@ -111,9 +111,8 @@ installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SET
 - It merges four hooks into `~/.claude/settings.json` (`SessionStart`, `PostToolUse`, `Stop`, `SessionEnd`), each tagged
   `"_managedBy":"director"` so they coexist with GSD and any hand-rolled hooks. Re-running changes nothing.
 - It materializes the three slash commands: `/director:adopt` (informed adoption, see section 3),
-  `/director:handoff` (the boundary command: pause a workstream and record the resume point, or, in a merged, clean
-  worktree, run the close-out) and `/director:complete` (close out a finished, merged workstream; handoff runs it for
-  you). More on the boundary pair in section 5.
+  `/director:handoff` (the boundary command: pause a workstream and record the resume point) and
+  `/director:complete <workstream>` (close out a finished workstream). More on the boundary pair in section 5.
 - It grants the hub write access in `sandbox.filesystem.allowWrite`. A sandboxed session may write only its
   working directory and session tmp, so without this the first write into `~/.director` (or your `DIRECTOR_HUB`)
   stops on a permission prompt: from a hook, that reads as Director silently doing nothing. Your own
@@ -135,14 +134,14 @@ director doctor
 ✓ hub: ~/.director does not exist yet — it is created on first write
 
 ✓ Director is healthy: the hooks will fire and coordination is live.
-  (For a repo's coordination state, run `director status`.)
+  (For a repo's coordination state, run `director brief`.)
 ```
 
-`director status` confirms the read side:
+`director brief` confirms the read side:
 
 ```bash
-director status
-# (no live workstreams)        ← expected before you adopt anything / open a session
+director brief
+# (no projects yet)            ← expected before you adopt anything / open a session
 ```
 
 > **Keep `director` on `PATH`.** With `DIRECTOR_BIN` set, the shims use it and nothing else: a
@@ -153,8 +152,9 @@ director status
 > coordination silently no-ops: nothing breaks, but nothing coordinates. After rebuilding the binary,
 > re-run `director install` to refresh the shims. The same applies after **upgrading**: re-run
 > `director install` (the curl one-liner does it for you) — it also refreshes the installed
-> boundary commands, which a new release may have changed (v1.13's `/director:handoff` emits the
-> new `--refs` shape, for example).
+> boundary commands, which a new release may have changed. Upgrading across v1.24.0, which
+> changes how a handoff retires positions, takes more than that: before you upgrade, read
+> [Upgrading to v1.24.0](../README.md#upgrading-to-v1240) (what to do first, and what a rollback costs).
 >
 > The last tier is what the install's **bin symlink** provisions, and it matters more than it looks:
 > the Claude Code **desktop app** launched from the Dock/Launchpad inherits the bare launchd `PATH`
@@ -211,10 +211,13 @@ Codex-specific notes:
   reviewer included, could then write the log. `director doctor` warns when Codex's own check
   (`codex execpolicy check`), run over your user rules dir, says `director emit`, `director resolve` or `director promote`
   is allowed. It does not see project-level `.codex/rules` or managed policy.
-- Codex exposes no session id to shell commands, so a hand-run `director done` (including
-  `$director-complete`'s final step) may report "row not found" there, not a failure: the Stop hook
-  archives the session's row at turn end, and everything durable was already written. Targeted
-  `done --workstream <id>` is unaffected.
+- **A shared Codex service runs its hooks in its own environment.** When Codex sessions are served by a
+  shared service (the Codex app-server another tool starts threads through, for one), its hooks see the
+  environment the service was started with, never your terminal's: a `DIRECTOR_DISABLE` exported in a
+  client does not reach them, and one set where the service started applies to every session it serves. Interactive Codex sessions on such a service cannot be muted one by one, so never
+  set `DIRECTOR_DISABLE` on a run that can start the service. Headless Codex runs (`codex exec`, and its
+  `fork` and `resume` forms) are not recognized by Director either: their launcher mutes them with
+  `DIRECTOR_DISABLE`. See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
 The rest of this guide uses the Claude Code command names (`/director:adopt` etc.); on Codex and Copilot
 CLI, read each as its `$director-*` skill twin, and on OpenCode as its flat `/director-*` custom command:
@@ -279,7 +282,9 @@ at `~/.config/opencode/command/`, invoked as `/director-adopt`, `/director-compl
   one for the service on purpose, put it in the environment that starts the service, or in the
   service's own config (`opencode service set env NAME VALUE`, which OpenCode applies to the service
   process; check `opencode service set --help`). OpenCode 1 starts its server with each invocation,
-  so your environment reaches the plugin there.
+  so your environment reaches the plugin there. A shared Codex service has the same hazard (see
+  "Using OpenAI Codex?" above), with no per-run `--standalone` equivalent that Director has verified: on
+  either, never set `DIRECTOR_DISABLE` on a run that can start the shared service.
 
 `director uninstall --opencode` removes only the managed plugin (it refuses to touch a
 `director.js` it does not own) and the `/director-*` command files; the shared bin symlink survives
@@ -325,7 +330,7 @@ it is what a `--settings <path>` uninstall leaves untouched at the default path.
 
 ## 2. Adopt a repo
 
-Bring an existing repo into the fleet. From inside it (or pass a path):
+Bring an existing repo under Director. From inside it (or pass a path):
 
 ```bash
 cd ~/dev/src/some-project
@@ -339,7 +344,7 @@ adopted some-project-main-1a2b3c4d
 
 A bare `adopt` **registers** (the fast, deterministic floor): it derives a **stable workstream identity**
 (handles worktrees, remotes, forks), creates `projects/<repo-key>/` in the hub, scaffolds a ~3-line
-**CHARTER stub**, and registers the workstream. Re-adopting never clobbers an edited CHARTER.
+**CHARTER stub**. Re-adopting never clobbers an edited CHARTER.
 
 The understand layer is the **`/director:adopt`** command (installed in section 1), run inside an agent
 session. It starts with the same `director adopt`, then fans out read-only agents over the repo
@@ -372,7 +377,7 @@ fallback, and still the way to steer it afterwards):
 ```
 
 Re-adopting never clobbers an edited CHARTER. The CHARTER is injected into every session as Ground Truth, so
-this is where you steer the fleet.
+this is where you steer a project.
 
 ---
 
@@ -383,7 +388,15 @@ Just start Claude Code (or Codex, or OpenCode, or Copilot CLI) in the adopted re
 - registers/refreshes the workstream's liveness row, and
 - injects the **CHARTER + a deterministic digest** of the LOG as the session's *authoritative current
   state* ("Ground Truth"). The digest is an index of capped headlines; `director show <ulid>` prints
-  any entry in full.
+  any entry in full, and
+- when the project has a live resume position, ends with a short **Resume choice** block: where to look,
+  and which flags continue a position (`--refs`, plus `--workstream <name>` when it is not this checkout's
+  default) or start a line of work of its own. It names no position as the session's own: whether this
+  session continues one is decided from what you ask it to do.
+
+Director stays out of some sessions: a subagent and a Claude Code print-mode run (`claude -p`) get no
+injection and no liveness row, and nothing is injected into anything started with `DIRECTOR_DISABLE`.
+See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
 You don't run anything. The session is now coordinating. As it works, its `PostToolUse` hook keeps the
 liveness heartbeat fresh, its `Stop` hook does end-of-turn bookkeeping, and its `SessionEnd` hook archives
@@ -391,34 +404,22 @@ the liveness row when the session exits (including an `/exit` before the first t
 
 ---
 
-## 4. Watch the cockpit
+## 4. Read the brief
 
-You live in two read views. Run them anytime, from anywhere:
-
-```bash
-director status
-```
-
-```text
-acme-api-main-7c21e9d4 · active · just now · blocked(1): timezone edge case before the backfill merges
-billing-worker-main-3f8a1c2d · idle · 6h ago · ok
-docs-site-main-9d2e5b71 · dormant · 13d ago · ok
-```
-
-One line per live workstream: handle · liveness (`active`/`idle`/`dormant`/`gone`, derived from heartbeat age and branch existence)
-· heartbeat recency · the **Needs-you band** (its open `escalate` items, what's waiting on *you*).
+One read view tells you where everything stands. Run it anytime, from anywhere:
 
 ```bash
-director brief                       # whole-fleet bigger picture
+director brief                       # every project: the bigger picture
 director brief --project <repo-key>  # one project
 ```
 
 `brief` composes the outlook (from each CHARTER), the resume point(s) per workstream, the carried-forward
 open items, and recent decisions: the moving narrative between the stable CHARTER and the per-session
 handoff. It's fully deterministic: you read the same picture a fresh session reads.
+(`director status` is a deprecated alias of `brief`: it still answers and goes in the next release.)
 
 ```text
-# project: acme-api
+# project: github.com-acme-acme-api
 
 ## outlook
 # CHARTER: acme-api
@@ -428,17 +429,17 @@ handoff. It's fully deterministic: you read the same picture a fresh session rea
 - **Risk line:** Never run the backfill against production without a verified dry-run first.
 
 ## where we are
-- [acme-api-main-7c21e9d4] cursor rework done · next: the backfill script · watch the p99
+- (2026-11-28) [acme-api-main-7c21e9d4] cursor rework done · next: the backfill script · watch the p99
 
 ## carried forward
-- [risk:escalate] timezone edge case before the backfill merges
-- drop the legacy /v1/list alias once dashboards migrate
+- (2026-11-28) [risk:escalate] timezone edge case before the backfill merges
+- (2026-11-28) drop the legacy /v1/list alias once dashboards migrate
 
 ## decisions
 - cursor pagination, not offset; offsets break under deletes
 ```
 
-When an item in the Needs-you band is yours to decide, make the call in the session, then close the loop:
+What is waiting on *you* is an open item with `--risk escalate` (`[risk:escalate]` above); it also counts as a need-you in the banner every new session opens with. When one is yours to decide, make the call in the session, then close the loop:
 
 ```bash
 director resolve <ulid>   # the ULID from emit/render/open-items/show; rejects invented/closed ids
@@ -469,81 +470,65 @@ perform for the model:
   by re-scanning the repo or re-reading the log.
 
 There are exactly four event kinds: `decision`, `open-item` (the home for "documented, not dropped";
-`--risk escalate` is the "needs a human" subset that surfaces in `status`), `handoff`, and `note`. There is
-no `blocker` kind and `done` is fleet-liveness only. Two `--refs` pairings and one flag carry reserved meaning: a
-`note` emitted with `--conclude <handoff-ulid>` **concludes** that handoff (that is how `/director:complete` stops a
-finished workstream from offering a dead resume point; a note's `--refs` may not name a handoff, `emit` refuses it
-and writes nothing, so cite the ULID in the note's body instead; `--conclude` is solely that close-out), a `handoff` whose refs name same-workstream
-`handoff`(s) **supersedes** exactly those positions and nothing else, so a position it never named
-survives instead of being silently overwritten, and a `decision` whose refs name `decision`(s)
-**supersedes** them, dropping them from the digest's active decisions (any decision, any workstream,
-no ordering check). A handoff carrying no such refs falls back to retiring
-every older position of its workstream. Because `--conclude` retires a handoff and every older position
-of its workstream, `director emit` confirms on stderr, per affected workstream, which resume points a note
-just concluded (`→ note concluded resume point(s) of <workstream>: <ULIDs>`; best effort, since a concurrent
-write or a log read failing after the append can hide a position from it, so `director render` is the final
-check). `/director:complete` does
-this on purpose; for any other note the line says how to restore the positions (one handoff per position,
-each `--refs` naming only that one ULID and re-emitting its body, emitted from that workstream; never one
-handoff naming several, which merges separate positions). `--conclude` must name a handoff the digest still
-offers as a resume point: a concluded or superseded one is refused (a stale or mis-copied ULID would otherwise
-retire an older live position it never named), and `emit` writes nothing.
-A note whose `--refs` or `--conclude` names any ULID is refused when the log cannot be read, because a wrong guess would
-silently retire positions (to record it anyway, drop the flag and cite the ULIDs in the body; to conclude, fix
-what the read error reports first). Flags go before the body: `emit` refuses its own flags placed after it
-(anything else there becomes body text), and refuses `--refs` or `--conclude` given twice.
-Your job is to **review**: read `status`/`brief`,
-answer the escalations, edit CHARTERs to steer, not to relay.
+`--risk escalate` is the "needs a human" subset: it counts as a need-you in every session's banner and
+stays in `brief` until resolved), `handoff`, and `note`. There is no `blocker` kind, and nothing is marked
+done: what's done belongs in a handoff body when the work resumes, or in a `note` when it doesn't. Three
+`--refs` and `--conclude` meanings are reserved, and each acts on exactly what it names and nothing else:
 
-At block boundaries, `/director:handoff` is the one slash command you need (installed by `director install`, with
-`/director:complete` as the close-out it can hand off to):
+- a `handoff` whose `--refs` name positions (handoffs of one workstream) **replaces** exactly those, so a
+  position it never named survives instead of being silently overwritten;
+- a `note` emitted with `--conclude <handoff-ulid,...>` **concludes** exactly those live handoffs (that is
+  how `/director:complete` stops a finished workstream from offering a dead resume point). A note's
+  `--refs` may not name a handoff: `emit` refuses it and writes nothing, so cite the ULID in the note's
+  body instead;
+- a `decision` whose `--refs` name decisions **supersedes** them, dropping them from the digest's active
+  decisions (any decision, any workstream, no ordering check).
 
-- **`/director:handoff`** at any workstream boundary. When pausing work you will resume, it flushes pending decisions and open items
-  and emits a self-sufficient handoff: a checkpoint written to your future self, so the next block (even
-  weeks later) rehydrates from the parked handoff instead of re-deriving state. It is also the right first
+A handoff without `--refs` is a **root**: a new position that retires nothing, beside whatever is already
+live. Flags go before the body: `emit` refuses its own flags placed after it (anything else there becomes
+body text), and refuses `--refs`, `--conclude` or `--workstream` given twice. A write whose effect depends
+on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs`) is
+refused, exit 1 and nothing written, when the log cannot be read or holds events from a newer director; to
+record it anyway, drop the flag and cite the ULIDs in the body. `emit` confirms on stderr what it did:
+`handoff <ULID>: replaces <ULIDs>`, or `handoff <ULID>: root` (which gains
+`; N other live position(s) on [<workstream>] stay live` when there are some), or, for a note with
+`--conclude`, `concludes <ULIDs>`; `director render` is the final check. Events written by binaries before v1.24.0 keep their legacy sweep
+rules, over schema-1 positions only (see [Upgrading to v1.24.0](../README.md#upgrading-to-v1240)).
+Your job is to **review**: read `brief`, answer the escalations, edit CHARTERs to steer, not to relay.
+
+At block boundaries, `/director:handoff` is the one slash command you need (installed by
+`director install`), with `/director:complete <workstream>` for a finished workstream:
+
+- **`/director:handoff`** when pausing work you will resume. It first names the line of work (the
+  workstream of a position it continued; a short name of its own for new work in a project that runs
+  several long-lived lines; otherwise this checkout's default, which needs no flag), then flushes pending
+  decisions and open items and emits a self-sufficient handoff: a checkpoint written to your future self,
+  so the next block (even weeks later) resumes from the parked handoff instead of re-deriving state. Its
+  `--refs` name exactly the positions it replaces, and new work is a root. It is also the right first
   move when a session has degraded (you keep repeating the same correction): hand off the distilled state,
-  then `/clear` — a fresh session resuming from the checkpoint beats pushing a rotten context forward.
-  In a worktree whose PR is already merged and whose tree is clean, it recognises the finished workstream and runs
-  the `/director:complete` close-out instead of writing a handoff (it checks for a linked worktree, an empty
-  `git status`, and `gh pr view` reporting MERGED at your HEAD; if any check fails, or `gh` is unavailable, you
-  get the normal handoff). The main checkout's workstream never dies, so it never routes there. A finished
-  one-shot task, such as a PR review or an investigation, takes a `note`, never a handoff.
-- **`/director:complete`** is the close-out itself, and running it directly stays valid. It closes out the workstream's open loops
-  with your confirmation, concludes its newest handoff (so the digest stops offering a dead resume point),
-  and archives its fleet row. Nothing auto-resolves; close-out is human-confirmed.
-  It also takes a workstream id (`/director:complete <id>`) to close out a *dead sibling*: a worktree
-  that merged and was deleted before anyone ran the close-out. That is a manual step, best done right after
-  its PR merges: fleet rows usually lose their branch info after a session's first turn (#30), so a dead
-  sibling rarely reads `gone` in `status` and the "close-out pending" session-start nudge built on that
-  state rarely fires today.
+  then `/clear`, because a fresh session resuming from the checkpoint beats pushing a rotten context
+  forward. A finished one-shot task, such as a PR review or an investigation, takes a `note`, never a
+  handoff.
+- **`/director:complete <workstream>`** closes out a finished workstream. It targets the workstream you
+  name, else the one workstream this session worked on, and asks when that is not exactly one. It closes
+  the workstream's open loops with your confirmation, then emits one summary note whose `--conclude`
+  retires exactly the positions you confirmed, so the digest stops offering a dead resume point. It has
+  no fleet step. Nothing auto-resolves; close-out is human-confirmed. The same command closes out a
+  *dead sibling*: a worktree that merged and was deleted before anyone ran the close-out. That is a manual
+  step, best done right after its PR merges.
 
 A workstream parked between blocks is not a problem to clean up. Dormant is a first-class state: the parked handoff is
 what `brief` shows and what the next session starts from.
 
-### When one workstream shows two resume points
+### Several positions, several workstreams
 
-`director render` and `director brief` sometimes list more than one position under a single workstream.
-That is a feature state, not corruption: two sessions of that workstream (a builder and a reviewer on
-the same checkout, say) both handed off without seeing each other, and Director keeps both positions
-rather than letting the later one silently overwrite the earlier. The stack collapses at the next
-boundary: the next session reads all of them, treats their union as its starting position, and its own
-handoff `--refs` each one, which retires exactly those and leaves the workstream on a single resume
-point again. `director emit` also prints a warning on stderr whenever a handoff would retire positions
-implicitly (no `--refs` at all, or refs that name no earlier handoff of that workstream). When it can read
-the log, the warning lists the ULID of each position it retired and the implicit handoff's own ULID. When it
-cannot, only the no-refs shape warns (the mis-copied-refs shape needs the log to detect), and it lists no
-positions: once the log reads again, `director show` on an earlier handoff names the handoff that retired it.
-Those positions stay retired even if a later handoff names them, so the remedy is to read each one with `director show`
-and fold it into a corrected handoff whose `--refs` names the implicit one (the ULID the warning gives),
-which retires it and puts a live resume point in its place (a handoff a parallel session wrote at or
-after the implicit one still stacks beside it).
+`director render` can list several positions, under one workstream or under several. Under one name they are parallel sessions that both handed off; Director keeps both, and a later handoff replaces only what it names. Under several names they are separate lines of work. A handoff never retires a position it does not name, so starting your own workstream with `--workstream <name>` beside other sessions is safe. To close a finished line, run `/director:complete <workstream>`.
 
-Since v1.20, `/director:handoff` also re-reads the workstream's current positions just before writing
-(the session-start snapshot cannot show a handoff a parallel session wrote mid-session), reads each one
-in full, and names it in `--refs`, so a running session folds in a sibling's handoff that landed before
-the re-read. One that lands between the re-read and the emit is not seen: it stacks beside the new
-position when the new handoff names any earlier handoff of the workstream, and is retired, with `emit`'s warning, when the
-new handoff carries no `--refs` (a workstream's first).
+`/director:handoff` re-reads the live positions just before it writes (the session-start snapshot cannot show a handoff a parallel session wrote mid-session) and reads each position it names in full. A position that lands after the re-read is not named, so it stays live beside the new one.
+
+### Naming a line of work
+
+Most sessions need no name: their events land on the checkout's default workstream. Name a line when the work outlives the session or runs beside other sessions in the same project (a long migration, a review track): pick a short name once (`--workstream backfill`) and put it on every emit of that line, items and decisions included, so its close-out lists them. The first handoff of the line is a root (`--workstream backfill`, no `--refs`); each later checkpoint names its position and the line (`--refs <ULID> --workstream backfill`). Continuing the checkout's default line takes `--refs` only. `emit` refuses a handoff whose `--refs` belong to several workstreams, or to a workstream other than the one it is on, and says which flags fix it.
 
 ---
 
@@ -551,7 +536,7 @@ new handoff carries no `--refs` (a workstream's first).
 
 Start with **`director doctor`**: it checks the whole install chain (binary resolution, Claude Code,
 Codex, OpenCode (including whether an OpenCode 2 host can load the plugin), and Copilot CLI hooks, shims present, the hub's sandbox write grant, hub writable) and names the broken link, exiting non-zero when coordination
-would not fire; it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`. The table covers the specifics.
+would not fire; it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
 
 | Symptom | Cause & fix |
 |---|---|
@@ -559,13 +544,12 @@ would not fire; it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's
 | **Coordination silently does nothing** | The shims fail-safe to exit 0 when the binary is missing. Ensure `DIRECTOR_BIN` (or `PATH`, or the `~/.claude/director/bin/director` symlink a re-run of `director install` refreshes) resolves `director`. |
 | **Works in the terminal, dead in the desktop app** | Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)), so the shims' `PATH` tier misses. Re-run `director install` (it drops the `~/.claude/director/bin/director` symlink the shims fall back to), or pin the binary explicitly with `DIRECTOR_BIN` via `"env"` in `settings.json`. |
 | **State is in the wrong place** | All cross-repo state lives under `DIRECTOR_HUB` (default `~/.director`). If you set it for one command, set it for all: sessions and your CLI must agree. |
-| **A sandbox or CI clone gets the digest and the emit guard** | Identity is keyed by the origin URL, so any clone of an adopted repo (a review sandbox, a CI checkout, a dispatched agent's copy) is treated as that project. Export `DIRECTOR_DISABLE=1` where that agent or job is launched: every hook becomes a no-op (no digest, no emit guard, no fleet rows) and the CLI still works. All four integrations share one hook entry point, so all honor it; the variable reaching hooks from the launching shell is confirmed for Claude Code, Codex and OpenCode 1 (on OpenCode 2 only with `--standalone`, or when set where the shared background server is started, and never on an `opencode run` that may start that service, or it applies to every later session: see "Using OpenCode?"), not yet for Copilot CLI. Don't pin it in `~/.claude/settings.json` `"env"`: that disables Director in every Claude Code session. |
+| **A sandbox or CI clone gets the digest and the emit guard** | Identity is keyed by the origin URL, so any clone of an adopted repo (a review sandbox, a CI checkout, a dispatched agent's copy) is treated as that project. Export `DIRECTOR_DISABLE=1` where that agent or job is launched: every hook becomes a no-op (no digest, no emit guard, no fleet rows) and the CLI still works. All four integrations share one hook entry point, so all honor it; the variable reaching hooks from the launching shell is confirmed for Claude Code, for a Codex run that Codex starts itself, and for OpenCode 1 (on OpenCode 2 only with `--standalone`, or when set where the shared background server is started, and never on an `opencode run` that may start that service, or it applies to every later session: see "Using OpenCode?"; a shared Codex service passes its own environment, never the client's: see "Using OpenAI Codex?"), not yet for Copilot CLI. Director already stays out of subagents and `claude -p` runs by itself; the other unattended runs need this variable from their launcher (see "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of)). Don't pin it in `~/.claude/settings.json` `"env"`: that disables Director in every Claude Code session. |
+| **A session got no digest, and `director doctor` says Director stayed out of it** | By design: Director injects nothing into a subagent or a Claude Code print-mode run (`claude -p`), and `doctor` counts those starts. To get the injection, resume the session interactively. See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of). |
+| **`emit` refused a handoff or a note** | By design, and nothing was written: read its lines and take the first remedy unless you know a later one fits. The usual cases: a handoff whose `--refs` belong to a workstream other than this checkout's default needs `--workstream <that name>`; a handoff that only started from other positions drops them from `--refs` and cites their ULIDs in the body; a note's `--refs` may not name a handoff (cite it in the body, or `--conclude` it to close it out); each `--conclude` id must be a live handoff. See "emit: the model write path" in [`../README.md`](../README.md#emit-the-model-write-path). |
 | **A hook seems broken** | Hooks are fail-safe by design: a failure never blocks a session, it logs. Read `$DIRECTOR_HUB/health/hook.log` (one line per outcome, `ok=false` marks failures). |
 | **`director _hook ...`** | Internal: invoked by the shims, never run by hand. |
-| **A row reads `idle` or `dormant` though the session is active** | Liveness is derived from heartbeat age. `PostToolUse` refreshes it on every tool call, so a session making no tool calls can age to `idle` (after 4h) then `dormant` (after 2d). Dormant is the normal between-blocks state, not an error. |
-| **A row reads `gone` despite a fresh heartbeat** | Liveness also checks that the workstream's branch still exists. A branch that no longer exists reads `gone` by design (merged away and deleted, or the whole worktree directory is gone: any failed branch check counts), meaning the workstream looks complete: close it out with `/director:complete <workstream-id>` from any session on the repo. `status` shows its open-item count, and new sessions on the repo are nudged about it at start while it still owns open items. In practice this rarely fires today: rows usually lose their branch/dir info after a session's first turn (#30), and rows without it fail open and age out by TTL only. So closing out a dead sibling is a manual `/director:complete <workstream-id>`, best run right after its PR merges. |
-| **`status` shows "N unreadable fleet row(s) skipped"** | One or more row files under `$DIRECTOR_HUB/fleet/` are corrupt; the cockpit skips them rather than failing. Inspect/remove the bad files there. |
-| **`adopt` imported nothing** | By design: the CLI registers only (identity + CHARTER stub + fleet row). The import path is `/director:adopt` in an agent session: it triages the repo's real open loops and imports only what you confirm. |
+| **`adopt` imported nothing** | By design: the CLI registers only (identity + CHARTER stub). The import path is `/director:adopt` in an agent session: it triages the repo's real open loops and imports only what you confirm. |
 | **`install` refused** | Your `~/.claude/settings.json` has a malformed (non-object) `hooks` value. Director won't overwrite data it doesn't understand: fix the file, then re-run. |
 | **`install --copilot` or `uninstall --copilot` refused** | `~/.copilot/hooks/director.json` exists and is not fully Director's: either it is a file you wrote, or you added a command of your own (or a `powershell` field) to one of ours. Both verbs rewrite or delete that file whole, so Director refuses rather than destroy your work. Move your commands into another `*.json` in the same directory (Copilot loads them all), or point Director elsewhere with `DIRECTOR_COPILOT_HOOKS_PATH`, then re-run. `director doctor` names the events involved. |
 | **`director doctor` fails `opencode hooks` on OpenCode 2** | OpenCode 2 refuses any plugin that lacks a default export (`export default { id, setup }`), and the plugin file on disk is the OpenCode 1 shape that earlier Director releases installed, so on OpenCode 2 it never loads and Director does not fire in OpenCode sessions (#89). `doctor` runs `opencode --version` to tell, and fails only when a line of its output is a version with major 2 or more and the installed plugin has no `export default` at the start of a line. OpenCode 1 is unaffected. Re-run `director install --opencode`: the plugin this release installs carries both shapes and loads on OpenCode 1 and 2. |

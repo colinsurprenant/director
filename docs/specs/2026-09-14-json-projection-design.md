@@ -116,7 +116,7 @@ state machine.
 |---|---|---|
 | Decision | `active`, `superseded`, `promoted` | Current Decision; replaced through Decision refs; or moved to the slow layer through a live or historical promote-marker. |
 | Open Item | `open`, `closed`, `resolution-marker` | Member of the open set; removed by a close-marker; or the marker record itself. |
-| Handoff | `resumable`, `concluded`, `superseded` | Member of its own workstream's resume stack; removed by a Note conclusion (a named Handoff or the workstream's high-water mark); or removed by a later Handoff of the same workstream, whether that one named it or claimed it through the implicit legacy latest-wins rule. |
+| Handoff | `resumable`, `concluded`, `superseded` | Member of its own workstream's resume stack; removed by a Note conclusion (exactly the Handoffs it names; for a schema-1 Handoff also a schema-1 note's high-water mark); or removed by a later Handoff of the same workstream that named it, or for a schema-1 Handoff claimed through the implicit legacy rule. |
 | Note | `recorded` | Notes have no mutable lifecycle; this value distinguishes that fact from a missing field. |
 
 The fold, not this contract, decides lifecycle. A live event's value is its place in
@@ -164,6 +164,13 @@ line and the JSON lifecycle agree.
 - Removing or renaming a field, changing a field's meaning or type, or adding a new
   lifecycle value does bump it. A consumer branching on lifecycle must be able to rely
   on the table above being closed for the version it checked.
+
+`newer_schema_events` is such an optional field. The render envelope carries it only when the
+log holds events stamped with a schema version this build does not know (3 or later), which it
+folds by the nearest rules it has. Its value is the count of those events; it is omitted when
+zero (`omitempty`), so the envelope of every log this build fully understands is unchanged and
+`schema_version` stays 1. A consumer that sees it should treat the projection as approximate: a
+rule only the newer director has may be missing from it. The show envelope has no such field.
 
 The nested `event` is this binary's reading of the record, not a copy of the log line.
 It is parsed and re-serialized through this binary's event schema, so a field this
@@ -223,6 +230,11 @@ Tests lock:
 - the fold's lowest-ULID retirer standing, with its `By`, for a Handoff concluded and
   superseded (named directly or swept by the high-water mark) and a Decision promoted
   and superseded, in both orderings;
+- era cases: a schema-1 note's high-water mark and the implicit legacy rule reach schema-1
+  Handoffs only; a schema-2 Handoff with no refs is a root that retires nothing; and a
+  schema-2 note concludes exactly the Handoffs it names, whatever their era;
+- `newer_schema_events` present, with the count, over a log that holds schema-3 events, and
+  absent from the envelope of every other log;
 - agreement, over seeded random logs, between the JSON lifecycle, the fold's own sets
   and retirement trail, and `show`'s text line, and between the lifecycle table here
   and the values the code emits;
