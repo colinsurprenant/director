@@ -74,6 +74,43 @@ func TestEmitInvalidWritesNothing(t *testing.T) {
 	}
 }
 
+// TestPrepareEmitThenCommitEmit: the two halves of Emit. PrepareEmit builds a
+// valid event and writes nothing, so a caller can report between the halves;
+// a param that does not validate fails there, before any append; CommitEmit is
+// what puts the event in the log.
+func TestPrepareEmitThenCommitEmit(t *testing.T) {
+	store := NewStore(t.TempDir(), "prepare-repo")
+
+	if _, err := PrepareEmit(testWorkstream, EmitParams{Type: KindNote, Risk: RiskLow, Body: "bad"}); err == nil {
+		t.Fatal("PrepareEmit(note with risk) = nil error, want the validation error")
+	}
+
+	ev, err := PrepareEmit(testWorkstream, EmitParams{Type: KindOpenItem, Area: "api", Risk: RiskLow, Body: "a loose end"})
+	if err != nil {
+		t.Fatalf("PrepareEmit: %v", err)
+	}
+	if err := ev.Validate(); err != nil || ev.Status != StatusOpen || ev.Workstream != testWorkstream {
+		t.Fatalf("prepared event = %+v (validate: %v), want a valid open item on %s", ev, err, testWorkstream)
+	}
+	if got, err := store.ReadAll(); err != nil || len(got) != 0 {
+		t.Fatalf("after PrepareEmit the log holds %d events (err %v), want none", len(got), err)
+	}
+
+	if err := CommitEmit(store, ev); err != nil {
+		t.Fatalf("CommitEmit: %v", err)
+	}
+	got, err := store.ReadAll()
+	if err != nil || len(got) != 1 || got[0].ID != ev.ID {
+		t.Fatalf("after CommitEmit the log holds %v (err %v), want exactly the prepared event %s", got, err, ev.ID)
+	}
+
+	// A second commit of the same event is refused by the store (a reused id), and
+	// the refusal comes back as an error: only a nil return means it is in the log.
+	if err := CommitEmit(store, ev); err == nil {
+		t.Fatal("CommitEmit of an id already in the log = nil error, want the store's refusal")
+	}
+}
+
 // TestResolveClosesOpenItem emits an open-item then resolves it, asserting the
 // appended close-marker has the locked shape (§17).
 func TestResolveClosesOpenItem(t *testing.T) {

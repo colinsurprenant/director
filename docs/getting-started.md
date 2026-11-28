@@ -200,7 +200,9 @@ Codex-specific notes:
 - **Grant the project's log dir, or every emit asks for approval.** `director emit` appends to
   `<hub>/projects/<key>/log.ndjson`, and the hub (`~/.director` by default, or your `DIRECTOR_HUB` value) sits outside Codex's
   workspace-write sandbox, so each emit stops on an approval prompt. Launch Codex with
-  `codex --add-dir <hub>/projects/<key>`: that grants only the one directory outside the checkout an emit writes.
+  `codex --add-dir <hub>/projects/<key>`: the project's log is the only write an emit needs. When it has something
+  to report it also appends a line to `<hub>/health/hook.log`; under this grant that line is skipped silently and
+  nothing else changes.
   This holds under Codex's default `on-request` approvals.
   `<key>` is the project's repo key. Run `director render` in the repo and read the key at the end of its
   first line, or `ls <hub>/projects`; the protocol Codex receives at session

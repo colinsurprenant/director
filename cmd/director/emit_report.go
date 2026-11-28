@@ -17,8 +17,8 @@ import (
 // handoff's own id, so the echo can state the retirement without folding.
 
 // healthEventEmit is the event name of the health-log lines `director emit`
-// writes: the pre-append report and the clock-skew warning, each once, through
-// hook.LogHealthQuietly.
+// writes: the pre-append report, the notices and the clock-skew warning, each once
+// and only after the append succeeded, through hook.LogHealthQuietly.
 const healthEventEmit = "emit"
 
 // splitHandoffRefs splits refs (canonical ULIDs) into P, the ones that are
@@ -50,10 +50,20 @@ func splitHandoffRefs(events []event.Event, refs []string) (p, x []string) {
 
 // handoffReport is the pre-append report of a handoff that carries refs, one
 // line per element worth saying anything about, replaced lines first and each
-// group ascending. events is the log as read before the append.
-//   - An element of P that is no longer live: either another live handoff already
-//     replaced it (that one stays live beside this handoff), or something else
-//     retired it, and naming it retires nothing more.
+// group ascending. events is the log as read before the append, p is the
+// handoff's P and x its X.
+//
+// It is printed before the append and so may say only what is true whether or not
+// the append lands: what the log as read holds, and what this handoff does if it
+// lands. A statement about what is live AFTER this handoff must therefore account
+// for what this handoff retires, every element of p below the new id. An element
+// of p may also sit above it (the clock-skew case the echo warns about), so the
+// report claims neither fate for one: it never calls an element of p live beside
+// the handoff, nor retired by it.
+//   - An element of P that is no longer live: either a live handoff outside this
+//     handoff's refs already replaced it (that one stays live beside this
+//     handoff), or something else retired it, a handoff this one also names
+//     included, and naming it retires nothing more.
 //   - An element of X that is not in the log at all: kept in refs as an
 //     unresolved cross-link. An element of X that is a known non-handoff (a note,
 //     a decision, an open-item) is an ordinary cross-link and prints nothing.
@@ -64,6 +74,10 @@ func handoffReport(events []event.Event, p, x []string) []string {
 		for _, h := range stack {
 			live[h.ID] = true
 		}
+	}
+	named := make(map[string]bool, len(p)) // retired by this handoff once it lands
+	for _, id := range p {
+		named[id] = true
 	}
 	var lines []string
 	for _, id := range p {
@@ -76,9 +90,12 @@ func handoffReport(events []event.Event, p, x []string) []string {
 			// Not live and not retired by any rule the fold records: nothing to
 			// attribute, so the line says only what is true.
 			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live; naming it retires nothing more.", id))
-		case live[r.By]:
+		case live[r.By] && !named[r.By]:
+			// Nothing in this handoff's refs touches r.By, so it stays live.
 			lines = append(lines, fmt.Sprintf("ℹ %s was already replaced by %s, which stays live beside this handoff.", id, r.By))
 		default:
+			// Says what retired the position and nothing about whether that stays
+			// live: true when r.By is retired too, by this handoff or already.
 			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live (%s by %s); naming it retires nothing more.", id, r.Verb, r.By))
 		}
 	}

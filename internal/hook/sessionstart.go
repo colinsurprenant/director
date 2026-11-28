@@ -76,15 +76,18 @@ const emitProtocol = "## Director protocol\n" +
 // quoted-heredoc emit is a shell redirect, so Codex's execpolicy sees one opaque
 // `bash -lc` script that no `director` prefix rule can match, and the hub sits
 // outside workspace-write's writable roots: every emit escalates to an approval
-// prompt. Outside the checkout an emit writes only the project's log dir (inside
-// it, a checkout with no persisted identity also gets a .director/, writable under
-// workspace-write anyway), so that is the one directory to grant (`codex
-// --add-dir`). An execpolicy allow rule for director is the wrong fix: a matched
+// prompt. The one write an emit needs outside the checkout is to the project's
+// log dir (inside it, a checkout with no persisted identity also gets a
+// .director/, writable under workspace-write anyway), so that is the directory to
+// grant (`codex --add-dir`). When an emit has something to report it also appends
+// a line to <hub>/health/hook.log (hook.LogHealthQuietly); under a grant limited
+// to the project dir that write is refused and skipped silently, and nothing else
+// changes. An execpolicy allow rule for director is the wrong fix: a matched
 // allow runs the command OUTSIDE the sandbox, which let a read-only dispatched
 // agent write the log. %s is the project dir, already
 // shell-quoted (ShellSingleQuote) so a hub path with spaces or an apostrophe
 // survives the shell it is pasted into.
-const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (the only dir outside the checkout an emit writes); never add an execpolicy allow rule for director.\n"
+const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it appends elsewhere in the hub when it has something to report is skipped silently under this grant); never add an execpolicy allow rule for director.\n"
 
 // ShellSingleQuote returns s as one POSIX shell word: wrapped in single quotes,
 // with each embedded single quote written as close-quote, backslash-quote,

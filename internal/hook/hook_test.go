@@ -2523,6 +2523,15 @@ func TestProtocolCommandNamesPerFlavor(t *testing.T) {
 		if !strings.Contains(note, "execpolicy allow rule") {
 			t.Errorf("codex note should warn off an execpolicy allow rule, got %q", note)
 		}
+		// emit also appends a health line under <hub>/health when it has something to
+		// report, so the project dir is the only write it needs, not the only one it
+		// makes; the note must say that line is skipped without the grant.
+		if strings.Contains(note, "only dir outside the checkout an emit writes") {
+			t.Errorf("codex note claims an emit writes nowhere else outside the checkout, got %q", note)
+		}
+		if !strings.Contains(note, "health") || !strings.Contains(note, "skipped silently") {
+			t.Errorf("codex note should say the health-log line is skipped silently without the grant, got %q", note)
+		}
 		if strings.Count(note, "\n") != 1 || !strings.HasSuffix(note, "\n") {
 			t.Errorf("codex note must be exactly one line, got %q", note)
 		}

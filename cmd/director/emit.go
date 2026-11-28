@@ -19,6 +19,21 @@ import (
 // to stdout so the model can copy it into a later resolve (§15.6), and echoes the
 // resolved route to stderr. This is the only sanctioned way a semantic event
 // reaches the log.
+//
+// The order is the contract, because every line printed or logged around the
+// append is only as true as the point it is written at:
+//  1. parse the flags and refuse malformed input (exit 2);
+//  2. read the log where the write needs it, derive the workstream, apply the
+//     guards and refusals (exit 2 or 1): nothing is written, printed or logged;
+//  3. build the event and validate it: a failure prints its error and nothing else,
+//     as no event exists to report on;
+//  4. print the pre-append report to stderr: lines true whether or not the append
+//     lands, since they speak only of the log as read and of what the handoff does
+//     if it lands;
+//  5. append;
+//  6. only then print the ULID, the echo and the notices that claim the append
+//     happened, and write the health-log records. A failed append leaves nothing
+//     in the health log about the event.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
 	var typ, area, risk, to, refs, conclude, workstream string
@@ -72,11 +87,18 @@ func runEmit(args []string) int {
 		return 2
 	}
 
-	// Whether the flag was PASSED, not whether it has a value: a --conclude that
-	// came out empty (an unset shell variable) must fail loudly, not degrade to a
-	// plain note that silently concludes nothing.
-	concludeSet := false
-	fs.Visit(func(f *flag.Flag) { concludeSet = concludeSet || f.Name == "conclude" })
+	// passed reports whether a flag was PASSED, not whether it has a value: a flag
+	// that came out empty (an unset shell variable) must fail loudly, not degrade to
+	// the default it would have without it.
+	passed := func(name string) bool {
+		set := false
+		fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+		return set
+	}
+
+	// A --conclude that came out empty must not degrade to a plain note that
+	// silently concludes nothing.
+	concludeSet := passed("conclude")
 	if concludeSet && event.Kind(typ) != event.KindNote {
 		failf("emit: --conclude is valid only with --type note (it concludes a handoff's resume point), not --type %s\n", typ)
 		return 2
@@ -85,6 +107,13 @@ func runEmit(args []string) int {
 	refList, err := canonicalIDs("--refs", refs)
 	if err != nil {
 		failf("emit: %v\n", err)
+		return 2
+	}
+	// The same rule for --refs, on every event type: `--refs "$POS"` with POS unset
+	// would otherwise store a root (or a decision that supersedes nothing) and exit
+	// 0, the intent to continue a position lost without a word.
+	if passed("refs") && len(refList) == 0 {
+		failf("emit: --refs needs at least one ULID\n")
 		return 2
 	}
 	concludeList, err := canonicalIDs("--conclude", conclude)
@@ -97,12 +126,9 @@ func runEmit(args []string) int {
 		return 2
 	}
 
-	// Passed, not valued, for the same reason as --conclude: a --workstream that
-	// came out empty (an unset shell variable) must fail loudly, not degrade to the
+	// A --workstream that came out empty must fail loudly, not degrade to the
 	// checkout's default and put the event on the wrong line of work.
-	workstreamSet := false
-	fs.Visit(func(f *flag.Flag) { workstreamSet = workstreamSet || f.Name == "workstream" })
-	if workstreamSet {
+	if passed("workstream") {
 		switch {
 		case workstream == "":
 			failf("emit: --workstream needs a name\n")
@@ -133,10 +159,10 @@ func runEmit(args []string) int {
 	if target == "" {
 		target = d
 	}
-	var notices []string // the pre-append report, printed (and health-logged) before the append
-	// afterNotices are the notices that describe the append itself, so they are
-	// printed (and health-logged) only once it has succeeded: a failed append must
-	// not leave a line claiming the handoff was written.
+	var report []string // step 4: true of the log as read, whether or not the append lands
+	// afterNotices describe the append itself, so they are printed only once it has
+	// succeeded: a failed append must not leave a line claiming the handoff was
+	// written.
 	var afterNotices []string
 	var parents []string // P: the handoffs a handoff's --refs names (none without refs)
 	switch {
@@ -163,12 +189,12 @@ func runEmit(args []string) int {
 		target = routed
 		var unresolved []string
 		parents, unresolved = splitHandoffRefs(events, refList)
-		notices = handoffReport(events, parents, unresolved)
+		report = handoffReport(events, parents, unresolved)
 	case kind == event.KindHandoff:
 		if events, err := store.ReadAll(); err != nil {
 			afterNotices = append(afterNotices, fmt.Sprintf("ℹ this project's log could not be read (%v); the handoff was appended without checks.", err))
 		} else if n := event.NewerCount(events); n > 0 {
-			notices = append(notices, fmt.Sprintf("⚠ this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director.", n))
+			report = append(report, fmt.Sprintf("⚠ this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director.", n))
 		}
 	case kind == event.KindDecision && len(refList) > 0:
 		events, err := store.ReadAll()
@@ -189,10 +215,6 @@ func runEmit(args []string) int {
 		failf("emit: %s\n", invalidDefaultMessage("emit", d))
 		return 1
 	}
-	for _, n := range notices {
-		fmt.Fprintln(os.Stderr, n)
-		hook.LogHealthQuietly(hub, healthEventEmit, n)
-	}
 
 	// The stored shape is the fold's own: a concluding note is a note whose refs
 	// name the handoff, exactly as before --conclude existed. The flag only moves
@@ -200,7 +222,7 @@ func runEmit(args []string) int {
 	// disjoint here (vetNoteRefs refused a handoff in --refs and requires
 	// --conclude to name handoffs), so appending is the whole merge.
 	refList = append(refList, concludeList...)
-	ev, err := event.Emit(store, target, event.EmitParams{
+	ev, err := event.PrepareEmit(target, event.EmitParams{
 		Type:        kind,
 		Area:        area,
 		Risk:        event.Risk(risk),
@@ -212,9 +234,23 @@ func runEmit(args []string) int {
 		failf("emit: %v\n", err)
 		return 1
 	}
+
+	// Validated, so the event is real: now the report. It goes to stderr before
+	// the append and to the health log only after it (below).
+	for _, n := range report {
+		fmt.Fprintln(os.Stderr, n)
+	}
+	if err := event.CommitEmit(store, ev); err != nil {
+		failf("emit: %v\n", err)
+		return 1
+	}
+
+	// The append succeeded: everything below may speak of it. logged collects the
+	// lines the health log records, in the order they were printed.
+	logged := append([]string(nil), report...)
 	for _, n := range afterNotices {
 		fmt.Fprintln(os.Stderr, n)
-		hook.LogHealthQuietly(hub, healthEventEmit, n)
+		logged = append(logged, n)
 	}
 	// stdout stays the bare ULID and nothing else: callers read it from the
 	// command output (the protocol forbids wrapping the call in command
@@ -235,10 +271,13 @@ func runEmit(args []string) int {
 		fmt.Fprintln(os.Stderr, line)
 		for _, w := range skew {
 			fmt.Fprintln(os.Stderr, w)
-			hook.LogHealthQuietly(hub, healthEventEmit, w)
+			logged = append(logged, w)
 		}
 	case kind == event.KindNote && len(concludeList) > 0:
 		fmt.Fprintf(os.Stderr, "concludes %s\n", ulidList(concludeList))
+	}
+	for _, l := range logged {
+		hook.LogHealthQuietly(hub, healthEventEmit, l)
 	}
 	return 0
 }

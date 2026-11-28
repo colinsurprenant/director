@@ -1185,6 +1185,68 @@ func TestRunEmitConclude(t *testing.T) {
 	})
 }
 
+// TestRunEmitEmptyRefsIsRefused: --refs passed with no id in it (an unset shell
+// variable, `--refs "$POS"`) must fail loudly on every event type, as an empty
+// --conclude and an empty --workstream do. Left alone it stores a root, or a
+// decision that supersedes nothing, and exits 0 with the intent lost. Passing no
+// --refs at all stays valid.
+func TestRunEmitEmptyRefsIsRefused(t *testing.T) {
+	types := map[string][]string{
+		"handoff":   {"--type", "handoff", "--area", "x"},
+		"decision":  {"--type", "decision", "--area", "x", "--risk", "low"},
+		"open-item": {"--type", "open-item", "--area", "x", "--risk", "low"},
+		"note":      {"--type", "note", "--area", "x"},
+	}
+	values := map[string]string{
+		"empty":               "",
+		"a space":             " ",
+		"a comma":             ",",
+		"commas and spaces":   " , ,, ",
+		"a tab and a newline": "\t\n",
+	}
+	for typ, base := range types {
+		for name, value := range values {
+			t.Run(typ+", "+name, func(t *testing.T) {
+				emitRepo(t)
+				emitCapture(t, "--type", "handoff", "--area", "x", "a live position, so the log is not empty")
+				healthBefore := healthLogText(t)
+
+				args := append(append([]string(nil), base...), "--refs", value, "a body")
+				code, stderr := emitRefused(t, args...)
+				if code != 2 {
+					t.Errorf("exit = %d, want 2 (usage)", code)
+				}
+				if want := "emit: --refs needs at least one ULID\n"; stderr != want {
+					t.Errorf("stderr = %q, want %q", stderr, want)
+				}
+				if got := healthLogText(t); got != healthBefore {
+					t.Errorf("a refused emit wrote to the health log:\nbefore: %q\nafter:  %q", healthBefore, got)
+				}
+			})
+		}
+	}
+
+	t.Run("an empty --refs beside a --conclude is refused as well", func(t *testing.T) {
+		emitRepo(t)
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
+		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", "", "--conclude", h, "ws complete")
+		if code != 2 || stderr != "emit: --refs needs at least one ULID\n" {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the --refs refusal", code, stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{h}) {
+			t.Errorf("stack = %v, want the position untouched [%s]", got, h)
+		}
+	})
+
+	t.Run("no --refs at all is still a root", func(t *testing.T) {
+		emitRepo(t)
+		newID, _ := emitCapture(t, "--type", "handoff", "--area", "x", "new work")
+		if got := storedEvent(t, newID).Refs; len(got) != 0 {
+			t.Errorf("stored refs = %v, want none", got)
+		}
+	})
+}
+
 // TestRunEmitNoteRefsFailClosed: with the log unreadable, a note's refs cannot be
 // told from a conclusion, and a wrong guess silently destroys positions, so a
 // note whose --refs or --conclude names any ULID is refused (exit 1) instead of

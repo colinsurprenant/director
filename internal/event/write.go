@@ -84,7 +84,25 @@ type EmitParams struct {
 // Status=open so the renderer's open-set fold and Resolve can find them. The
 // event is appended only if it validates, so a bad param (e.g. a risk on a note)
 // surfaces the validation error and writes nothing.
+//
+// Emit is PrepareEmit followed by CommitEmit. A caller that has something to say
+// between the two (the CLI's pre-append report) calls them itself: what it prints
+// is then about an event that is known to be valid.
 func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
+	ev, err := PrepareEmit(workstreamID, p)
+	if err != nil {
+		return Event{}, err
+	}
+	if err := CommitEmit(store, ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+// PrepareEmit is the first half of Emit: it mints the id and builds the event,
+// validated, without touching the log. A failure writes nothing and says nothing
+// else about the event, which does not exist.
+func PrepareEmit(workstreamID string, p EmitParams) (Event, error) {
 	newID, err := id.New()
 	if err != nil {
 		return Event{}, fmt.Errorf("emit: mint id: %w", err)
@@ -111,10 +129,17 @@ func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
 	if err := ev.Validate(); err != nil {
 		return Event{}, fmt.Errorf("emit: %w", err)
 	}
-	if err := store.Append(ev); err != nil {
-		return Event{}, fmt.Errorf("emit: %w", err)
-	}
 	return ev, nil
+}
+
+// CommitEmit is the second half of Emit: it appends an event PrepareEmit built.
+// The store re-validates and refuses a reused id or an oversized line, so this
+// can still fail; only a nil return means the event is in the log.
+func CommitEmit(store *Store, ev Event) error {
+	if err := store.Append(ev); err != nil {
+		return fmt.Errorf("emit: %w", err)
+	}
+	return nil
 }
 
 // Resolve closes an open-item by appending a close-marker that refs target. Per
