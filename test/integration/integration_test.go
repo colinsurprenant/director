@@ -29,6 +29,15 @@ func TestMain(m *testing.M) {
 	// the developer's shell would turn every hook it runs into a no-op, and any
 	// other variable testenv.Clear lists would change what it resolves.
 	testenv.Clear()
+	// The build below runs before Isolate, and `go build` asks git about version
+	// control: a GIT_DIR or GIT_WORK_TREE exported by a git hook would stamp the
+	// binary from another repository or fail the build. Isolate removes the same
+	// variables for the tests; the build needs them gone first. Nothing restores
+	// them: the process ends at os.Exit below.
+	if _, err := testenv.ClearGit(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	tmp, err := os.MkdirTemp("", "director-bin-*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

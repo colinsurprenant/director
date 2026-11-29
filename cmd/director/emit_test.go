@@ -328,12 +328,12 @@ func TestRunEmitHandoffRootLineCounts(t *testing.T) {
 		}
 
 		// One real position is enough: the handoff replaces it, and the id nothing
-		// holds is kept in refs with a line that says so.
+		// holds is an unresolved cross-link, which a line says retires nothing.
 		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", first+","+unknown, "consolidating, one ref stale")
 		if strings.Contains(stderr, "⚠") {
 			t.Errorf("a stale cross-link must not warn, got %q", stderr)
 		}
-		if want := "ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link."; !strings.Contains(stderr, want) {
+		if want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing."; !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks the unresolved line %q:\n%s", want, stderr)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{self}) {

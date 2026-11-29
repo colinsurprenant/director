@@ -15,6 +15,18 @@ import (
 // run first. A handoff's refs are P, the ids in them that are handoffs of this
 // log, and X, the rest; the fold retires exactly the elements of P below the new
 // handoff's own id, so the echo can state the retirement without folding.
+//
+// Every line emit prints about a handoff belongs to one of two classes, and its
+// wording must fit its class:
+//   - Before the append (the pre-append report) a line states only a fact about
+//     the log as it was read, and what naming that ref does or does not retire. It
+//     says nothing was kept, stored, written or appended, and nothing about what
+//     will be live afterwards: it must be true whether the append then succeeds or
+//     fails.
+//   - After the append succeeded (the echo, the notices, the skew warning) a line
+//     states what was written. It claims that a position is live, or stays live,
+//     only when the fold of the log including the new event shows it, never by
+//     assumption.
 
 // healthEventEmit is the event name of the health-log lines `director emit`
 // writes: the pre-append report, the notices and the clock-skew warning, each once
@@ -53,20 +65,20 @@ func splitHandoffRefs(events []event.Event, refs []string) (p, x []string) {
 // group ascending. events is the log as read before the append, p is the
 // handoff's P and x its X.
 //
-// It is printed before the append and so may say only what is true whether or not
-// the append lands: what the log as read holds, and what this handoff does if it
-// lands. A statement about what is live AFTER this handoff must therefore account
-// for what this handoff retires, every element of p below the new id. An element
-// of p may also sit above it (the clock-skew case the echo warns about), so the
-// report claims neither fate for one: it never calls an element of p live beside
-// the handoff, nor retired by it.
+// It is printed before the append, so each line is a fact about events as read
+// plus what naming the ref does; none says what is live afterwards. An element of
+// p may sit below the new id (this handoff then retires it) or above it (the
+// clock-skew case the echo warns about), so a live position is never reported as
+// staying live or as retired: the one line that mentions a live handoff says only
+// that the log as read shows it live.
 //   - An element of P that is no longer live: either a live handoff outside this
-//     handoff's refs already replaced it (that one stays live beside this
-//     handoff), or something else retired it, a handoff this one also names
-//     included, and naming it retires nothing more.
-//   - An element of X that is not in the log at all: kept in refs as an
-//     unresolved cross-link. An element of X that is a known non-handoff (a note,
-//     a decision, an open-item) is an ordinary cross-link and prints nothing.
+//     handoff's refs already replaced it (the line says that handoff is live in
+//     the log as read), or something else retired it, a handoff this one also
+//     names included. Either way naming it retires nothing more.
+//   - An element of X that is not in the log at all: in --refs it is an unresolved
+//     cross-link and retires nothing. An element of X that is a known non-handoff
+//     (a note, a decision, an open-item) is an ordinary cross-link and prints
+//     nothing.
 func handoffReport(events []event.Event, p, x []string) []string {
 	proj := render.Fold(events)
 	live := make(map[string]bool)
@@ -91,8 +103,9 @@ func handoffReport(events []event.Event, p, x []string) []string {
 			// attribute, so the line says only what is true.
 			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live; naming it retires nothing more.", id))
 		case live[r.By] && !named[r.By]:
-			// Nothing in this handoff's refs touches r.By, so it stays live.
-			lines = append(lines, fmt.Sprintf("ℹ %s was already replaced by %s, which stays live beside this handoff.", id, r.By))
+			// r.By is live in the log as read and no ref of this handoff names it: the
+			// line states that fact and says nothing of what the handoff does to it.
+			lines = append(lines, fmt.Sprintf("ℹ %s was already replaced by %s, which is live in the log as read; naming it retires nothing more.", id, r.By))
 		default:
 			// Says what retired the position and nothing about whether that stays
 			// live: true when r.By is retired too, by this handoff or already.
@@ -111,41 +124,61 @@ func handoffReport(events []event.Event, p, x []string) []string {
 	}
 	for _, id := range x {
 		if !held[id] {
-			lines = append(lines, fmt.Sprintf("ℹ %s is not in this project's log; kept in refs as an unresolved cross-link.", id))
+			lines = append(lines, fmt.Sprintf("ℹ %s is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.", id))
 		}
 	}
 	return lines
 }
 
 // handoffEcho is the second line of a handoff's echo, plus a warning per parent
-// that sorts above the minted id. p is the handoff's P. The elements of P below
-// the new id are what the fold retires (P↓): when there are any the line names
-// them. Otherwise the handoff is a root, a fact the line states without a recipe,
-// together with how many other positions are live on its workstream, read from the
-// log after the append (best effort: an unreadable log leaves the bare root form).
-// A parent above the new id cannot be retired (the fold only retires what sorts
-// below the handoff that names it), and a clock that moved back is the usual cause:
-// each gets a warning, and when every parent is above, the line is the root form,
-// never "replaces" with an empty list.
+// that sorts above the minted id. p is the handoff's P. It runs after the append
+// succeeded, so a claim that a position is live is read from the fold of the log
+// including the new event (best effort: an unreadable log drops every such claim,
+// and the root line keeps its bare form).
+//
+// The elements of P below the new id are what the fold retires (P↓): when there
+// are any the line names them. Otherwise the handoff is a root, a fact the line
+// states without a recipe, together with how many other positions that fold shows
+// live on its workstream. A parent above the new id cannot be retired (the fold
+// only retires what sorts below the handoff that names it), and a clock that moved
+// back is the usual cause: each gets a warning that this handoff does not retire
+// it, which adds that it is live only when that fold shows it so (it may already
+// have been concluded or superseded). When every parent is above, the line is the
+// root form, never "replaces" with an empty list.
 func handoffEcho(store *event.Store, ev event.Event, p []string) (line string, skew []string) {
-	var below []string
+	var below, above []string
 	for _, id := range p {
 		if id < ev.ID {
 			below = append(below, id)
 		} else {
-			skew = append(skew, fmt.Sprintf("⚠ %s sorts after this handoff (clock moved back?), so it is not retired and stays live.", id))
+			above = append(above, id)
 		}
 	}
-	if len(below) > 0 {
+	root := len(below) == 0
+	// One read serves both the root line's count and the skew warnings' liveness.
+	var proj *render.Projection
+	if root || len(above) > 0 {
+		if events, err := store.ReadAll(); err == nil {
+			f := render.Fold(events)
+			proj = &f
+		}
+	}
+	for _, id := range above {
+		w := fmt.Sprintf("⚠ %s sorts after this handoff (clock moved back?), so this handoff does not retire it", id)
+		if proj != nil && isLive(*proj, id) {
+			w += "; it is live in the log now"
+		}
+		skew = append(skew, w+".")
+	}
+	if !root {
 		return fmt.Sprintf("handoff %s: replaces %s", ev.ID, ulidList(below)), skew
 	}
 	line = fmt.Sprintf("handoff %s: root", ev.ID)
-	events, err := store.ReadAll()
-	if err != nil {
+	if proj == nil {
 		return line, skew
 	}
 	others := 0
-	for _, h := range render.Fold(events).ResumeHandoffs[ev.Workstream] {
+	for _, h := range proj.ResumeHandoffs[ev.Workstream] {
 		if h.ID != ev.ID {
 			others++
 		}
@@ -154,4 +187,16 @@ func handoffEcho(store *event.Store, ev event.Event, p []string) (line string, s
 		line += fmt.Sprintf("; %d other live position(s) on [%s] stay live", others, ev.Workstream)
 	}
 	return line, skew
+}
+
+// isLive reports whether id is a live position, on any workstream, in proj.
+func isLive(proj render.Projection, id string) bool {
+	for _, stack := range proj.ResumeHandoffs {
+		for _, h := range stack {
+			if h.ID == id {
+				return true
+			}
+		}
+	}
+	return false
 }

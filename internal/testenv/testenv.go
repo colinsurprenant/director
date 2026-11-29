@@ -6,8 +6,9 @@
 // the places a test binary could reach outside its own temporary directories (the
 // coordination hub, the home directory, the configuration directory) at a
 // temporary root, so that a test that forgets to set its own cannot read or write
-// the developer's real ones. It is imported by tests only, and by nothing but the
-// standard library: internal/install's tests import it.
+// the developer's real ones, and removes the variables that point git at another
+// repository or configuration (see ClearGit). It is imported by tests only, and by
+// nothing but the standard library: internal/install's tests import it.
 package testenv
 
 import (
@@ -86,10 +87,13 @@ var root string
 // (the integration test builds the binary) does so before it calls Isolate: the
 // Go build cache defaults to a path under the home directory and moves with it.
 //
-// The returned function removes the root and puts the three variables back as
-// they were. A TestMain calls it after m.Run and before os.Exit, which skips
-// deferred calls. On an error nothing is left behind: no directory, no changed
-// variable.
+// Isolate also removes every variable git reads (ClearGit): with GIT_DIR
+// exported, as inside a git hook, a test's `git init`, `git config` or
+// `git commit` would otherwise act on that repository instead of the test's own.
+//
+// The returned function removes the root and puts the variables back as they
+// were. A TestMain calls it after m.Run and before os.Exit, which skips deferred
+// calls. On an error nothing is left behind: no directory, no changed variable.
 func Isolate() (remove func(), err error) {
 	dir, err := os.MkdirTemp("", "director-test-root-*")
 	if err != nil {
@@ -137,9 +141,14 @@ func Isolate() (remove func(), err error) {
 			return fail(fmt.Errorf("testenv: set %s: %w", e.key, err))
 		}
 	}
+	restoreGit, err := ClearGit()
+	if err != nil {
+		return fail(err)
+	}
 	root = dir
 	return func() {
 		root = ""
+		restoreGit()
 		restore()
 		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintf(os.Stderr, "testenv: remove the temporary root: %v\n", err)

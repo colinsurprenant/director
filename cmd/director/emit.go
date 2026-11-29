@@ -27,13 +27,15 @@ import (
 //     guards and refusals (exit 2 or 1): nothing is written, printed or logged;
 //  3. build the event and validate it: a failure prints its error and nothing else,
 //     as no event exists to report on;
-//  4. print the pre-append report to stderr: lines true whether or not the append
-//     lands, since they speak only of the log as read and of what the handoff does
-//     if it lands;
+//  4. print the pre-append report to stderr: each line a fact about the log as
+//     read, or what naming a ref does or does not retire, so it is true whether or
+//     not the append lands (nothing kept, written or live-afterwards, emit_report.go
+//     has the rule);
 //  5. append;
 //  6. only then print the ULID, the echo and the notices that claim the append
-//     happened, and write the health-log records. A failed append leaves nothing
-//     in the health log about the event.
+//     happened, and write the health-log records. A claim there that a position
+//     is live is read from the fold including the new event. A failed append
+//     leaves nothing in the health log about the event.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
 	var typ, area, risk, to, refs, conclude, workstream string

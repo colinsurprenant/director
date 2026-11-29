@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,20 @@ func emitOut(t *testing.T, args ...string) (stdout, stderr string) {
 // stderrLines is stderr without its trailing newline, split into lines.
 func stderrLines(stderr string) []string {
 	return strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+}
+
+// readLog is the current project's log as the fold reads it.
+func readLog(t *testing.T) []event.Event {
+	t.Helper()
+	hub, ws, err := resolveContext()
+	if err != nil {
+		t.Fatalf("resolveContext: %v", err)
+	}
+	events, err := event.NewStore(hub, ws.RepoKey).ReadAll()
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	return events
 }
 
 // TestEmitEchoShapes pins exactly what emit prints for each shape the order of
@@ -177,9 +192,10 @@ func TestEmitHandoffReport(t *testing.T) {
 		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the shared position")
 		q, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", p, "another session's replacement")
 
+		before := readLog(t)
 		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p, "I started from the same position")
 		newID := strings.TrimSuffix(stdout, "\n")
-		want := "ℹ " + p + " was already replaced by " + q + ", which stays live beside this handoff.\n" +
+		want := "ℹ " + p + " was already replaced by " + q + ", which is live in the log as read; naming it retires nothing more.\n" +
 			"→ " + key + " · " + d + "\n" +
 			"handoff " + newID + ": replaces " + p + "\n"
 		if stderr != want {
@@ -187,6 +203,14 @@ func TestEmitHandoffReport(t *testing.T) {
 		}
 		if strings.Contains(stderr, "unread") {
 			t.Errorf("no read receipt exists in this release, so no unread line: %q", stderr)
+		}
+		// The report line is printed before the append: it states Q is live in the log
+		// as read and what naming P does, and nothing about the new handoff's effect.
+		if first := stderrLines(stderr)[0]; strings.Contains(first, "beside") || strings.Contains(first, "stays live") {
+			t.Errorf("the pre-append line speaks of what is live afterwards: %q", first)
+		}
+		if n := assertStderrAgreesWithFold(t, stderr, before, readLog(t)); n != 2 {
+			t.Errorf("checked %d claims against the fold, want 2 (the replaced line and the echo)", n)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{q, newID}) {
 			t.Errorf("stack = %v, want the replacement and the new handoff live side by side [%s %s]", got, q, newID)
@@ -236,19 +260,28 @@ func TestEmitHandoffReport(t *testing.T) {
 		}
 	})
 
-	t.Run("an id the log does not hold is kept as an unresolved cross-link (C6)", func(t *testing.T) {
+	t.Run("an id the log does not hold is an unresolved cross-link that retires nothing (C6)", func(t *testing.T) {
 		emitRepo(t)
 		d, key := currentWS(t), currentKey(t)
 		p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
 		unknown := mintID(t)
+		before := readLog(t)
 
 		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "continuing, one ref stale")
 		newID := strings.TrimSuffix(stdout, "\n")
-		want := "ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link.\n" +
+		want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.\n" +
 			"→ " + key + " · " + d + "\n" +
 			"handoff " + newID + ": replaces " + p + "\n"
 		if stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		for _, banned := range []string{"kept", "stored", "written", "appended"} {
+			if strings.Contains(strings.Split(stderr, "\n")[0], banned) {
+				t.Errorf("the pre-append line says %q, which is not true if the append fails: %q", banned, stderr)
+			}
+		}
+		if n := assertStderrAgreesWithFold(t, stderr, before, readLog(t)); n != 2 {
+			t.Errorf("checked %d claims against the fold, want 2 (the unresolved line and the echo)", n)
 		}
 		if got := storedEvent(t, newID).Refs; !reflect.DeepEqual(got, []string{p, unknown}) {
 			t.Errorf("stored refs = %v, want both kept [%s %s]", got, p, unknown)
@@ -284,11 +317,49 @@ func TestEmitHandoffReport(t *testing.T) {
 	})
 }
 
+// TestPreAppendReportSaysNothingAboutTheAppend is the class rule applied to every
+// line of the pre-append report: it is printed before the append, so it may state
+// a fact about the log as read and what naming the ref does, and must be true
+// whether the append lands or not. It may not say that anything was kept, stored,
+// written or appended, nor what will be live afterwards. The log holds each case
+// the report has a line for.
+func TestPreAppendReportSaysNothingAboutTheAppend(t *testing.T) {
+	emitRepo(t)
+	concluded, _ := emitCapture(t, "--type", "handoff", "--area", "x", "concluded later")
+	emitCapture(t, "--type", "note", "--area", "x", "--conclude", concluded, "closed out")
+	old, _ := emitCapture(t, "--type", "handoff", "--area", "x", "replaced by a live one")
+	emitCapture(t, "--type", "handoff", "--area", "x", "--refs", old, "the live replacement")
+	deep, _ := emitCapture(t, "--type", "handoff", "--area", "x", "replaced by one that is replaced too")
+	mid, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", deep, "the middle")
+	emitCapture(t, "--type", "handoff", "--area", "x", "--refs", mid, "the top")
+	live, _ := emitCapture(t, "--type", "handoff", "--area", "x", "a live position")
+	unknown := mintID(t)
+
+	events := readLog(t)
+	p, x := splitHandoffRefs(events, []string{concluded, old, deep, live, unknown})
+	lines := handoffReport(events, p, x)
+	if len(lines) != 4 {
+		t.Fatalf("report = %q, want one line each for the concluded, replaced-by-live and replaced-by-retired parents and the unknown id", lines)
+	}
+	for _, banned := range []string{
+		"kept", "stored", "written", "appended", "saved", "recorded",
+		"stays live", "stay live", "remains live", "will be", "beside", "afterwards", "after this",
+	} {
+		for _, l := range lines {
+			if strings.Contains(l, banned) {
+				t.Errorf("the pre-append line %q says %q, which is not true if the append then fails", l, banned)
+			}
+		}
+	}
+}
+
 // TestEmitHandoffClockSkew is C20: a parent whose id sorts above the minted one
 // cannot be retired (the fold retires only what sorts below the handoff that
 // names it). It gets the skew warning, the `replaces` line lists only the parents
 // that were retired, and when every parent is above the line is the root form,
-// never `replaces` with an empty list.
+// never `replaces` with an empty list. The warning says only that this handoff does
+// not retire the parent, and that the parent is live only when the fold including
+// the new event shows it (it may have been concluded or superseded meanwhile).
 func TestEmitHandoffClockSkew(t *testing.T) {
 	future := func(t *testing.T) string {
 		t.Helper()
@@ -307,8 +378,14 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 			Area: "x", TS: time.Now().UTC().Format(time.RFC3339), Body: "a position written by a clock that ran ahead",
 		}))
 	}
-	skew := func(fut string) string {
-		return "⚠ " + fut + " sorts after this handoff (clock moved back?), so it is not retired and stays live."
+	// skew is the warning for a parent above the minted id: it says this handoff
+	// does not retire it, and adds that it is live only when the fold shows it so.
+	skew := func(fut string, live bool) string {
+		w := "⚠ " + fut + " sorts after this handoff (clock moved back?), so this handoff does not retire it"
+		if live {
+			w += "; it is live in the log now"
+		}
+		return w + "."
 	}
 
 	t.Run("every parent above: the root form, the warning, and the parent stays live", func(t *testing.T) {
@@ -317,13 +394,17 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 		fut := future(t)
 		seedFuture(t, fut)
 
+		before := readLog(t)
 		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", fut, "continuing a position from the future")
 		newID := strings.TrimSuffix(stdout, "\n")
 		want := "→ " + key + " · " + d + "\n" +
 			"handoff " + newID + ": root; 1 other live position(s) on [" + d + "] stay live\n" +
-			skew(fut) + "\n"
+			skew(fut, true) + "\n"
 		if stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if n := assertStderrAgreesWithFold(t, stderr, before, readLog(t)); n != 2 {
+			t.Errorf("checked %d claims against the fold, want 2 (the root line and the warning)", n)
 		}
 		if strings.Contains(stderr, "replaces") {
 			t.Errorf("never `replaces` with an empty list: %q", stderr)
@@ -340,13 +421,17 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 		fut := future(t)
 		seedFuture(t, fut)
 
+		before := readLog(t)
 		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+fut, "both named")
 		newID := strings.TrimSuffix(stdout, "\n")
 		want := "→ " + key + " · " + d + "\n" +
 			"handoff " + newID + ": replaces " + p + "\n" +
-			skew(fut) + "\n"
+			skew(fut, true) + "\n"
 		if stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if n := assertStderrAgreesWithFold(t, stderr, before, readLog(t)); n != 2 {
+			t.Errorf("checked %d claims against the fold, want 2 (the replaces line and the warning)", n)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID, fut}) {
 			t.Errorf("stack = %v, want the new handoff and the future one [%s %s]", got, newID, fut)
@@ -355,7 +440,8 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 
 	// The report line for a position replaced by a handoff that is itself named must
 	// be true whichever way the clock went: it says what superseded the position and
-	// nothing about whether that handoff stays live, which only the minted id decides.
+	// nothing about that handoff's fate, which only the minted id decides. The
+	// warning that follows the append may call it live, because the fold shows it.
 	t.Run("a parent replaced by a named parent that sorts above: the report claims neither fate", func(t *testing.T) {
 		emitRepo(t)
 		d, key := currentWS(t), currentKey(t)
@@ -379,7 +465,7 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 		want := "ℹ " + p + " is no longer live (superseded by " + fut + "); naming it retires nothing more.\n" +
 			"→ " + key + " · " + d + "\n" +
 			"handoff " + newID + ": replaces " + p + "\n" +
-			skew(fut) + "\n"
+			skew(fut, true) + "\n"
 		if stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
@@ -387,11 +473,103 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := assertStderrAgreesWithFold(t, stderr, before, after); n != 2 {
-			t.Errorf("checked %d claims against the fold, want 2", n)
+		if n := assertStderrAgreesWithFold(t, stderr, before, after); n != 3 {
+			t.Errorf("checked %d claims against the fold, want 3 (the report line, the replaces line, the warning)", n)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID, fut}) {
 			t.Errorf("stack = %v, want the new handoff and the future one [%s %s]", got, newID, fut)
+		}
+	})
+
+	// The scenario the warning used to get wrong: a handoff written while the clock
+	// ran ahead, the clock corrected, the handoff concluded by a note, and then a new
+	// handoff names it. The new id sorts below the old one, so this handoff does not
+	// retire it, but it is NOT live: the warning may not say it is.
+	t.Run("a parent above that a note already concluded: no claim that it is live", func(t *testing.T) {
+		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
+		fut := future(t)
+		seedFuture(t, fut)
+		n, _ := emitCapture(t, "--type", "note", "--area", "x", "--conclude", fut, "closed out once the clock was right")
+		if got := resumeStack(t); len(got) != 0 {
+			t.Fatalf("setup: stack = %v, want the position concluded", got)
+		}
+
+		before := readLog(t)
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", fut, "work reopened from the concluded position")
+		newID := strings.TrimSuffix(stdout, "\n")
+		want := "ℹ " + fut + " is no longer live (concluded by " + n + "); naming it retires nothing more.\n" +
+			"→ " + key + " · " + d + "\n" +
+			"handoff " + newID + ": root\n" +
+			skew(fut, false) + "\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		for _, claim := range []string{"stays live", "is live", "stay live"} {
+			if strings.Contains(stderr, claim) {
+				t.Errorf("stderr claims %q about a position the fold shows concluded:\n%s", claim, stderr)
+			}
+		}
+		if n := assertStderrAgreesWithFold(t, stderr, before, readLog(t)); n != 3 {
+			t.Errorf("checked %d claims against the fold, want 3 (the report line, the root line, the warning)", n)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID}) {
+			t.Errorf("stack = %v, want only the new handoff [%s]", got, newID)
+		}
+	})
+
+	// A parent above that something else superseded before this handoff names it.
+	t.Run("a parent above that a handoff already superseded: no claim that it is live", func(t *testing.T) {
+		emitRepo(t)
+		d := currentWS(t)
+		// older sorts above the minted id by 1 hour; the superseder sorts above it by 2.
+		older, err := id.NewAt(time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		newer := future(t)
+		emitCapture(t, "--type", "note", "--area", "x", "seed the log")
+		ts := time.Now().UTC().Format(time.RFC3339)
+		appendRawLines(t,
+			mustMarshal(t, event.Event{ID: older, SchemaVersion: event.SchemaV2, Type: event.KindHandoff, Workstream: d, Area: "x", TS: ts, Body: "written by a clock that ran ahead"})+
+				mustMarshal(t, event.Event{ID: newer, SchemaVersion: event.SchemaV2, Type: event.KindHandoff, Workstream: d, Area: "x", Refs: []string{older}, TS: ts, Body: "replaces it, also from the future"}))
+
+		before := readLog(t)
+		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", older, "naming the superseded one")
+		newID := strings.TrimSuffix(stdout, "\n")
+		if got := stderrLines(stderr); got[len(got)-1] != skew(older, false) {
+			t.Errorf("last stderr line = %q, want %q (superseded, so no live claim)", got[len(got)-1], skew(older, false))
+		}
+		if n := assertStderrAgreesWithFold(t, stderr, before, readLog(t)); n < 2 {
+			t.Errorf("checked %d claims against the fold, want at least the report line and the warning:\n%s", n, stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{newID, newer}) {
+			t.Errorf("stack = %v, want the new handoff and the superseder [%s %s]", got, newID, newer)
+		}
+	})
+
+	// The log cannot be read after the append: the warning still says this handoff
+	// does not retire the parent (a fact of the ids), and says nothing about whether
+	// it is live, which nothing could have checked.
+	t.Run("an unreadable log after the append: the warning makes no liveness claim", func(t *testing.T) {
+		emitRepo(t)
+		fut := future(t)
+		seedFuture(t, fut)
+		appendRawLines(t, "this line is not an event\n")
+		hub, ws, err := resolveContext()
+		if err != nil {
+			t.Fatalf("resolveContext: %v", err)
+		}
+		newID, err := id.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, warnings := handoffEcho(event.NewStore(hub, ws.RepoKey), event.Event{ID: newID, Workstream: ws.ID}, []string{fut})
+		if want := "handoff " + newID + ": root"; line != want {
+			t.Errorf("line = %q, want the bare root form %q", line, want)
+		}
+		if want := []string{skew(fut, false)}; !reflect.DeepEqual(warnings, want) {
+			t.Errorf("warnings = %q, want %q", warnings, want)
 		}
 	})
 }
@@ -428,8 +606,8 @@ func TestEmitReportIsHealthLogged(t *testing.T) {
 		details = append(details, detail)
 	}
 	want := []string{
-		"ℹ " + p + " was already replaced by " + q + ", which stays live beside this handoff.",
-		"ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link.",
+		"ℹ " + p + " was already replaced by " + q + ", which is live in the log as read; naming it retires nothing more.",
+		"ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.",
 	}
 	if !reflect.DeepEqual(details, want) {
 		t.Errorf("health details = %q, want %q", details, want)
@@ -474,7 +652,7 @@ func TestEmitHealthWriteFailureIsSilent(t *testing.T) {
 	unknown := mintID(t)
 	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "one ref stale")
 	newID := strings.TrimSuffix(stdout, "\n")
-	want := "ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link.\n" +
+	want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.\n" +
 		"→ " + key + " · " + d + "\n" +
 		"handoff " + newID + ": replaces " + p + "\n"
 	if stderr != want {
@@ -613,8 +791,8 @@ func TestReportHelpersAgreeWithTheFold(t *testing.T) {
 	// element of P below the new id is retired by it, and nothing else is.
 	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", a+","+start, "folds both")
 	newID := strings.TrimSuffix(stdout, "\n")
-	// A is live and named, so it is retired by this handoff and not "beside" it:
-	// START's report line must not claim that A stays live.
+	// A is live and named, so this handoff retires it: START's report line says
+	// what superseded START and nothing about A's fate.
 	wantStderr := "ℹ " + start + " is no longer live (superseded by " + a + "); naming it retires nothing more.\n" +
 		"→ " + ws.RepoKey + " · " + ws.ID + "\n" +
 		"handoff " + newID + ": replaces " + ulidSorted(a, start) + "\n"
@@ -642,40 +820,49 @@ func TestReportHelpersAgreeWithTheFold(t *testing.T) {
 	}
 }
 
-// The claims a handoff's stderr makes about liveness, in the three forms that say
-// anything the fold can confirm. assertStderrAgreesWithFold checks each one.
+// The claims a handoff's stderr makes about the log, in the forms the fold can
+// confirm. assertStderrAgreesWithFold checks each one against the fold: the report
+// lines against the log as read, the echo and the warnings against the log with
+// the new event.
 var (
-	reportReplacedBeside = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) was already replaced by ([0-9A-Z]{26}), which stays live beside this handoff\.$`)
-	reportNoLongerLive   = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) is no longer live \((\w+) by ([0-9A-Z]{26})\); naming it retires nothing more\.$`)
-	echoReplaces         = regexp.MustCompile(`^handoff ([0-9A-Z]{26}): replaces ([0-9A-Z, ]+)$`)
+	reportReplacedLive = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) was already replaced by ([0-9A-Z]{26}), which is live in the log as read; naming it retires nothing more\.$`)
+	reportNoLongerLive = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) is no longer live \((\w+) by ([0-9A-Z]{26})\); naming it retires nothing more\.$`)
+	reportUnresolved   = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) is not in this project's log; in --refs it is an unresolved cross-link and retires nothing\.$`)
+	echoReplaces       = regexp.MustCompile(`^handoff ([0-9A-Z]{26}): replaces ([0-9A-Z, ]+)$`)
+	echoRoot           = regexp.MustCompile(`^handoff ([0-9A-Z]{26}): root(?:; (\d+) other live position\(s\) on \[(.+)\] stay live)?$`)
+	echoSkew           = regexp.MustCompile(`^⚠ ([0-9A-Z]{26}) sorts after this handoff \(clock moved back\?\), so this handoff does not retire it(; it is live in the log now)?\.$`)
 )
 
-// assertStderrAgreesWithFold confirms every liveness claim in an emit's stderr
-// against the fold of the log before the emit (what the report may speak of) and
-// after it (what the echo may speak of). It returns how many claims it checked, so
-// a caller can tell the helper was not vacuous.
+// assertStderrAgreesWithFold confirms every claim in an emit's stderr that the
+// fold can check, against the fold of the log before the emit (what the report may
+// speak of) and after it (what the echo and the warnings may speak of). A line
+// that says a position is live must be true of the fold; a line that does not say
+// so must not hide a live one. It returns how many claims it checked, so a caller
+// can tell the helper was not vacuous.
 func assertStderrAgreesWithFold(t *testing.T, stderr string, before, after []event.Event) (checked int) {
 	t.Helper()
 	pre, post := render.Fold(before), render.Fold(after)
-	live := func(p render.Projection, id string) bool {
-		for _, stack := range p.ResumeHandoffs {
-			for _, h := range stack {
-				if h.ID == id {
-					return true
-				}
+	live := func(p render.Projection, id string) bool { return isLive(p, id) }
+	held := func(events []event.Event, id string) bool {
+		for _, e := range events {
+			if e.ID == id {
+				return true
 			}
 		}
 		return false
 	}
 	for _, line := range stderrLines(stderr) {
-		if m := reportReplacedBeside.FindStringSubmatch(line); m != nil {
+		if m := reportReplacedLive.FindStringSubmatch(line); m != nil {
 			checked++
 			id, by := m[1], m[2]
 			if r := pre.Retired[id]; r.By != by || r.Verb != render.VerbSuperseded {
 				t.Errorf("%q: the fold read before the append has Retired[%s] = %+v", line, id, r)
 			}
-			if !live(post, by) {
-				t.Errorf("%q: %s is not live after the append, so it does not stay live beside the handoff", line, by)
+			if live(pre, id) || !live(pre, by) {
+				t.Errorf("%q: in the log as read %s must be retired and %s live", line, id, by)
+			}
+			if live(post, id) {
+				t.Errorf("%q: %s is live after the append, so naming it did retire something", line, id)
 			}
 		} else if m := reportNoLongerLive.FindStringSubmatch(line); m != nil {
 			checked++
@@ -685,6 +872,18 @@ func assertStderrAgreesWithFold(t *testing.T, stderr string, before, after []eve
 			}
 			if r := pre.Retired[id]; r.By != by || r.Verb != verb {
 				t.Errorf("%q: the fold read before the append has Retired[%s] = %+v", line, id, r)
+			}
+			if live(post, id) {
+				t.Errorf("%q: %s is live after the append, so naming it did retire something", line, id)
+			}
+		} else if m := reportUnresolved.FindStringSubmatch(line); m != nil {
+			checked++
+			id := m[1]
+			if held(before, id) {
+				t.Errorf("%q: the log as read holds %s", line, id)
+			}
+			if _, retired := post.Retired[id]; retired || live(post, id) {
+				t.Errorf("%q: after the append the fold retires or shows live %s, so naming it was not inert", line, id)
 			}
 		} else if m := echoReplaces.FindStringSubmatch(line); m != nil {
 			checked++
@@ -699,6 +898,32 @@ func assertStderrAgreesWithFold(t *testing.T, stderr string, before, after []eve
 					t.Errorf("%q: the fold does not retire %s", line, id)
 				}
 			}
+		} else if m := echoRoot.FindStringSubmatch(line); m != nil {
+			checked++
+			if !live(post, m[1]) {
+				t.Errorf("%q: the new handoff is not live after the append", line)
+			}
+			var ws string
+			for w, stack := range post.ResumeHandoffs {
+				for _, h := range stack {
+					if h.ID == m[1] {
+						ws = w
+					}
+				}
+			}
+			others := len(post.ResumeHandoffs[ws]) - 1
+			if m[2] == "" && others != 0 {
+				t.Errorf("%q: the bare root form, but the fold shows %d other live position(s) on [%s]", line, others, ws)
+			}
+			if m[2] != "" && (m[2] != strconv.Itoa(others) || m[3] != ws) {
+				t.Errorf("%q: the fold shows %d other live position(s) on [%s]", line, others, ws)
+			}
+		} else if m := echoSkew.FindStringSubmatch(line); m != nil {
+			checked++
+			id, claimsLive := m[1], m[2] != ""
+			if got := live(post, id); got != claimsLive {
+				t.Errorf("%q: the warning claims live = %v, the fold including the new event says %v", line, claimsLive, got)
+			}
 		}
 	}
 	return checked
@@ -708,8 +933,8 @@ func assertStderrAgreesWithFold(t *testing.T, stderr string, before, after []eve
 // tells it: each checkpoint names the previous position AND every handoff it
 // emitted earlier on the line. P, then Q refs P, then R refs P,Q, then S refs
 // P,Q,R. At each step the whole stderr is pinned, and the fold must agree with
-// every claim in it. The report must never say a position "stays live beside this
-// handoff" when this handoff is the one retiring it.
+// every claim in it. The report must never say a named position is live or stays
+// live when this handoff is the one retiring it.
 func TestEmitReportAlongARefsChain(t *testing.T) {
 	emitRepo(t)
 	hub, ws, err := resolveContext()
@@ -839,7 +1064,7 @@ func TestEmitReportsNothingAboutAnEventThatIsNotWritten(t *testing.T) {
 		// The report is true of the log as read whether or not the append lands, so
 		// it is printed; the echo is not, and neither is any health record.
 		lines := stderrLines(stderr)
-		wantReport := "ℹ " + unknown + " is not in this project's log; kept in refs as an unresolved cross-link."
+		wantReport := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing."
 		if len(lines) != 2 || lines[0] != wantReport || !strings.HasPrefix(lines[1], "emit: ") {
 			t.Errorf("stderr = %q, want the report line and then the append error", stderr)
 		}
