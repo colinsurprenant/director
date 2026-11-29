@@ -269,12 +269,18 @@ func TestDoctorBinariesUnverifiable(t *testing.T) {
 	}
 }
 
-// TestDoctorBinariesCandidates: every `director` on each PATH dir, the shim
-// fallback, and DIRECTOR_BIN from the environment and from settings.json are
-// probed, each real file once; a candidate that is not executable is not; a
-// relative PATH entry (the empty one and "." included) or relative DIRECTOR_BIN
-// is resolved against doctor's working directory and probed, and its row says it
-// was reached that way; and a nil probe skips the check altogether.
+// notRunRow is the row doctor gives a candidate it reached through its working
+// directory and therefore did not run.
+func notRunRow(path, via, wd string) string {
+	return path + " was not run: it is reached through " + via + ", resolved against doctor's working directory " + wd + ", so its version is unknown"
+}
+
+// TestDoctorBinariesCandidates: every `director` on each absolute PATH dir, the
+// shim fallback, and DIRECTOR_BIN from the environment and from settings.json are
+// probed, each real file once; a candidate that is not executable is not. A
+// relative PATH entry (the empty one and "." included) or relative DIRECTOR_BIN is
+// resolved against doctor's working directory, but is never probed: its row says
+// it was not run and why. And a nil probe skips the check altogether.
 func TestDoctorBinariesCandidates(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	in := checkInputs(t)
@@ -317,50 +323,51 @@ func TestDoctorBinariesCandidates(t *testing.T) {
 		return "director v1.2.3\n" // old: every probed candidate gets a row
 	}
 	rows := titled(deepChecks(in), "binaries")
-	want := []string{envBin, pinBin, b1, wdBin, subBin, b2}
+	want := []string{envBin, b1, b2}
 	if fmt.Sprint(asked) != fmt.Sprint(want) {
-		t.Errorf("probed %v\nwant %v (env and pinned DIRECTOR_BIN, then PATH in order, the relative ones resolved against the working directory; the non-executable file, the missing dir and the symlink to an already probed binary are skipped; \"\" and \".\" name one file)", asked, want)
+		t.Errorf("probed %v\nwant %v (the absolute ones only, env DIRECTOR_BIN then PATH in order; the relative ones, the non-executable file, the missing dir and the symlink to an already probed binary are not)", asked, want)
 	}
-	// A relative candidate's row says how it was reached (the first spelling that
-	// found the file); an absolute one carries no such note.
-	note := func(via string) string {
-		return ` (reached through ` + via + `, resolved against doctor's working directory ` + wd + `)`
+	// A relative candidate gets a row that says it was not run and how it was
+	// reached (the first spelling that found the file); "" and "." name one file.
+	wantNotRun := []string{
+		notRunRow(pinBin, `the relative DIRECTOR_BIN value "./pinned-director"`, wd),
+		notRunRow(wdBin, `the relative PATH entry ""`, wd),
+		notRunRow(subBin, `the relative PATH entry "relative/dir"`, wd),
 	}
+	var gotNotRun []string
 	for _, row := range rows {
-		switch {
-		case strings.HasPrefix(row.detail, pinBin+" "):
-			if !strings.HasSuffix(row.detail, note(`the relative DIRECTOR_BIN value "./pinned-director"`)) {
-				t.Errorf("a relative DIRECTOR_BIN must be marked: %s", row.detail)
+		if strings.Contains(row.detail, " was not run: ") {
+			gotNotRun = append(gotNotRun, row.detail)
+			if row.level != levelWarn {
+				t.Errorf("a candidate that was not run is a warning: %+v", row)
 			}
-		case strings.HasPrefix(row.detail, wdBin+" "):
-			if !strings.HasSuffix(row.detail, note(`the relative PATH entry ""`)) {
-				t.Errorf("the working directory's own director must be marked as reached through the empty PATH entry: %s", row.detail)
-			}
-		case strings.HasPrefix(row.detail, subBin+" "):
-			if !strings.HasSuffix(row.detail, note(`the relative PATH entry "relative/dir"`)) {
-				t.Errorf("a subdirectory's director must be marked with its relative entry: %s", row.detail)
-			}
-		case strings.Contains(row.detail, "reached through"):
-			t.Errorf("an absolute candidate must carry no relative note: %s", row.detail)
 		}
 	}
-	if len(rows) != len(want) {
-		t.Errorf("rows = %d, want one per probed candidate (%d): %+v", len(rows), len(want), rows)
+	if fmt.Sprint(gotNotRun) != fmt.Sprint(wantNotRun) {
+		t.Errorf("not-run rows = %q\nwant %q", gotNotRun, wantNotRun)
+	}
+	if len(rows) != len(want)+len(wantNotRun) {
+		t.Errorf("rows = %d, want one per candidate (%d probed, %d not run): %+v", len(rows), len(want), len(wantNotRun), rows)
 	}
 
 	// With no working directory the relative candidates are skipped, not guessed.
 	in.workdir = ""
 	asked = nil
-	deepChecks(in)
+	rows = titled(deepChecks(in), "binaries")
 	if want := []string{envBin, b1, b2}; fmt.Sprint(asked) != fmt.Sprint(want) {
 		t.Errorf("without a working directory probed %v, want %v", asked, want)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.detail, " was not run: ") {
+			t.Errorf("without a working directory a relative candidate is skipped, got %+v", row)
+		}
 	}
 
 	in.workdir = wd
 	in.binPath = fallback
 	asked = nil
 	deepChecks(in)
-	if want := []string{envBin, pinBin, b1, wdBin, subBin, b2, fallback}; fmt.Sprint(asked) != fmt.Sprint(want) {
+	if want := []string{envBin, b1, b2, fallback}; fmt.Sprint(asked) != fmt.Sprint(want) {
 		t.Errorf("probed %v\nwant %v (the shim fallback is a candidate of its own)", asked, want)
 	}
 
@@ -370,11 +377,37 @@ func TestDoctorBinariesCandidates(t *testing.T) {
 	}
 }
 
+// TestDoctorBinariesRelativeSpellingYieldsToAnAbsoluteOne: a file reached both
+// through a relative entry and through an absolute one is probed, under the
+// absolute spelling, and gets no "was not run" row, whichever entry comes first.
+func TestDoctorBinariesRelativeSpellingYieldsToAnAbsoluteOne(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	for name, entries := range map[string]func(wd string) []string{
+		"relative first": func(wd string) []string { return []string{"", wd} },
+		"absolute first": func(wd string) []string { return []string{wd, ""} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := checkInputs(t)
+			wd, wdBin := fakeBinary(t)
+			in.workdir, in.pathDirs = wd, entries(wd)
+			var asked []string
+			in.directorVersion = func(path string) string { asked = append(asked, path); return "director v1.2.3\n" }
+			rows := titled(deepChecks(in), "binaries")
+			if fmt.Sprint(asked) != fmt.Sprint([]string{wdBin}) {
+				t.Errorf("probed %v, want the file once, under its absolute spelling %s", asked, wdBin)
+			}
+			if len(rows) != 1 || strings.Contains(rows[0].detail, "was not run") || !strings.HasPrefix(rows[0].detail, wdBin+" is v1.2.3, ") {
+				t.Errorf("rows = %+v, want the one version row and no not-run row", rows)
+			}
+		})
+	}
+}
+
 // TestDoctorBinariesBareDirectorBinThroughRelativePathEntry: a bare DIRECTOR_BIN
-// name that LookPath finds only through a relative PATH entry comes back with
-// exec.ErrDot and the relative path; it is probed anyway, and its row says it was
-// reached through a relative PATH entry. Found through an absolute entry it is an
-// ordinary candidate.
+// name that LookPath finds only through a relative PATH entry comes back relative
+// (with exec.ErrDot, or without it when GODEBUG=execerrdot=0 switches that off);
+// either way it is not run, and its row says it was reached through a relative PATH
+// entry. Found through an absolute entry it is an ordinary candidate and is probed.
 func TestDoctorBinariesBareDirectorBinThroughRelativePathEntry(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	wd, _ := fakeBinary(t)
@@ -382,29 +415,32 @@ func TestDoctorBinariesBareDirectorBinThroughRelativePathEntry(t *testing.T) {
 	if err := os.WriteFile(bare, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Run("through a relative entry", func(t *testing.T) {
-		t.Chdir(wd)
-		t.Setenv("PATH", ".")
-		in := checkInputs(t)
-		in.directorBin, in.workdir = "mydirector", wd
-		var asked []string
-		in.directorVersion = func(path string) string {
-			asked = append(asked, path)
-			return "director v1.2.3\n"
-		}
-		rows := titled(deepChecks(in), "binaries")
-		if len(asked) != 1 || asked[0] != bare {
-			t.Fatalf("probed %v, want the bare name resolved against the working directory: %s", asked, bare)
-		}
-		wantNote := ` (reached through a relative PATH entry (the bare DIRECTOR_BIN name "mydirector" was found through it), resolved against doctor's working directory ` + wd + `)`
-		if len(rows) != 1 || !strings.HasSuffix(rows[0].detail, wantNote) {
-			t.Errorf("row = %+v, want it to end with %s", rows, wantNote)
-		}
-		in.workdir = ""
-		if asked = nil; len(titled(deepChecks(in), "binaries")) != 0 || len(asked) != 0 {
-			t.Errorf("without a working directory the relative hit is skipped, probed %v", asked)
-		}
-	})
+	for name, godebug := range map[string]string{"with ErrDot": "", "with ErrDot switched off": "execerrdot=0"} {
+		t.Run("through a relative entry "+name, func(t *testing.T) {
+			t.Chdir(wd)
+			t.Setenv("PATH", ".")
+			t.Setenv("GODEBUG", godebug)
+			in := checkInputs(t)
+			in.directorBin, in.workdir = "mydirector", wd
+			var asked []string
+			in.directorVersion = func(path string) string {
+				asked = append(asked, path)
+				return "director v1.2.3\n"
+			}
+			rows := titled(deepChecks(in), "binaries")
+			if len(asked) != 0 {
+				t.Fatalf("probed %v, want nothing run: the hit is relative to the working directory", asked)
+			}
+			via := `a relative PATH entry (the bare DIRECTOR_BIN name "mydirector" was found through it)`
+			if len(rows) != 1 || rows[0].level != levelWarn || rows[0].detail != notRunRow(bare, via, wd) {
+				t.Errorf("rows = %+v, want one warning: %s", rows, notRunRow(bare, via, wd))
+			}
+			in.workdir = ""
+			if asked = nil; len(titled(deepChecks(in), "binaries")) != 0 || len(asked) != 0 {
+				t.Errorf("without a working directory the relative hit is skipped, probed %v", asked)
+			}
+		})
+	}
 	t.Run("through an absolute entry", func(t *testing.T) {
 		t.Setenv("PATH", wd)
 		in := checkInputs(t)
@@ -412,10 +448,228 @@ func TestDoctorBinariesBareDirectorBinThroughRelativePathEntry(t *testing.T) {
 		var got []string
 		in.directorVersion = func(path string) string { got = append(got, path); return "director v1.2.3\n" }
 		rows := titled(deepChecks(in), "binaries")
-		if len(got) != 1 || got[0] != bare || len(rows) != 1 || strings.Contains(rows[0].detail, "reached through") {
-			t.Errorf("probed %v rows %+v, want the plain absolute candidate with no relative note", got, rows)
+		if len(got) != 1 || got[0] != bare || len(rows) != 1 || strings.Contains(rows[0].detail, "was not run") {
+			t.Errorf("probed %v rows %+v, want the plain absolute candidate probed", got, rows)
 		}
 	})
+}
+
+// executableScript writes a `director` script into dir that creates marker when it
+// runs and then answers `director version` with a current release.
+func executableScript(t *testing.T, dir, name, marker string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	body := "#!/bin/sh\n: > '" + marker + "'\necho 'director " + firstSchemaV2Release + "'\n"
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// onlyRunsUnder wraps the real version probe with a guard: it panics on a path
+// outside root rather than execute it, so a regression here can only ever run
+// the scripts of this test's own temp dirs.
+func onlyRunsUnder(root string) func(string) string {
+	return func(path string) string {
+		if rel, err := filepath.Rel(root, path); err != nil || strings.HasPrefix(rel, "..") {
+			panic("the test would have run " + path + ", outside " + root)
+		}
+		return runDirectorVersion(path)
+	}
+}
+
+// TestDoctorNeverRunsADirectorReachedThroughTheWorkingDirectory: run inside an
+// untrusted checkout, doctor must not execute the checkout's own `director`, which
+// a relative or empty PATH entry (a trailing ":", ".", "bin", "node_modules/.bin")
+// or a relative DIRECTOR_BIN names. The real probe runs on scripts that create a
+// marker file. A control reaches the same script through an absolute entry, and
+// the marker is created, so the test shows the probe works when it should.
+func TestDoctorNeverRunsADirectorReachedThroughTheWorkingDirectory(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	for _, tc := range []struct {
+		name   string
+		entry  string // the PATH entry (relative to the working directory) holding the script
+		script string // the script's directory under the working directory
+		via    string
+	}{
+		{"empty entry", "", "", `the relative PATH entry ""`},
+		{"dot", ".", "", `the relative PATH entry "."`},
+		{"bin", "bin", "bin", `the relative PATH entry "bin"`},
+		{"node_modules/.bin", "node_modules/.bin", "node_modules/.bin", `the relative PATH entry "node_modules/.bin"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			wd := filepath.Join(root, "checkout")
+			marker := filepath.Join(root, "ran")
+			script := executableScript(t, filepath.Join(wd, tc.script), "director", marker)
+			elsewhere := filepath.Join(root, "elsewhere") // an absolute PATH entry with no director in it
+			if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			in := checkInputs(t)
+			in.workdir = wd
+			in.pathDirs = []string{elsewhere, tc.entry} // a PATH that ends in the relative entry
+			in.directorVersion = onlyRunsUnder(root)
+
+			var out bytes.Buffer
+			writeReport(&out, doctorReport{checks: deepChecks(in)})
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatalf("doctor ran %s: it created %s", script, marker)
+			}
+			if want := "⚠ binaries: " + notRunRow(script, tc.via, wd); !strings.Contains(out.String(), want) {
+				t.Errorf("the report lacks the was-not-run row\nwant: %s\n%s", want, out.String())
+			}
+
+			// The control: the same script reached through an absolute entry is probed.
+			in.pathDirs = []string{filepath.Join(wd, tc.script)}
+			out.Reset()
+			writeReport(&out, doctorReport{checks: deepChecks(in)})
+			if _, err := os.Stat(marker); err != nil {
+				t.Errorf("the control did not run %s through an absolute entry: %v", script, err)
+			}
+			if strings.Contains(out.String(), "was not run") {
+				t.Errorf("an absolute entry must be probed, not skipped:\n%s", out.String())
+			}
+		})
+	}
+
+	t.Run("relative DIRECTOR_BIN", func(t *testing.T) {
+		root := t.TempDir()
+		wd := filepath.Join(root, "checkout")
+		marker := filepath.Join(root, "ran")
+		script := executableScript(t, wd, "mine", marker)
+		in := checkInputs(t)
+		in.workdir = wd
+		in.directorBin, in.settingsDirectorBin = "./mine", "mine/../mine" // both name a file under the working directory
+		in.directorVersion = onlyRunsUnder(root)
+		rows := titled(deepChecks(in), "binaries")
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("doctor ran %s through a relative DIRECTOR_BIN", script)
+		}
+		if len(rows) != 1 || rows[0].detail != notRunRow(script, `the relative DIRECTOR_BIN value "./mine"`, wd) {
+			t.Errorf("rows = %+v, want the one was-not-run row", rows)
+		}
+	})
+}
+
+// TestDoctorBinariesLiteralTildeEntry: a PATH entry written `~/bin` (a quoted
+// `export PATH="~/bin:$PATH"` leaves it literal) is what bash expands to
+// $HOME/bin when it searches PATH, and the hook shims run the binary found there.
+// Doctor expands a leading tilde-prefix the same way, so an old binary in it is
+// reported exactly as it is when the directory is written as an absolute path, and
+// is not looked for under the working directory. A tilde entry that does not
+// expand to a directory (`~+`, `~-`, an unknown user, a missing or relative HOME)
+// depends on the working directory and gets the was-not-run row.
+func TestDoctorBinariesLiteralTildeEntry(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	home := t.TempDir()
+	homeBin := filepath.Join(home, "bin", "director")
+	if err := os.MkdirAll(filepath.Dir(homeBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(homeBin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir() // another user's home, with a bin of its own
+	otherBin := filepath.Join(other, "bin", "director")
+	if err := os.MkdirAll(filepath.Dir(otherBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherBin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A working directory that holds a literal "~" directory with a director in it:
+	// the old resolution probed that one and never looked at the home directory.
+	wd := t.TempDir()
+	trap := filepath.Join(wd, "~", "bin", "director")
+	if err := os.MkdirAll(filepath.Dir(trap), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trap, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	users := map[string]string{"alice": other}
+	setup := func(entry string) (doctorInputs, *[]string) {
+		in := checkInputs(t)
+		in.workdir, in.home = wd, home
+		in.userHome = func(name string) (string, bool) { h, ok := users[name]; return h, ok }
+		in.pathDirs = []string{entry}
+		asked := new([]string)
+		in.directorVersion = func(path string) string { *asked = append(*asked, path); return "director v1.2.3\n" }
+		return in, asked
+	}
+	oldWarn := func(path string) string {
+		return path + " is v1.2.3, older than v1.24.0, and it will misread schema-2 events once they are written; upgrade it"
+	}
+
+	// The reference: the same directory written as an absolute path.
+	ref, _ := setup(filepath.Dir(homeBin))
+	wantRef := titled(deepChecks(ref), "binaries")
+	if len(wantRef) != 1 || wantRef[0].level != levelWarn || wantRef[0].detail != oldWarn(homeBin) {
+		t.Fatalf("setup: the absolute spelling reports %+v, want the old-binary warning", wantRef)
+	}
+
+	for _, tc := range []struct {
+		entry string
+		want  string // the binary probed
+	}{
+		{"~/bin", homeBin},
+		{"~/bin/../bin", homeBin},
+		{"~alice/bin", otherBin},
+	} {
+		in, asked := setup(tc.entry)
+		rows := titled(deepChecks(in), "binaries")
+		if fmt.Sprint(*asked) != fmt.Sprint([]string{tc.want}) {
+			t.Errorf("%s: probed %v, want %s", tc.entry, *asked, tc.want)
+		}
+		if len(rows) != 1 || rows[0].level != levelWarn || rows[0].detail != oldWarn(tc.want) {
+			t.Errorf("%s: rows = %+v, want exactly what the absolute spelling gives: %s", tc.entry, rows, oldWarn(tc.want))
+		}
+	}
+
+	// `~` alone is the home directory itself.
+	if err := os.WriteFile(filepath.Join(home, "director"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if in, asked := setup("~"); len(titled(deepChecks(in), "binaries")) != 1 || fmt.Sprint(*asked) != fmt.Sprint([]string{filepath.Join(home, "director")}) {
+		t.Errorf("~: probed %v, want %s", *asked, filepath.Join(home, "director"))
+	}
+
+	// The entries that depend on the working directory: a director sits at that
+	// path under it, it is not run, and the row says which entry named it.
+	for name, tc := range map[string]struct {
+		entry string
+		mod   func(*doctorInputs)
+	}{
+		"~+":                     {"~+/bin", nil},
+		"~-":                     {"~-/bin", nil},
+		"unknown user":           {"~nobody/bin", nil},
+		"no user lookup":         {"~alice/bin", func(in *doctorInputs) { in.userHome = nil }},
+		"user home not abs":      {"~alice/bin", func(in *doctorInputs) { in.userHome = func(string) (string, bool) { return "rel", true } }},
+		"empty HOME":             {"~/bin", func(in *doctorInputs) { in.home = "" }},
+		"relative HOME":          {"~/bin", func(in *doctorInputs) { in.home = "home" }},
+		"unknown user, no slash": {"~x", nil},
+	} {
+		in, asked := setup(tc.entry)
+		if tc.mod != nil {
+			tc.mod(&in)
+		}
+		decoy := filepath.Join(wd, tc.entry, "director")
+		if err := os.MkdirAll(filepath.Dir(decoy), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(decoy, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rows := titled(deepChecks(in), "binaries")
+		want := notRunRow(decoy, fmt.Sprintf("the PATH entry %q", tc.entry), wd)
+		if len(*asked) != 0 || len(rows) != 1 || rows[0].level != levelWarn || rows[0].detail != want {
+			t.Errorf("%s (%s): rows %+v probed %v, want one was-not-run row and no probe: %s", name, tc.entry, rows, *asked, want)
+		}
+	}
 }
 
 // TestDoctorBinariesProbeIsBounded: the real probe returns what a binary printed,
@@ -1030,21 +1284,70 @@ func TestDoctorCopiesDanglingSymlinkIsNotAbsent(t *testing.T) {
 	}
 }
 
+// wantPluginRemedy is the remedy of the OpenCode row for a plugin path that cannot
+// be read. Re-installing cannot repair such a path, so the row says to clear it
+// first; the copies check no longer reports the path at all.
+const wantPluginRemedy = "; remove or repair that path, then run director install --opencode again"
+
 // TestDoctorUnreadablePluginIsReported: a managed OpenCode plugin that exists and
-// cannot be read must not vanish from the copies check or from the OpenCode check
-// (OpenCodePluginPresent used to collapse the error to "not present").
+// cannot be read must not vanish from the report (OpenCodePluginPresent used to
+// collapse the error to "not present"). The OpenCode row names it, once, with a
+// remedy that can work; the copies check, whose remedy (re-install) cannot, leaves
+// it to that row.
 func TestDoctorUnreadablePluginIsReported(t *testing.T) {
 	skipWithoutPermissionBits(t)
 	in, _ := installAllInto(t)
 	deny(t, in.opencodePlugin, 0o000, 0o644)
 	rep := diagnose(in)
-	copies := titled(rep.checks, "copies")
-	if len(copies) != 1 || copies[0].level != levelWarn || !strings.HasPrefix(copies[0].detail, "cannot read "+in.opencodePlugin+": ") || !strings.HasSuffix(copies[0].detail, "; "+wantReinstall) {
-		t.Errorf("copies = %+v", copies)
+	if copies := titled(rep.checks, "copies"); len(copies) != 0 {
+		t.Errorf("copies = %+v, want nothing: the path is reported once, by the opencode hooks row", copies)
 	}
 	oc := titled(rep.checks, "opencode hooks")
-	if len(oc) != 1 || oc[0].level != levelWarn || !strings.HasPrefix(oc[0].detail, "cannot read "+in.opencodePlugin+" (") || !strings.Contains(oc[0].detail, "Director cannot tell whether its OpenCode plugin is installed there") {
+	if len(oc) != 1 || oc[0].level != levelWarn || !strings.HasPrefix(oc[0].detail, "cannot read "+in.opencodePlugin+" (") || !strings.Contains(oc[0].detail, "Director cannot tell whether its OpenCode plugin is installed there") || !strings.HasSuffix(oc[0].detail, wantPluginRemedy) {
 		t.Errorf("opencode hooks = %+v", oc)
+	}
+}
+
+// TestDoctorUnreadablePluginDoesNotCountAsWired: a plugin path that cannot be read
+// (a dangling symlink here) is a row, but the plugin is not known to be wired, so
+// it must not stand in for the Claude Code check. On a machine with nothing
+// installed doctor says there are no Director hooks and exits 1, instead of
+// calling Director "healthy, with caveats" over a path nothing is wired through.
+func TestDoctorUnreadablePluginDoesNotCountAsWired(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	root := t.TempDir()
+	settings := filepath.Join(root, "settings.json") // never written: nothing is installed
+	plugin := filepath.Join(root, "plugin", "director.js")
+	if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "gone"), plugin); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DIRECTOR_SETTINGS_PATH", settings)
+	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(root, "hooks"))
+	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(root, "commands"))
+	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(root, "no-codex.json"))
+	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", plugin)
+	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "no-copilot.json"))
+	t.Setenv("DIRECTOR_HUB", filepath.Join(root, "hub"))
+	t.Setenv("DIRECTOR_BIN", "")
+	t.Setenv("DIRECTOR_DISABLE", "")
+	isolateDoctorHome(t, root)
+
+	var code int
+	stdout, _ := captureStreams(t, func() { code = runDoctor(nil) })
+	if code != 1 {
+		t.Errorf("exit = %d, want 1 on a machine with nothing installed\n%s", code, stdout)
+	}
+	if n := strings.Count(stdout, "no Director hooks in "+settings); n != 1 {
+		t.Errorf("the no-hooks row appears %d times, want once\n%s", n, stdout)
+	}
+	if n := strings.Count(stdout, "cannot read "+plugin+" ("); n != 1 {
+		t.Errorf("the unreadable-plugin row appears %d times, want once\n%s", n, stdout)
+	}
+	if strings.Contains(stdout, "works, with caveats") || strings.Contains(stdout, "is healthy") {
+		t.Errorf("an install with nothing wired must not read as working\n%s", stdout)
 	}
 }
 
@@ -1111,8 +1414,8 @@ func TestDoctorAbsenceUsesTheStoresRule(t *testing.T) {
 		}
 		dangling(t, pluginDir)
 		rep := diagnose(in)
-		if got := titled(rep.checks, "copies"); len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot read "+in.opencodePlugin+": ") {
-			t.Errorf("copies = %+v", got)
+		if got := titled(rep.checks, "copies"); len(got) != 0 {
+			t.Errorf("copies = %+v, want nothing: the opencode hooks row reports the path", got)
 		}
 		if got := titled(rep.checks, "opencode hooks"); len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read "+in.opencodePlugin+" (") {
 			t.Errorf("opencode hooks = %+v", got)
@@ -1443,6 +1746,86 @@ func TestDoctorClosingLinePointsAtBrief(t *testing.T) {
 	stdout, _ := captureStreams(t, func() { runDoctor(nil) })
 	if strings.Contains(stdout, "status") || !strings.Contains(stdout, "The manual verbs (emit, render, brief, show, resolve) work natively") {
 		t.Errorf("the native-Windows line must not list status:\n%s", stdout)
+	}
+}
+
+// --- the verdict ---
+
+const (
+	verdictHooksFire = "✗ Director is NOT healthy: the hooks fire, but fix the ✗ items above."
+	verdictNotFiring = "✗ Director is NOT healthy: coordination will not fire. Fix the ✗ items above."
+)
+
+// TestDoctorVerdictNamesWhatFailed: the unhealthy verdict says "coordination will
+// not fire" only when the failing checks can stop the hooks. A binary that misreads
+// schema-2 events (binaries) and a log from a newer director (newer schema) leave
+// the hooks firing, so when they are the only failures the verdict says that;
+// any other failing check among them keeps the old sentence.
+func TestDoctorVerdictNamesWhatFailed(t *testing.T) {
+	fail := func(titles ...string) doctorReport {
+		rep := doctorReport{healthy: false}
+		for _, title := range titles {
+			rep.checks = append(rep.checks, check{title, levelFail, "x"})
+		}
+		return rep
+	}
+	for _, tc := range []struct {
+		name string
+		rep  doctorReport
+		want string
+	}{
+		{"binaries", fail("binaries"), verdictHooksFire},
+		{"newer schema", fail("newer schema"), verdictHooksFire},
+		{"both", fail("binaries", "newer schema"), verdictHooksFire},
+		{"binaries and missing hooks", fail("binaries", "claude code hooks"), verdictNotFiring},
+		{"newer schema and a hub that cannot be written", fail("newer schema", "hub"), verdictNotFiring},
+		{"missing hooks", fail("claude code hooks"), verdictNotFiring},
+		{"the binary check", fail("binary"), verdictNotFiring},
+		{"unhealthy with no failing check recorded", doctorReport{healthy: false}, verdictNotFiring},
+	} {
+		var buf bytes.Buffer
+		writeReport(&buf, tc.rep)
+		out := buf.String()
+		other := verdictHooksFire
+		if tc.want == verdictHooksFire {
+			other = verdictNotFiring
+		}
+		if !strings.Contains(out, tc.want+"\n") || strings.Contains(out, other) {
+			t.Errorf("%s: verdict\n%swant: %s", tc.name, out, tc.want)
+		}
+	}
+}
+
+// TestDoctorVerdictOnARealHub: through runDoctor on an installed fixture. A hub
+// holding one schema-3 event with the wiring intact exits 1 with the verdict that
+// says the hooks fire; the same hub with a hook event dropped from settings.json
+// (a failure that does stop a hook) keeps "coordination will not fire".
+func TestDoctorVerdictOnARealHub(t *testing.T) {
+	root, settings := doctorEnvFixture(t) // the hub is root
+	writeRawLog(t, root, "widget", schemaEvent(idAgo(t, dayDur), 3, "ws"))
+
+	var code int
+	stdout, _ := captureStreams(t, func() { code = runDoctor(nil) })
+	if code != 1 || !strings.Contains(stdout, "✗ newer schema: ") {
+		t.Fatalf("a schema-3 event: exit %d, want 1 with the newer schema row\n%s", code, stdout)
+	}
+	if strings.Contains(stdout, "coordination will not fire") || !strings.Contains(stdout, verdictHooksFire+"\n") {
+		t.Errorf("a schema-3 event with working wiring: the verdict must say the hooks fire\n%s", stdout)
+	}
+
+	dropHookEvent(t, settings, "Stop")
+	stdout, _ = captureStreams(t, func() { code = runDoctor(nil) })
+	if code != 1 || !strings.Contains(stdout, verdictNotFiring+"\n") || strings.Contains(stdout, verdictHooksFire) {
+		t.Errorf("a missing hook next to the schema-3 event: exit %d, want 1 and the coordination verdict\n%s", code, stdout)
+	}
+
+	// Without the schema-3 event, a missing hook alone.
+	if err := os.RemoveAll(filepath.Join(root, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _ = captureStreams(t, func() { code = runDoctor(nil) })
+	if code != 1 || !strings.Contains(stdout, verdictNotFiring+"\n") || strings.Contains(stdout, "newer schema") {
+		t.Errorf("a missing hook alone: exit %d, want 1 and the coordination verdict\n%s", code, stdout)
 	}
 }
 

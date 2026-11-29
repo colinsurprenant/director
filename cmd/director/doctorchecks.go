@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -64,6 +65,14 @@ const (
 	maxListedIDs = 5
 )
 
+// The titles of the two checks whose failure does not stop the hooks from firing:
+// a binary that misreads schema-2 events, and a log from a newer director.
+// writeReport keys its verdict on them (hooksFireDespiteFailures).
+const (
+	binariesCheckTitle    = "binaries"
+	newerSchemaCheckTitle = "newer schema"
+)
+
 // versionProbeTimeout bounds `<bin> version`; a wedged binary must not hang
 // doctor. A var so a test can shorten it.
 var versionProbeTimeout = 2 * time.Second
@@ -81,7 +90,18 @@ var (
 	doctorLookDirector                     = func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil }
 	doctorOpenCodeVersion                  = runOpenCodeVersion
 	doctorCodexExecpolicy execpolicyRunner = runCodexExecpolicyCheck
+	doctorUserHome                         = lookupUserHome
 )
+
+// lookupUserHome is the home directory of the named user, for a `~name` PATH
+// entry. It reads the user database and runs nothing.
+func lookupUserHome(name string) (string, bool) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return "", false
+	}
+	return u.HomeDir, true
+}
 
 // maxProbeOutput caps what the version probe keeps of a binary's stdout.
 const maxProbeOutput = 64 << 10
@@ -385,21 +405,25 @@ func versionLess(a, b [3]int) bool {
 // found it.
 type binaryCandidate struct {
 	path string
-	// via says how a candidate named relative to a directory was reached, as the
-	// phrase the row quotes (`the relative PATH entry "."`); "" for an absolute one.
+	// via says how a candidate that depends on doctor's working directory was
+	// reached, as the phrase the row quotes (`the relative PATH entry "."`); "" for
+	// one that does not. A candidate with a via is never executed (binariesChecks).
 	via string
 }
 
 // binaryCandidates lists the director executables a session could run: the
 // DIRECTOR_BIN of the environment and the one pinned in settings.json, every
-// `director` on a PATH directory, and the shim fallback. A relative PATH entry,
-// the empty one and "." included, and a relative DIRECTOR_BIN path name the
-// working directory of whatever process looks `director` up, so they are
-// resolved against doctor's own (in.workdir) and flagged on the candidate: a
-// hook resolves them against its own directory, but they are what a shell
-// started where doctor runs would run. Without a working directory they are
-// skipped, not guessed. A path is listed once (by its resolved file), under the
-// spelling that came first.
+// `director` on a PATH directory, and the shim fallback. A relative PATH entry
+// (the empty one and "." included), a PATH entry that begins with a tilde bash
+// would not expand to an absolute directory (resolvePathEntry), and a relative
+// DIRECTOR_BIN path name the working directory of whatever process looks
+// `director` up, so they are resolved against doctor's own (in.workdir) and flagged
+// on the candidate with a via: a hook resolves them against its own directory,
+// but they are what a shell started where doctor runs would run. Without a
+// working directory they are skipped, not guessed. A path is listed once (by its
+// resolved file), under the spelling that came first, except that an absolute
+// spelling replaces a flagged one: the file is then reached without the working
+// directory, and its version can be asked for.
 func binaryCandidates(in doctorInputs) []binaryCandidate {
 	var cands []binaryCandidate
 	for _, v := range []string{in.directorBin, in.settingsDirectorBin} {
@@ -413,27 +437,29 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 			case in.workdir != "":
 				cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, v), via: fmt.Sprintf("the relative DIRECTOR_BIN value %q", v)})
 			}
-		} else if p, err := exec.LookPath(v); err == nil {
-			cands = append(cands, binaryCandidate{path: p})
-		} else if errors.Is(err, exec.ErrDot) && in.workdir != "" {
-			// Found through a relative PATH entry: LookPath hands back the relative
-			// path along with ErrDot, so probe it anyway, resolved like the entries.
-			cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, p), via: fmt.Sprintf("a relative PATH entry (the bare DIRECTOR_BIN name %q was found through it)", v)})
+		} else if p, err := exec.LookPath(v); err == nil || errors.Is(err, exec.ErrDot) {
+			// A hit through a relative PATH entry is relative, and LookPath says so with
+			// ErrDot, or does not at all when GODEBUG=execerrdot=0 switches that off. So
+			// it is the path that decides, not the error.
+			switch {
+			case filepath.IsAbs(p):
+				cands = append(cands, binaryCandidate{path: p})
+			case in.workdir != "":
+				cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, p), via: fmt.Sprintf("a relative PATH entry (the bare DIRECTOR_BIN name %q was found through it)", v)})
+			}
 		}
 	}
-	for _, dir := range in.pathDirs {
-		if filepath.IsAbs(dir) {
-			cands = append(cands, binaryCandidate{path: filepath.Join(dir, "director")})
+	for _, entry := range in.pathDirs {
+		dir, via, ok := in.resolvePathEntry(entry)
+		if !ok {
 			continue
 		}
-		if in.workdir != "" {
-			cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, dir, "director"), via: fmt.Sprintf("the relative PATH entry %q", dir)})
-		}
+		cands = append(cands, binaryCandidate{path: filepath.Join(dir, "director"), via: via})
 	}
 	if in.binPath != "" {
 		cands = append(cands, binaryCandidate{path: in.binPath})
 	}
-	seen := map[string]bool{}
+	byReal := map[string]int{}
 	var out []binaryCandidate
 	for _, c := range cands {
 		if !isExecutable(c.path) {
@@ -443,13 +469,69 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 		if r, err := filepath.EvalSymlinks(c.path); err == nil {
 			real = r
 		}
-		if seen[real] {
+		if i, dup := byReal[real]; dup {
+			if out[i].via != "" && c.via == "" {
+				out[i] = c
+			}
 			continue
 		}
-		seen[real] = true
+		byReal[real] = len(out)
 		out = append(out, c)
 	}
 	return out
+}
+
+// resolvePathEntry says which directory a PATH entry names, the way a shell
+// started where doctor runs would take it. An absolute entry is itself. A leading
+// tilde-prefix is expanded as bash does when it searches PATH, so a literal `~/bin`
+// (what a quoted `export PATH="~/bin:$PATH"` leaves) is the home directory's bin:
+// `~` and `~/rest` use in.home, and `~name/rest` the home of that user (in.userHome),
+// each only when it is an absolute path. Anything else is relative to the working
+// directory, and comes back joined onto it with a via that names it: a relative
+// entry, the empty one and "." included, and a tilde entry that does not expand
+// (`~+` and `~-` are the shell's own directories, an unknown user, or no usable
+// home). ok is false for such an entry when doctor has no working directory.
+func (in doctorInputs) resolvePathEntry(entry string) (dir, via string, ok bool) {
+	if filepath.IsAbs(entry) {
+		return entry, "", true
+	}
+	if strings.HasPrefix(entry, "~") {
+		if dir, ok := in.expandTilde(entry); ok {
+			return dir, "", true
+		}
+		via = fmt.Sprintf("the PATH entry %q", entry)
+	} else {
+		via = fmt.Sprintf("the relative PATH entry %q", entry)
+	}
+	if in.workdir == "" {
+		return "", "", false
+	}
+	return filepath.Join(in.workdir, entry), via, true
+}
+
+// expandTilde expands the tilde-prefix of entry, which is everything up to the
+// first slash. It reports false for a prefix bash would leave alone or expand to
+// something that depends on the working directory.
+func (in doctorInputs) expandTilde(entry string) (string, bool) {
+	prefix, rest := entry, ""
+	if i := strings.IndexByte(entry, '/'); i >= 0 {
+		prefix, rest = entry[:i], entry[i:]
+	}
+	var home string
+	switch name := prefix[1:]; name {
+	case "":
+		home = in.home
+	case "+", "-": // $PWD and $OLDPWD
+		return "", false
+	default:
+		if in.userHome != nil {
+			home, _ = in.userHome(name)
+		}
+	}
+	if !filepath.IsAbs(home) {
+		return "", false
+	}
+	return filepath.Join(home, rest), true
 }
 
 // binariesChecks probes each candidate with `<bin> version` and reports the ones
@@ -457,7 +539,10 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 // number cannot be judged (a warning, see parseDirectorVersion) and a release
 // older than firstSchemaV2Release (a failure when the hub already holds a
 // schema-2 event, a warning before). Nothing is reported for a release at or past
-// firstSchemaV2Release. A nil probe skips the check.
+// firstSchemaV2Release. A candidate reached through doctor's working directory is
+// never run: the directory may be an untrusted checkout, and the file its relative
+// PATH entry names is the checkout's own. It is a warning that says so. A nil
+// probe skips the check.
 func binariesChecks(in doctorInputs, hubHasV2 bool) []check {
 	if in.directorVersion == nil {
 		return nil
@@ -465,6 +550,11 @@ func binariesChecks(in doctorInputs, hubHasV2 bool) []check {
 	first, firstNums, _ := parseDirectorVersion("director " + firstSchemaV2Release)
 	var out []check
 	for _, c := range binaryCandidates(in) {
+		if c.via != "" {
+			out = append(out, check{binariesCheckTitle, levelWarn, fmt.Sprintf(
+				"%s was not run: it is reached through %s, resolved against doctor's working directory %s, so its version is unknown", c.path, c.via, in.workdir)})
+			continue
+		}
 		raw := in.directorVersion(c.path)
 		version, nums, ok := parseDirectorVersion(raw)
 		var msg string
@@ -482,10 +572,7 @@ func binariesChecks(in doctorInputs, hubHasV2 bool) []check {
 		default:
 			continue
 		}
-		if c.via != "" {
-			msg += fmt.Sprintf(" (reached through %s, resolved against doctor's working directory %s)", c.via, in.workdir)
-		}
-		out = append(out, check{"binaries", level, msg})
+		out = append(out, check{binariesCheckTitle, level, msg})
 	}
 	return out
 }
@@ -557,7 +644,7 @@ func newerSchemaChecks(scan []projectSchema) []check {
 		if p.newer == 0 {
 			continue
 		}
-		out = append(out, check{"newer schema", levelFail, fmt.Sprintf(
+		out = append(out, check{newerSchemaCheckTitle, levelFail, fmt.Sprintf(
 			"%s holds %d event(s) from a newer director (schema ≥3): upgrade director", p.key, p.newer)})
 	}
 	return out
@@ -594,13 +681,12 @@ func copiesChecks(in doctorInputs) []check {
 		out = append(out, add(install.OpenCodeCommandFiles(in.opencodeCommandsDir))...)
 	}
 	// Only a plugin that carries Director's marker is Director's copy; a foreign
-	// director.js in OpenCode's plugin dir is not ours to compare.
+	// director.js in OpenCode's plugin dir is not ours to compare. A plugin path
+	// that exists and cannot be read is not reported here: re-installing cannot
+	// repair it, and the opencode hooks check names it once, with the remedy that
+	// can (opencodeHooksCheck).
 	if in.opencodePlugin != "" && in.hooksDir != "" {
-		present, perr := install.OpenCodePluginPresent(in.opencodePlugin)
-		switch {
-		case perr != nil:
-			out = append(out, check{"copies", levelWarn, fmt.Sprintf("cannot read %s: %v; %s", in.opencodePlugin, perr, reinstallRemedy)})
-		case present:
+		if present, perr := install.OpenCodePluginPresent(in.opencodePlugin); perr == nil && present {
 			f, err := install.OpenCodePluginFile(in.opencodePlugin, in.hooksDir)
 			out = append(out, add([]install.File{f}, err)...)
 		}

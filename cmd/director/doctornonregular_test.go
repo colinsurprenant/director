@@ -99,9 +99,10 @@ func TestDoctorRefusesAFIFOWhereItReads(t *testing.T) {
 		if len(oc) != 1 || oc[0].level != levelWarn || !strings.HasPrefix(oc[0].detail, "cannot read "+in.opencodePlugin+" (") || !strings.Contains(oc[0].detail, in.opencodePlugin+" is not a regular file (p") {
 			t.Errorf("opencode hooks = %+v, want a warning that names %s and says it is not a regular file", oc, in.opencodePlugin)
 		}
-		copies := titled(rep.checks, "copies")
-		if len(copies) != 1 || copies[0].level != levelWarn || !strings.HasPrefix(copies[0].detail, "cannot read "+in.opencodePlugin+": ") {
-			t.Errorf("copies = %+v, want the plugin reported there too", copies)
+		// The copies check leaves the path to the opencode hooks row, so it is
+		// reported once.
+		if copies := titled(rep.checks, "copies"); len(copies) != 0 {
+			t.Errorf("copies = %+v, want nothing: the opencode hooks row already reports the path", copies)
 		}
 	})
 }
@@ -158,7 +159,7 @@ func TestDoctorReadsThePluginThroughTheBound(t *testing.T) {
 	if err := os.WriteFile(pluginPath, []byte(near), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c, ok := opencodeHooksCheck(in)
+	c, ok, _ := opencodeHooksCheck(in)
 	if !ok || c.level != levelOK {
 		t.Fatalf("a plugin with the baked path inside the bound: %+v, want ok", c)
 	}
@@ -166,7 +167,7 @@ func TestDoctorReadsThePluginThroughTheBound(t *testing.T) {
 	if err := os.WriteFile(pluginPath, []byte(far), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c, ok = opencodeHooksCheck(in)
+	c, ok, _ = opencodeHooksCheck(in)
 	if !ok || c.level != levelFail || !strings.Contains(c.detail, "bakes a fallback path that is not the current") {
 		t.Errorf("a plugin with the baked path past the bound: %+v, want the check to have read only the bound and found no baked path", c)
 	}

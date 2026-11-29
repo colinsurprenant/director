@@ -65,6 +65,25 @@ func (r doctorReport) hasDisabled() bool {
 	return false
 }
 
+// hooksFireDespiteFailures reports whether the report has a failing check and
+// every failing check is one that leaves the hooks firing: the binaries check (an
+// old binary that misreads schema-2 events) and the newer schema check (a log from
+// a newer director). The closing line says "coordination will not fire" for any
+// other failing check, so one such check among them keeps that sentence.
+func (r doctorReport) hooksFireDespiteFailures() bool {
+	failed := false
+	for _, c := range r.checks {
+		if c.level != levelFail {
+			continue
+		}
+		if c.title != binariesCheckTitle && c.title != newerSchemaCheckTitle {
+			return false
+		}
+		failed = true
+	}
+	return failed
+}
+
 func (r doctorReport) hasWarn() bool {
 	for _, c := range r.checks {
 		if c.level == levelWarn {
@@ -107,6 +126,10 @@ type doctorInputs struct {
 	codexSkillsDir      string                   // ~/.agents/skills: the installed Codex and Copilot skills
 	opencodeCommandsDir string                   // ~/.config/opencode/command: the installed OpenCode commands
 	now                 func() time.Time         // the wall clock; nil is time.Now
+
+	// What a PATH entry that begins with a tilde expands to (resolvePathEntry).
+	home     string                           // $HOME, used only when it is absolute
+	userHome func(name string) (string, bool) // the home directory of the named user; nil expands no `~name` entry
 }
 
 // runDoctor is the CLI wrapper: resolve the environment, diagnose, print, and
@@ -240,6 +263,8 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		settingsDirectorBin:     settingsBin,
 		pathDirs:                doctorPathDirs(),
 		workdir:                 workdir,
+		home:                    os.Getenv("HOME"),
+		userHome:                doctorUserHome,
 		directorVersion:         doctorDirectorVersion,
 		commandsDir:             commandsDir,
 		codexSkillsDir:          codexSkillsDir,
@@ -262,13 +287,15 @@ func diagnose(in doctorInputs) doctorReport {
 	// would hide a broken file) while another agent IS wired. A machine with no
 	// target at all keeps the CC fail as its "run director install" guidance;
 	// without this gate an OpenCode- or Codex-only install (documented as
-	// standalone) would deterministically exit unhealthy.
+	// standalone) would deterministically exit unhealthy. An OpenCode plugin path
+	// that cannot be read still gets its row (opencodeShown) but is not wired, so it
+	// does not stand in for the Claude Code check.
 	codexCheck, codexPresent := codexHooksCheck(in)
-	opencodeCheck, opencodePresent := opencodeHooksCheck(in)
+	opencodeCheck, opencodeShown, opencodeWired := opencodeHooksCheck(in)
 	copilotCheck, copilotPresent := copilotHooksCheck(in)
 	claudePresent := install.ManagedEntriesPresent(in.settingsPath, in.hooksDir)
 	claudeAbsent := !claudePresent && install.SettingsParseError(in.settingsPath) == nil
-	if !claudeAbsent || (!codexPresent && !opencodePresent && !copilotPresent) {
+	if !claudeAbsent || (!codexPresent && !opencodeWired && !copilotPresent) {
 		r.checks = append(r.checks, claudeHooksCheck(in))
 	}
 	if codexPresent {
@@ -277,7 +304,7 @@ func diagnose(in doctorInputs) doctorReport {
 			r.checks = append(r.checks, c)
 		}
 	}
-	if opencodePresent {
+	if opencodeShown {
 		r.checks = append(r.checks, opencodeCheck)
 	}
 	if copilotPresent {
@@ -538,7 +565,12 @@ func copilotDocumentDrift(path string) string {
 //
 // The plugin's SHAPE is checked first, because nothing downstream matters when
 // the host refuses to load it: see opencodePluginShapeFailure.
-func opencodeHooksCheck(in doctorInputs) (check, bool) {
+//
+// It returns the row, whether to show it, and whether OpenCode counts as wired.
+// The two differ for a plugin path that exists and cannot be read: its row is
+// always shown, but the plugin is not known to be wired, so it must not stand in
+// for the Claude Code check (diagnose).
+func opencodeHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	// One bounded read of a regular file serves the presence test and the text the
 	// checks below look at: nothing is read twice, and a file that is not a regular
 	// file is refused before it is opened (a FIFO there must not hang doctor).
@@ -546,15 +578,16 @@ func opencodeHooksCheck(in doctorInputs) (check, bool) {
 	if perr != nil {
 		// A plugin file that exists and cannot be read must not vanish from the
 		// report: whether it is Director's, and whether OpenCode can load it, is
-		// unknown.
+		// unknown. Re-installing cannot repair it, so the remedy is to clear the path
+		// first.
 		return check{"opencode hooks", levelWarn, fmt.Sprintf(
-			"cannot read %s (%v): Director cannot tell whether its OpenCode plugin is installed there or whether OpenCode can load it", in.opencodePlugin, perr)}, true
+			"cannot read %s (%v): Director cannot tell whether its OpenCode plugin is installed there or whether OpenCode can load it; remove or repair that path, then run director install --opencode again", in.opencodePlugin, perr)}, true, false
 	}
 	if !present {
-		return check{}, false
+		return check{}, false, false
 	}
 	if msg := opencodePluginShapeFailure(in, data, nil); msg != "" {
-		return check{"opencode hooks", levelFail, msg}, true
+		return check{"opencode hooks", levelFail, msg}, true, true
 	}
 	baked := false
 	if lit, err := json.Marshal(in.binPath); err == nil {
@@ -568,13 +601,13 @@ func opencodeHooksCheck(in doctorInputs) (check, bool) {
 	symlinkOK := isExecutable(in.binPath)
 	switch {
 	case envBin || pathHit || (baked && symlinkOK):
-		return check{"opencode hooks", levelOK, fmt.Sprintf("plugin present at %s", in.opencodePlugin)}, true
+		return check{"opencode hooks", levelOK, fmt.Sprintf("plugin present at %s", in.opencodePlugin)}, true, true
 	case !baked:
 		return check{"opencode hooks", levelFail, fmt.Sprintf(
-			"plugin at %s bakes a fallback path that is not the current %s (hooks dir moved, or the file is untemplated) — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true
+			"plugin at %s bakes a fallback path that is not the current %s (hooks dir moved, or the file is untemplated) — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true, true
 	default:
 		return check{"opencode hooks", levelFail, fmt.Sprintf(
-			"plugin present at %s but its binary ladder resolves nothing: no DIRECTOR_BIN in the environment (a settings.json env pin does NOT reach the OpenCode server), `director` not on PATH, and the fallback %s is missing — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true
+			"plugin present at %s but its binary ladder resolves nothing: no DIRECTOR_BIN in the environment (a settings.json env pin does NOT reach the OpenCode server), `director` not on PATH, and the fallback %s is missing — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true, true
 	}
 }
 
@@ -699,6 +732,8 @@ func writeReport(w io.Writer, rep doctorReport) {
 	}
 	fmt.Fprintln(w)
 	switch {
+	case !rep.healthy && rep.hooksFireDespiteFailures():
+		fmt.Fprintln(w, "✗ Director is NOT healthy: the hooks fire, but fix the ✗ items above.")
 	case !rep.healthy:
 		fmt.Fprintln(w, "✗ Director is NOT healthy: coordination will not fire. Fix the ✗ items above.")
 	case rep.hasDisabled():
