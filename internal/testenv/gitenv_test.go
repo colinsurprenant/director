@@ -32,19 +32,20 @@ var gitRedirects = []string{
 	"GIT_EXEC_PATH", "GIT_ATTR_SOURCE", "GIT_NO_REPLACE_OBJECTS",
 }
 
-// withoutGit is the environment with every GIT_ variable removed and HOME moved,
-// for the commands that build or inspect the decoy: they must not be steered by
-// what the test itself exports.
+// withoutGit is the environment with every GIT_ variable removed and both of
+// git's per-user configuration roots (HOME and XDG_CONFIG_HOME) moved, for the
+// commands that build or inspect the decoy: they must not be steered by what the
+// test itself exports, nor run a hook the caller's own git configuration names.
 func withoutGit(home string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if isGitVar(name) || name == "HOME" {
+		if isGitVar(name) || name == "HOME" || name == "XDG_CONFIG_HOME" {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "HOME="+home, "LC_ALL=C")
+	return append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "LC_ALL=C")
 }
 
 // runGit runs git the way the repository's tests run it (exec.Command, the
