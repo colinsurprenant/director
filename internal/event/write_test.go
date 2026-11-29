@@ -111,6 +111,69 @@ func TestPrepareEmitThenCommitEmit(t *testing.T) {
 	}
 }
 
+// TestCheckEmitParamsJudgesWhatPrepareEmitJudges: the probe the CLI runs before it
+// has a log gives the verdict PrepareEmit gives for every param the caller
+// supplies, for each kind, and a valid param passes with nothing touched. The
+// errors of PrepareEmit and CommitEmit carry no verb prefix, so the CLI that
+// prints them names the verb once.
+func TestCheckEmitParamsJudgesWhatPrepareEmitJudges(t *testing.T) {
+	big := strings.Repeat("z", MaxBodyBytes+1)
+	cases := []struct {
+		name    string
+		p       EmitParams
+		wantErr string
+	}{
+		{"a valid note", EmitParams{Type: KindNote, Area: "api", Body: "FYI"}, ""},
+		{"a valid open-item", EmitParams{Type: KindOpenItem, Risk: RiskEscalate, Body: "TBD"}, ""},
+		{"a body exactly at the cap", EmitParams{Type: KindNote, Body: strings.Repeat("z", MaxBodyBytes)}, ""},
+		{"an unknown type", EmitParams{Type: "bogus", Body: "x"}, `event: unknown type "bogus"`},
+		{"a risk on a note", EmitParams{Type: KindNote, Risk: RiskLow, Body: "x"}, `event: risk not allowed on type "note"`},
+		{"a risk on a handoff", EmitParams{Type: KindHandoff, Risk: RiskLow, Body: "x"}, `event: risk not allowed on type "handoff"`},
+		{"a bad risk value", EmitParams{Type: KindDecision, Risk: "maybe", Body: "x"}, `event: invalid risk "maybe"`},
+		{"an oversize body", EmitParams{Type: KindNote, Body: big}, "event: body is 65537 bytes, exceeds the 65536-byte cap"},
+		{"a malformed ref", EmitParams{Type: KindDecision, Refs: []string{"nope"}, Body: "x"}, `event: invalid ref "nope"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkErr := CheckEmitParams(tc.p)
+			_, prepErr := PrepareEmit(testWorkstream, tc.p)
+			if (checkErr == nil) != (prepErr == nil) {
+				t.Fatalf("CheckEmitParams = %v, PrepareEmit = %v; want the same verdict", checkErr, prepErr)
+			}
+			if tc.wantErr == "" {
+				if checkErr != nil {
+					t.Fatalf("CheckEmitParams = %v, want nil", checkErr)
+				}
+				return
+			}
+			if checkErr == nil || !strings.HasPrefix(checkErr.Error(), tc.wantErr) {
+				t.Errorf("CheckEmitParams = %v, want it to start %q", checkErr, tc.wantErr)
+			}
+			if prepErr == nil || prepErr.Error() != checkErr.Error() || strings.HasPrefix(prepErr.Error(), "emit:") {
+				t.Errorf("PrepareEmit = %v, want the same text as the probe's %v and no `emit:` prefix", prepErr, checkErr)
+			}
+		})
+	}
+
+	// PrepareEmit still judges the workstream it is given, which the probe cannot.
+	if _, err := PrepareEmit("not valid!", EmitParams{Type: KindNote, Body: "x"}); err == nil || !strings.HasPrefix(err.Error(), "event: invalid workstream") {
+		t.Errorf("PrepareEmit with a bad workstream = %v, want `event: invalid workstream ...`", err)
+	}
+
+	// CommitEmit returns the store's own error, with no prefix of its own.
+	store := NewStore(t.TempDir(), "commit-repo")
+	ev, err := PrepareEmit(testWorkstream, EmitParams{Type: KindNote, Body: "x"})
+	if err != nil {
+		t.Fatalf("PrepareEmit: %v", err)
+	}
+	if err := CommitEmit(store, ev); err != nil {
+		t.Fatalf("CommitEmit: %v", err)
+	}
+	if err := CommitEmit(store, ev); err == nil || !strings.HasPrefix(err.Error(), "store: refusing to append event") {
+		t.Errorf("CommitEmit of a reused id = %v, want `store: refusing to append event ...` with no `emit:` prefix", err)
+	}
+}
+
 // TestResolveClosesOpenItem emits an open-item then resolves it, asserting the
 // appended close-marker has the locked shape (§17).
 func TestResolveClosesOpenItem(t *testing.T) {

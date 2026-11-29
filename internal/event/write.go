@@ -104,15 +104,19 @@ func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
 	return ev, nil
 }
 
-// PrepareEmit is the first half of Emit: it mints the id and builds the event,
-// validated, without touching the log. A failure writes nothing and says nothing
-// else about the event, which does not exist.
-func PrepareEmit(workstreamID string, p EmitParams) (Event, error) {
-	newID, err := id.New()
-	if err != nil {
-		return Event{}, fmt.Errorf("emit: mint id: %w", err)
-	}
+// probeID and probeWorkstream stand in for the two fields CheckEmitParams does
+// not have yet: the all-zero ULID parses, and "probe" is a valid workstream name.
+const (
+	probeID         = "00000000000000000000000000"
+	probeWorkstream = "probe"
+)
 
+// newEmitEvent builds the event an emit of p stamps with newID on workstreamID:
+// every field that depends on the params and on nothing else, shared by the probe
+// and the real build so the two cannot disagree. An open-item starts open so the
+// fold can track its lifecycle and Resolve can later close it (§17); other kinds
+// leave status empty.
+func newEmitEvent(newID, workstreamID string, p EmitParams) Event {
 	ev := Event{
 		ID:            newID,
 		SchemaVersion: SchemaVersion,
@@ -125,26 +129,47 @@ func PrepareEmit(workstreamID string, p EmitParams) (Event, error) {
 		TS:            time.Now().UTC().Format(time.RFC3339),
 		Body:          p.Body,
 	}
-	// An open-item starts open so the fold can track its lifecycle and Resolve
-	// can later close it (§17). Other kinds leave status empty.
 	if p.Type == KindOpenItem {
 		ev.Status = StatusOpen
 	}
+	return ev
+}
 
+// CheckEmitParams reports whether p would build a valid event: it runs Validate
+// on the event p would make, with a placeholder id and workstream that are valid,
+// so it fails only for what the caller supplied (an unknown type, a risk where
+// none is allowed or a value that is not one, an oversize body, a malformed ref).
+// A caller that has the params before it has the log uses it to tell that misuse
+// from the failures PrepareEmit and CommitEmit can still report, which are the
+// system's: no id could be minted, or the log could not be written. It touches
+// nothing and mints nothing.
+func CheckEmitParams(p EmitParams) error {
+	return newEmitEvent(probeID, probeWorkstream, p).Validate()
+}
+
+// PrepareEmit is the first half of Emit: it mints the id and builds the event,
+// validated, without touching the log. A failure writes nothing and says nothing
+// else about the event, which does not exist. Its errors carry no verb prefix:
+// the caller that prints them names the verb once.
+func PrepareEmit(workstreamID string, p EmitParams) (Event, error) {
+	newID, err := id.New()
+	if err != nil {
+		return Event{}, fmt.Errorf("mint id: %w", err)
+	}
+
+	ev := newEmitEvent(newID, workstreamID, p)
 	if err := ev.Validate(); err != nil {
-		return Event{}, fmt.Errorf("emit: %w", err)
+		return Event{}, err
 	}
 	return ev, nil
 }
 
 // CommitEmit is the second half of Emit: it appends an event PrepareEmit built.
 // The store re-validates and refuses a reused id or an oversized line, so this
-// can still fail; only a nil return means the event is in the log.
+// can still fail; only a nil return means the event is in the log. The store's
+// error is returned as it is, with no verb prefix of its own.
 func CommitEmit(store *Store, ev Event) error {
-	if err := store.Append(ev); err != nil {
-		return fmt.Errorf("emit: %w", err)
-	}
-	return nil
+	return store.Append(ev)
 }
 
 // Resolve closes an open-item by appending a close-marker that refs target. Per

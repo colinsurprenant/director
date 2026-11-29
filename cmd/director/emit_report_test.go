@@ -576,14 +576,19 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 
 // TestEmitReportIsHealthLogged: each line of the report, and the skew warning, is
 // also written to the hook health log under the event `emit`, as an ok=true record
-// whose detail is the line. The record is in the form ParseHealthLine reads, and
-// doctor's mutes count (which reads only SessionStart lines) ignores it.
+// whose detail is the line followed by ` [project=<repo-key> id=<ULID of the new
+// event>]`, so a count of the records can be split by project and traced to the
+// event. The record is in the form ParseHealthLine reads, and doctor's mutes count
+// (which reads only SessionStart lines) ignores it.
 func TestEmitReportIsHealthLogged(t *testing.T) {
 	emitRepo(t)
+	key := currentKey(t)
+	tail := func(newID string) string { return " [project=" + key + " id=" + newID + "]" }
 	p, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the position")
 	q, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", p, "a replacement")
 	unknown := mintID(t)
-	emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "stale parent, unknown id")
+	stale, _ := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "stale parent, unknown id")
+	stale = strings.TrimSuffix(stale, "\n")
 
 	hub, _, err := resolveContext()
 	if err != nil {
@@ -606,8 +611,8 @@ func TestEmitReportIsHealthLogged(t *testing.T) {
 		details = append(details, detail)
 	}
 	want := []string{
-		"ℹ " + p + " was already replaced by " + q + ", which is live in the log as read; naming it retires nothing more.",
-		"ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.",
+		"ℹ " + p + " was already replaced by " + q + ", which is live in the log as read; naming it retires nothing more." + tail(stale),
+		"ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing." + tail(stale),
 	}
 	if !reflect.DeepEqual(details, want) {
 		t.Errorf("health details = %q, want %q", details, want)
@@ -621,15 +626,16 @@ func TestEmitReportIsHealthLogged(t *testing.T) {
 	// The notice of a ref-less handoff over a log that cannot be read is a report
 	// line too.
 	appendRawLines(t, "this line is not an event\n")
-	_, stderr := emitOut(t, "--type", "handoff", "--area", "x", "a ref-less handoff")
+	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "a ref-less handoff")
+	refless := strings.TrimSuffix(stdout, "\n")
 	notice := stderrLines(stderr)[0]
 	if !strings.HasPrefix(notice, "ℹ this project's log could not be read (") {
 		t.Fatalf("first stderr line = %q, want the unreadable-log notice", notice)
 	}
 	raw, _ = os.ReadFile(path)
 	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	if _, _, detail, ok := hook.ParseHealthLine(lines[len(lines)-1]); !ok || detail != notice {
-		t.Errorf("the last health record = %q, want the notice %q", lines[len(lines)-1], notice)
+	if _, _, detail, ok := hook.ParseHealthLine(lines[len(lines)-1]); !ok || detail != notice+tail(refless) {
+		t.Errorf("the last health record = %q, want the notice %q and the project and id", lines[len(lines)-1], notice)
 	}
 }
 
@@ -1019,10 +1025,10 @@ func TestEmitReportsNothingAboutAnEventThatIsNotWritten(t *testing.T) {
 		stdout, stderr := captureStreams(t, func() {
 			code = runEmit([]string{"--type", "handoff", "--area", "x", "--risk", "low", "--refs", pos + "," + mintID(t), "a risk is not allowed on a handoff"})
 		})
-		if code != 1 || stdout != "" {
-			t.Fatalf("exit = %d, stdout = %q; want 1 and no ULID\nstderr: %s", code, stdout, stderr)
+		if code != 2 || stdout != "" {
+			t.Fatalf("exit = %d, stdout = %q; want 2 (misuse) and no ULID\nstderr: %s", code, stdout, stderr)
 		}
-		if lines := stderrLines(stderr); len(lines) != 1 || !strings.HasPrefix(lines[0], "emit: ") || !strings.Contains(lines[0], "risk not allowed on type") {
+		if lines := stderrLines(stderr); len(lines) != 1 || !strings.HasPrefix(lines[0], "emit: event: ") || !strings.Contains(lines[0], "risk not allowed on type") {
 			t.Errorf("stderr = %q, want the validation error and nothing else (no report line for an event that does not exist)", stderr)
 		}
 		if got := healthLogText(t); got != healthBefore {
@@ -1065,8 +1071,8 @@ func TestEmitReportsNothingAboutAnEventThatIsNotWritten(t *testing.T) {
 		// it is printed; the echo is not, and neither is any health record.
 		lines := stderrLines(stderr)
 		wantReport := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing."
-		if len(lines) != 2 || lines[0] != wantReport || !strings.HasPrefix(lines[1], "emit: ") {
-			t.Errorf("stderr = %q, want the report line and then the append error", stderr)
+		if len(lines) != 2 || lines[0] != wantReport || !strings.HasPrefix(lines[1], "emit: store: ") || strings.Count(lines[1], "emit:") != 1 {
+			t.Errorf("stderr = %q, want the report line and then the append error under one `emit:` prefix", stderr)
 		}
 		if got := healthLogText(t); got != healthBefore {
 			t.Errorf("the health log changed on an append failure:\nbefore: %q\nafter:  %q", healthBefore, got)

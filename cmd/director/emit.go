@@ -14,6 +14,15 @@ import (
 	"github.com/colinsurprenant/director/internal/render"
 )
 
+// stdinWhitespaceRoom is how much whitespace a stdin body may carry around its
+// text beyond the store's cap (a heredoc's newline, indentation, blank lines);
+// stdinReadLimit is the read bound: the cap, that room, and one byte whose
+// presence says the input did not end inside the room.
+const (
+	stdinWhitespaceRoom = 4096
+	stdinReadLimit      = event.MaxBodyBytes + stdinWhitespaceRoom + 1
+)
+
 // runEmit is the model-facing write path: it derives the workstream, builds the
 // event from flags + body, and appends it (§5.3). It prints the new event's ULID
 // to stdout so the model can copy it into a later resolve (§15.6), and echoes the
@@ -22,7 +31,12 @@ import (
 //
 // The order is the contract, because every line printed or logged around the
 // append is only as true as the point it is written at:
-//  1. parse the flags and refuse malformed input (exit 2);
+//  1. parse the flags and refuse malformed input (exit 2): a flag value that is
+//     itself a flag, and an event the flags and body could never make, checked on
+//     a probe with a placeholder id and workstream. Misuse exits 2 and a fault of
+//     the system (the log cannot be read or written, no id can be minted) exits
+//     1, each with one `emit:` prefix; they are told apart by where they happen,
+//     never by reading an error string;
 //  2. read the log where the write needs it, derive the workstream, apply the
 //     guards and refusals (exit 2 or 1): nothing is written, printed or logged;
 //  3. build the event and validate it: a failure prints its error and nothing else,
@@ -33,9 +47,10 @@ import (
 //     has the rule);
 //  5. append;
 //  6. only then print the ULID, the echo and the notices that claim the append
-//     happened, and write the health-log records. A claim there that a position
-//     is live is read from the fold including the new event. A failed append
-//     leaves nothing in the health log about the event.
+//     happened, and write the health-log records, each carrying the project and
+//     the new event's ULID. A claim there that a position is live is read from
+//     the fold including the new event. A failed append leaves nothing in the
+//     health log about the event.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
 	var typ, area, risk, to, refs, conclude, workstream string
@@ -49,6 +64,10 @@ func runEmit(args []string) int {
 	fs.Var(&onceValue{name: "conclude", dst: &conclude, list: true}, "conclude", "note only: handoff ULIDs this note concludes (each a live position); it retires exactly those.")
 	fs.Var(&onceValue{name: "workstream", dst: &workstream}, "workstream", "the workstream this event belongs to (default: this checkout's). Required on a handoff whose --refs belong to another workstream.")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := flagAsValue(fs); err != nil {
+		failf("emit: %v\n", err)
 		return 2
 	}
 	// Go's flag parsing stops at the first non-flag, so a flag written after the
@@ -69,13 +88,20 @@ func runEmit(args []string) int {
 		// "- foo" stays a literal positional body. Stdin is the protocol's
 		// transport: a quoted heredoc reaches here verbatim, where a
 		// double-quoted argument has already had $VAR, backticks and $( )
-		// expanded by the shell. The read stops one byte past the store's
-		// cap so an endless producer is never buffered whole; the cap itself
-		// is judged on the trimmed body, exactly as the positional path is,
-		// so a heredoc's trailing newline does not shrink it.
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, event.MaxBodyBytes+1))
+		// expanded by the shell. The cap is judged on the trimmed body,
+		// exactly as the positional path is, so a heredoc's trailing newline
+		// does not shrink it; the read therefore goes stdinWhitespaceRoom
+		// bytes past the cap, so that trimming runs on the whole input and
+		// nothing is cut before it. It stops one byte beyond that, so an
+		// endless producer is never buffered whole, and an input that
+		// reaches that byte is refused: a cut body is never stored.
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, stdinReadLimit))
 		if err != nil {
 			failf("emit: read body from stdin: %v\n", err)
+			return 2
+		}
+		if len(raw) >= stdinReadLimit {
+			failf("emit: stdin exceeds %d bytes: a body is capped at %d bytes, with at most %d bytes of whitespace around it\n", stdinReadLimit-1, event.MaxBodyBytes, stdinWhitespaceRoom)
 			return 2
 		}
 		body = strings.TrimSpace(string(raw))
@@ -141,13 +167,28 @@ func runEmit(args []string) int {
 		}
 	}
 
+	// What the flags and the body would make must be a valid event, checked on a
+	// probe with a placeholder id and workstream: an unknown --type, a --risk
+	// where none is allowed or a value that is not one, an oversize positional
+	// body are misuse (exit 2). The failures PrepareEmit and CommitEmit can still
+	// report are the system's (exit 1), so the two are told apart by where they
+	// occur, never by reading an error string. The stored refs are --refs followed
+	// by --conclude, as below.
+	kind := event.Kind(typ)
+	params := event.EmitParams{Type: kind, Area: area, Risk: event.Risk(risk), AddressedTo: to, Body: body}
+	probe := params
+	probe.Refs = append(append([]string(nil), refList...), concludeList...)
+	if err := event.CheckEmitParams(probe); err != nil {
+		failf("emit: %v\n", err)
+		return 2
+	}
+
 	hub, ws, err := resolveContext()
 	if err != nil {
 		failf("emit: %v\n", err)
 		return 1
 	}
 	store := event.NewStore(hub, ws.RepoKey)
-	kind := event.Kind(typ)
 	d := ws.ID // this checkout's default workstream
 
 	// Which workstream the event lands on, and what the log must say first. Reads
@@ -223,15 +264,8 @@ func runEmit(args []string) int {
 	// the intent to the write site, where it can be checked. The two lists are
 	// disjoint here (vetNoteRefs refused a handoff in --refs and requires
 	// --conclude to name handoffs), so appending is the whole merge.
-	refList = append(refList, concludeList...)
-	ev, err := event.PrepareEmit(target, event.EmitParams{
-		Type:        kind,
-		Area:        area,
-		Risk:        event.Risk(risk),
-		AddressedTo: to,
-		Refs:        refList,
-		Body:        body,
-	})
+	params.Refs = append(refList, concludeList...)
+	ev, err := event.PrepareEmit(target, params)
 	if err != nil {
 		failf("emit: %v\n", err)
 		return 1
@@ -279,9 +313,18 @@ func runEmit(args []string) int {
 		fmt.Fprintf(os.Stderr, "concludes %s\n", ulidList(concludeList))
 	}
 	for _, l := range logged {
-		hook.LogHealthQuietly(hub, healthEventEmit, l)
+		hook.LogHealthQuietly(hub, healthEventEmit, healthDetail(l, ws.RepoKey, ev.ID))
 	}
 	return 0
+}
+
+// healthDetail is a health-log record's detail: the printed line, then the
+// project and the new event's ULID, so a count of the records can be split by
+// project and each traced to the event it came from. The tail is plain text
+// after the line, which ParseHealthLine returns whole and doctor, reading only
+// SessionStart records, never sees.
+func healthDetail(line, project, eventID string) string {
+	return fmt.Sprintf("%s [project=%s id=%s]", line, project, eventID)
 }
 
 // vetNoteRefs is the write-site gate for a note's refs, run BEFORE the append so
@@ -445,6 +488,38 @@ func misplacedFlag(fs *flag.FlagSet, tok string) string {
 	}
 	flagPart, _, _ := strings.Cut(tok, "=")
 	return flagPart
+}
+
+// flagAsValue refuses a string flag whose value is the next argument shifted
+// into its place: `--workstream "$W" --refs P -` with W empty and unquoted hands
+// "--refs" to --workstream as its value, and the rest of the line is read as a
+// body that never reaches stdin. A value is refused when it is one of fs's own
+// flags (with or without an =value), or one of the bare tokens a caller
+// cannot mean as a value: "-", "--", "-h", "-help" and "--help". Any other
+// leading dash is a value: a workstream or project name derived from a
+// repository whose name holds no letter or digit begins with one, and the
+// remedy lines tell the user to pass it. Boolean flags take no value and are
+// skipped. The error names the flag; the caller prefixes the command and exits 2.
+func flagAsValue(fs *flag.FlagSet) error {
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if err != nil {
+			return
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			return
+		}
+		v := f.Value.String()
+		switch v {
+		case "-", "--", "-h", "-help", "--help":
+		default:
+			if misplacedFlag(fs, v) == "" {
+				return
+			}
+		}
+		err = fmt.Errorf("--%s is missing its value: found %q, which is a flag, not a value (an empty shell variable lets the next argument take its place)", f.Name, v)
+	})
+	return err
 }
 
 // canonicalIDs splits a comma-separated flag value (--refs or --conclude, named

@@ -87,7 +87,7 @@ func renderOf(t *testing.T, stacks map[string][]string) renderJSON {
 }
 
 func TestAgeLine(t *testing.T) {
-	const tail = " have not moved for 30+ days while this project kept working; if finished, close each with /director:complete <workstream>)\n"
+	const tail = " have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n"
 	newest := idAt(t, 100)
 	m := manifestJSON{LastID: newest}
 

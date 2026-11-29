@@ -13,7 +13,7 @@
 // the brief must carry after the project's positions, newline-terminated, or
 // nothing when no position counts:
 //
-//	(K position(s) on [<ws>], [<ws>] have not moved for 30+ days while this project kept working; if finished, close each with /director:complete <workstream>)
+//	(K position(s) on [<ws>], [<ws>] have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)
 //
 // K counts positions; each workstream is named once, in ascending byte order. An
 // id that does not parse is skipped, and when the newest id does not parse there
@@ -113,7 +113,7 @@ func ageLine(render renderJSON, manifest manifestJSON) string {
 	for i, ws := range names {
 		names[i] = "[" + ws + "]"
 	}
-	return fmt.Sprintf("(%d position(s) on %s have not moved for 30+ days while this project kept working; if finished, close each with /director:complete <workstream>)\n",
+	return fmt.Sprintf("(%d position(s) on %s have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n",
 		k, strings.Join(names, ", "))
 }
 

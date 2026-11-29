@@ -30,7 +30,8 @@ import (
 
 // healthEventEmit is the event name of the health-log lines `director emit`
 // writes: the pre-append report, the notices and the clock-skew warning, each once
-// and only after the append succeeded, through hook.LogHealthQuietly.
+// and only after the append succeeded, through hook.LogHealthQuietly. Each record's
+// detail is the line plus the project and the new event's ULID (healthDetail).
 const healthEventEmit = "emit"
 
 // splitHandoffRefs splits refs (canonical ULIDs) into P, the ones that are

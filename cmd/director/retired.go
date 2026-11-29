@@ -33,6 +33,6 @@ func runRetiredPresence(verb string) int {
 // /director:complete copy passes --workstream), says where closing out went, and
 // does nothing, with exit 0.
 func runRetiredDone() int {
-	fmt.Fprintln(os.Stderr, "director done is retired: close out a finished workstream with /director:complete <workstream>")
+	fmt.Fprintln(os.Stderr, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness")
 	return 0
 }

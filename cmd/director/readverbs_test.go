@@ -238,8 +238,8 @@ func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
 	}{
 		{[]string{"register"}, "director register is retired: session presence is automatic now; nothing to do\n"},
 		{[]string{"heartbeat"}, "director heartbeat is retired: session presence is automatic now; nothing to do\n"},
-		{[]string{"done"}, "director done is retired: close out a finished workstream with /director:complete <workstream>\n"},
-		{[]string{"done", "--workstream", "some-sibling"}, "director done is retired: close out a finished workstream with /director:complete <workstream>\n"},
+		{[]string{"done"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
+		{[]string{"done", "--workstream", "some-sibling"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
 		{[]string{"register", "--bogus"}, "director register is retired: session presence is automatic now; nothing to do\n"},
 	}
 	for _, s := range stubs {

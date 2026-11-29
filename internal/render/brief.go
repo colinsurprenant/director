@@ -168,7 +168,7 @@ func staleLine(proj Projection, events []event.Event) string {
 	if k == 0 {
 		return ""
 	}
-	return fmt.Sprintf("(%d position(s) on %s have not moved for %d+ days while this project kept working; if finished, close each with /director:complete <workstream>)\n",
+	return fmt.Sprintf("(%d position(s) on %s have not moved for %d+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n",
 		k, strings.Join(names, ", "), int(StaleAfter/(24*time.Hour)))
 }
 

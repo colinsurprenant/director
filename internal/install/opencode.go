@@ -194,10 +194,10 @@ func opencodeInstallPresent() bool {
 	return opencodePluginManaged(pluginPath)
 }
 
-// opencodePluginManaged is the probe behind the uninstall gates, and it decides
-// as it did at b41c438: the whole file is read, and anything that stops that (a
-// missing file, a dangling symlink, a directory, a file that cannot be read)
-// reads as "no OpenCode install". It is deliberately NOT bounded: a gate that
+// opencodePluginManaged is the probe behind the uninstall gates: it reads the
+// whole file, and anything that stops that (a missing file, a dangling symlink, a
+// directory, a file that cannot be read) reads as "no OpenCode install". It is
+// deliberately NOT bounded: a gate that
 // answered "absent" for a managed plugin whose marker lies past a bound would let
 // another target's uninstall remove the fallback binary that plugin still uses.
 // Doctor, which reports on the install, uses the bounded OpenCodePluginPresent

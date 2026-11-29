@@ -226,10 +226,10 @@ func TestT1ConcurrencyZeroLoss(t *testing.T) {
 	}
 }
 
-// TestT3ResumeAcrossCompaction (§13 t3): a resumed session (fresh uuid)
-// re-derives the SAME workstream id, entries from before and after the
-// compaction boundary all survive, and the two sessions collapse to one
-// workstream in the brief.
+// TestT3ResumeAcrossCompaction (§13 t3): a run under a fresh session uuid finds
+// the SAME workstream id in .director/workstream-id (the CLI does not read the
+// uuid), entries from before and after the compaction boundary all survive on
+// that workstream, and the brief shows it with one position.
 func TestT3ResumeAcrossCompaction(t *testing.T) {
 	h := setup(t)
 	h.runUUID(t, "sess-A", "emit", "--type", "decision", "--area", "x", "--risk", "low", "before compaction")
@@ -261,8 +261,9 @@ func TestT3ResumeAcrossCompaction(t *testing.T) {
 		}
 	}
 
-	// The same assertion the cockpit used to make, through the brief: two session
-	// uuids, one workstream, one position, and both sessions' entries present.
+	// Through the brief: the two emits, run under different session uuids, are on
+	// one workstream; it shows one position (the handoff), and the decision from
+	// before the boundary is present.
 	out, code := h.run(t, "brief", "--project", "github.com-acme-widget")
 	if code != 0 {
 		t.Fatalf("brief exited %d", code)
@@ -288,8 +289,8 @@ func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
 	}{
 		{[]string{"register"}, "director register is retired: session presence is automatic now; nothing to do\n"},
 		{[]string{"heartbeat"}, "director heartbeat is retired: session presence is automatic now; nothing to do\n"},
-		{[]string{"done"}, "director done is retired: close out a finished workstream with /director:complete <workstream>\n"},
-		{[]string{"done", "--workstream", "some-dead-sibling"}, "director done is retired: close out a finished workstream with /director:complete <workstream>\n"},
+		{[]string{"done"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
+		{[]string{"done", "--workstream", "some-dead-sibling"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
 	} {
 		out, errOut, code, err := execBinStreams(h, "", "sess-1", c.args...)
 		if err != nil {

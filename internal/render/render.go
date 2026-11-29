@@ -118,8 +118,8 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 	fmt.Fprintf(&b, "# director render — %s\n", repoKey)
 	// A log written by a newer director folds by the nearest rules this build
 	// knows, so the view may be missing a rule only that binary has. Said right
-	// under the heading, and only when there is something to say: with none the
-	// digest is byte-identical to what it was.
+	// under the heading, and only when there is something to say: a log with no
+	// such event gets no such line.
 	if proj.NewerSchema > 0 {
 		fmt.Fprintf(&b, "⚠ %d event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n", proj.NewerSchema)
 	}

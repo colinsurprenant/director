@@ -253,15 +253,18 @@ F14 check (D, from §3.1-3.2): S = {(R,s),(R,t)}; C1 = {(t,N1)}; C2 = {(t,N2)}; 
    - `--workstream` must match the charset; otherwise exit 2: `emit: invalid --workstream "<W>": a workstream name uses only [A-Za-z0-9._-] and is not "." or ".."`.
    - `--workstream` passed but empty (an unset shell variable) exits 2: `emit: --workstream needs a name`. Detection is by `fs.Visit`, as `--conclude` does today (:73-77).
    - `--refs` passed but yielding no id (empty, or only commas and spaces) exits 2 on every event type: `emit: --refs needs at least one ULID`.
+   - A string flag whose value is one of the command's own flags (`--refs`, `-refs`, `--refs=x`), or `-`, `--`, `-h`, `-help` or `--help`, exits 2 with nothing written or printed beyond the error: `emit: --<flag> is missing its value: found "<value>", which is a flag, not a value (an empty shell variable lets the next argument take its place)`. `--workstream $W --refs P -` with W empty and unquoted used to make `--refs` the workstream. No other leading dash is refused, because a derived default can begin with one. The same check runs in `open-items` (`--workstream`, `--closeout`), `render --project` and `show --project`, with their own command name as the prefix.
+   - A stdin body is read up to the cap plus 4096 bytes plus one. An input that reaches that limit exits 2 (`emit: stdin exceeds <N> bytes: a body is capped at <cap> bytes, with at most 4096 bytes of whitespace around it`). Otherwise it is trimmed, and a trimmed body above the cap exits 2 (`emit: stdin body exceeds <cap> bytes`). A body is never cut: one at the cap after trimming is accepted whole, whatever whitespace surrounds it within the room.
+   - The event the flags and body would make is validated on a probe with a placeholder id and workstream (`event.CheckEmitParams`, which runs the unchanged `Validate`). A failure is misuse and exits 2 with one prefix, `emit: event: ...`: an unknown `--type`, `--risk` on a note or a handoff, a bad `--risk` value, an oversize positional body. The failures `event.PrepareEmit` and `event.CommitEmit` can still report are the system's and exit 1, also with one prefix (`emit: store: ...`): no id could be minted, a routed workstream name that does not validate, the log cannot be written. Neither function adds a verb prefix of its own.
 2. `resolveContext()` gives the hub, D (`ws.ID`) and the project.
 3. Read the log per the matrix below.
 4. **Newer-schema fail-closed** (exit 1, log unchanged) for the fail-closed rows: `emit: refused, nothing written: this project's log holds N event(s) from a newer director (schema ≥3); upgrade director before any write that replaces, concludes, supersedes, resolves or promotes.`
 5. Derive the workstream and run the handoff guards (below). A note runs `vetNoteRefs` with the two changes listed under "Other text and removals".
    - When the event would carry D and D is not a valid name (a character outside the charset, or `.` or `..`), exit 1: `emit: this checkout's default workstream id "<D>" (from .director/workstream-id) is not a valid workstream name (only [A-Za-z0-9._-], and not "." or ".."); pass --workstream <name>, or fix that file`. The check sits here because only the derivation says whether the event carries D.
-6. Build and validate the event (`event.PrepareEmit`); a failure prints only its error.
+6. Build and validate the event (`event.PrepareEmit`); a failure prints only its error, exit 1 (what the probe in step 1 could not catch).
 7. Pre-append report (stderr).
 8. Append (`event.CommitEmit`).
-9. stdout ULID, the echo, then the health-log records: the report lines, the notices and the skew warning.
+9. stdout ULID, the echo, then the health-log records: the report lines, the notices and the skew warning. Each record's detail is the line followed by ` [project=<repo-key> id=<ULID of the new event>]`, so a count of the records splits by project and traces to the event; `ParseHealthLine` returns it whole and doctor, which reads only SessionStart records, never sees it.
 
 **Log-read matrix:**
 
@@ -404,7 +407,8 @@ The verb has one flag today, `--workstream` (projection.go:175). It gains two, a
 - **Header** (:55): `# director brief — all projects`.
 - **Stack marker** (:101-103): `(N parallel positions on this workstream)`.
 - **Age line**, after a project's positions when K > 0:
-  `(K position(s) on [<ws>], [<ws>] … have not moved for 30+ days while this project kept working; if finished, close each with /director:complete <workstream>)`
+  `(K position(s) on [<ws>], [<ws>] … have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)`
+  - The command is named without a spelling because the harnesses install it under different ones: `/director:complete` in Claude Code, `$director-complete` in Codex and Copilot, `/director-complete` in OpenCode (internal/install/render.go:58, :71), and the brief's text is never rewritten per harness (sessionstart.go `commandNamesFor` rewrites only the protocol block). The `done` stub below uses the same wording.
   - A position is counted when `id.Time(render.LastID(events)) − id.Time(position) ≥ 30 days`. It is a pure function of the log, keeping brief's determinism (brief.go:27-29).
   - A position whose id does not parse is skipped, without a warning. When the newest id itself does not parse, there is no age line. A fixture pins both.
   - The workstream names print in ascending byte order.
@@ -420,7 +424,7 @@ The verb has one flag today, `--workstream` (projection.go:175). It gains two, a
 ### 4.7 status and deprecated verbs (main.go, projection.go, fleetcmd.go, adopt)
 - **`status`** (main.go:81-82; body projection.go:108-127) is an alias of `brief`. It prints one line to stderr, `director status is deprecated and now runs director brief (per project: director render)`, then behaves exactly as `director brief` with the same arguments: same stdout, same exit code, `--project` included. The cockpit body (`runStatus`) is gone. `render.Status` stays in status.go, called by no verb, until the deferred removals (§0.1).
 - **`register` and `heartbeat`** (main.go:71-74): stderr `director <verb> is retired: session presence is automatic now; nothing to do`, exit 0, nothing written.
-- **`done`** (main.go:75-76): stderr `director done is retired: close out a finished workstream with /director:complete <workstream>`, exit 0.
+- **`done`** (main.go:75-76): stderr `director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness`, exit 0.
 - All four are removed one release later.
 - **Usage text** (main.go:109-148): drop the `status` line (:123) and the fleet-lifecycle block (:129-133). The other projection lines (:120-122, :124-127) stay. `open-items` gains `--all` and `--closeout <ws>`; `emit` gains `--workstream`; `adopt` loses "+ fleet row" (:135).
 - **`adopt`:** internal/adopt/adopt.go:90-98 stops writing a fleet row. Comments to update: :2-4, :55, :62-63 and cmd/director/adopt.go:15.
@@ -805,7 +809,7 @@ You are running the TERMINAL close-out for a workstream whose work is finished. 
 
 1. **Confirm the target is finished; ask me if unsure.** A merged PR or a removed worktree is evidence, never a requirement: a planning or investigation workstream finishes in the main checkout. The name must match a `[<name>]` label under `## handoffs` in `director render`, or own items in step 2; if neither, STOP and ask me (a typo, or a close-out that already ran).
 
-2. **List the candidates:** `director open-items --closeout <target>`. It prints the target's own open items in full (`<ULID> [risk:escalate] <body>`, or `(none)`), then at most 20 possibly related items from the target's former names and from other workstreams since it began (`<ULID> [<tag>] …`), then one overflow line naming the command that lists the rest, and a count of items on this checkout's default workstream.
+2. **List the candidates:** `director open-items --closeout <target>`. It prints the target's own open items in full (`<ULID> [risk:escalate] <body>`, or `(none)`), then at most 20 possibly related items from the target's former names and from other workstreams since it began (`<ULID> [<tag>] …`), then, only when more than 20 qualify, one overflow line naming the command that lists the rest, and, only when this checkout's default workstream is not the target and holds open items, a line counting them.
 
 3. **Triage and recommend — resolve nothing yet.** Other sessions may share the target, and most of its own items may be theirs: triage only the items THIS session emitted or knows it finished, leave every other item untouched, and tell me how many you left. Triage them all only if I say so explicitly: naming the target, or confirming in step 1 that it is finished, does not say that every item on it is this close-out's. For each item you triage, decide from the diff / PR / branch / this session's context whether the work resolved it, one recommendation each:
    - resolved → *"<body> — resolved by this work (rec: close)"*

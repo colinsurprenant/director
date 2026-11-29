@@ -26,6 +26,10 @@ func runRender(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if err := flagAsValue(fs); err != nil {
+		fmt.Fprintf(os.Stderr, "render: %v\n", err)
+		return 2
+	}
 	if project != "" {
 		if err := validProjectKey(project); err != nil {
 			fmt.Fprintf(os.Stderr, "render: %v\n", err)
@@ -114,6 +118,10 @@ func runBrief(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if err := flagAsValue(fs); err != nil {
+		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
+		return 2
+	}
 	if project != "" {
 		if err := validProjectKey(project); err != nil {
 			fmt.Fprintf(os.Stderr, "brief: %v\n", err)
@@ -164,6 +172,10 @@ func runOpenItems(args []string) int {
 	fs.BoolVar(&all, "all", false, "list every open item in the project, whatever its workstream")
 	fs.StringVar(&closeout, "closeout", "", "close-out view of this workstream: its open items, then possibly related ones (\".\" = this checkout's default)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := flagAsValue(fs); err != nil {
+		fmt.Fprintf(os.Stderr, "open-items: %v\n", err)
 		return 2
 	}
 	// Go's flag package stops at the first positional, so a flag after one

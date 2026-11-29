@@ -260,7 +260,7 @@ func TestBriefAllProjectsHeader(t *testing.T) {
 	}
 }
 
-const ageLineTail = " have not moved for 30+ days while this project kept working; if finished, close each with /director:complete <workstream>)\n"
+const ageLineTail = " have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n"
 
 // TestBriefAgeLine: positions 30 or more days behind the project's newest event
 // are named after the project's positions, workstreams once each in ascending

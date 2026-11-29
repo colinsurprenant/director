@@ -8,14 +8,13 @@ import (
 )
 
 // handoff_route_test.go pins the /director:handoff ceremony in what each
-// harness actually installs. /director:handoff no longer routes to the
-// close-out on a merged worktree (the route read `gh pr view`, and a merged PR
-// is evidence a workstream finished, never a requirement): a finished
-// workstream takes /director:complete <workstream>, named by the human or the
-// session. The ceremony is prose a model follows, so the only thing a test can
-// pin is that its load-bearing phrases survive into every harness's copy,
-// spelled in that harness's command namespace, and that the retired route does
-// not.
+// harness actually installs. /director:handoff never routes to the close-out
+// (a merged PR is evidence a workstream finished, never a requirement, so the
+// ceremony does not read `gh pr view` to decide): a finished workstream takes
+// /director:complete <workstream>, named by the human or the session. The
+// ceremony is prose a model follows, so the only thing a test can pin is that
+// its load-bearing phrases are in every harness's copy, spelled in that
+// harness's command namespace, and that no copy tells a session to look at a PR.
 
 // handoffHarnesses lists, for each harness, how to install it, where it puts
 // the three commands, and how it spells a reference to /director:complete.
