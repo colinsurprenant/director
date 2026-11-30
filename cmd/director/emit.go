@@ -207,7 +207,8 @@ func runEmit(args []string) int {
 	// succeeded: a failed append must not leave a line claiming the handoff was
 	// written.
 	var afterNotices []string
-	var parents []string // P: the handoffs a handoff's --refs names (none without refs)
+	var parents []string           // P: the handoffs a handoff's --refs names (none without refs)
+	var liveBefore map[string]bool // the live positions of the log as read, for the echo (nil without refs)
 	switch {
 	case kind == event.KindNote && len(refList)+len(concludeList) > 0:
 		if code, err := vetNoteRefs(store, refList, concludeList); err != nil {
@@ -232,7 +233,7 @@ func runEmit(args []string) int {
 		target = routed
 		var unresolved []string
 		parents, unresolved = splitHandoffRefs(events, refList)
-		report = handoffReport(events, parents, unresolved)
+		report, liveBefore = handoffReport(events, parents, unresolved)
 	case kind == event.KindHandoff:
 		if events, err := store.ReadAll(); err != nil {
 			afterNotices = append(afterNotices, fmt.Sprintf("ℹ this project's log could not be read (%v); the handoff was appended without checks.", err))
@@ -303,7 +304,7 @@ func runEmit(args []string) int {
 	fmt.Fprintln(os.Stderr, echo)
 	switch {
 	case kind == event.KindHandoff:
-		line, skew := handoffEcho(store, ev, parents)
+		line, skew := handoffEcho(store, ev, parents, liveBefore)
 		fmt.Fprintln(os.Stderr, line)
 		for _, w := range skew {
 			fmt.Fprintln(os.Stderr, w)

@@ -127,9 +127,11 @@ There is no `done` kind. "What's done" belongs in the `handoff` body when the wo
 `director emit` prints the new event's **ULID to stdout**. Note it — that is the id others (and
 you) use to `--refs` or `resolve` it later. It also echoes to **stderr**: a routing line,
 `→ <repo-key> · <workstream>`, naming the project and workstream it wrote to, and for a handoff a
-second line, `handoff <ULID>: replaces …` or `handoff <ULID>: root …` (a concluding note prints
-`concludes …`). If the project is not the one you expect, your cwd drifted and the event landed
-in the wrong log.
+second line, `handoff <ULID>: replaces …`, `handoff <ULID>: replaces nothing live …` or
+`handoff <ULID>: root …` (a concluding note prints `concludes …`). `replaces` names only the
+positions that were live when the handoff was written; `replaces nothing live` means the
+positions it named were already replaced or concluded, so it retired nothing. If the project is
+not the one you expect, your cwd drifted and the event landed in the wrong log.
 
 ## 3. Closing open-items — resolve discipline
 

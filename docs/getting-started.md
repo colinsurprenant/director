@@ -494,9 +494,10 @@ written, with `emit: --refs needs at least one ULID`. A write whose effect depen
 on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs`) is
 refused, exit 1 and nothing written, when the log cannot be read or holds events from a newer director; to
 record it anyway, drop the flag and cite the ULIDs in the body. `emit` confirms on stderr what it did:
-`handoff <ULID>: replaces <ULIDs>`, or `handoff <ULID>: root` (which gains
-`; N other live position(s) on [<workstream>] stay live` when there are some), or, for a note with
-`--conclude`, `concludes <ULIDs>`; `director render` is the final check. Events written by binaries before v1.24.0 keep their legacy sweep
+`handoff <ULID>: replaces <ULIDs>` (the positions it named that were live when it was written), or
+`handoff <ULID>: replaces nothing live` (it named positions, none of them still live), or
+`handoff <ULID>: root` (the last two gain `; N other live position(s) on [<workstream>] stay live`
+when there are some), or, for a note with `--conclude`, `concludes <ULIDs>`; `director render` is the final check. Events written by binaries before v1.24.0 keep their legacy sweep
 rules, over schema-1 positions only (see [Upgrading to v1.24.0](../README.md#upgrading-to-v1240)).
 Your job is to **review**: read `brief`, answer the escalations, edit CHARTERs to steer, not to relay.
 
@@ -540,7 +541,8 @@ Most sessions need no name: their events land on the checkout's default workstre
 
 Start with **`director doctor`**: it checks the whole install chain (binary resolution, Claude Code,
 Codex, OpenCode (including whether an OpenCode 2 host can load the plugin), and Copilot CLI hooks, shims present, the hub's sandbox write grant, hub writable) and names the broken link, exiting non-zero when coordination
-would not fire; it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
+would not fire, or when it finds a log from a newer director or, once the hub holds schema-2
+events, a binary that misreads them (before that, such a binary is a warning); it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
 
 | Symptom | Cause & fix |
 |---|---|
