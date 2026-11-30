@@ -26,7 +26,7 @@ func runRender(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := flagAsValue(fs); err != nil {
+	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "render: %v\n", err)
 		return 2
 	}
@@ -118,7 +118,7 @@ func runBrief(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := flagAsValue(fs); err != nil {
+	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
 		return 2
 	}
@@ -174,7 +174,7 @@ func runOpenItems(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := flagAsValue(fs); err != nil {
+	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "open-items: %v\n", err)
 		return 2
 	}

@@ -152,6 +152,78 @@ func TestInstallSettingsSingleTargetOnly(t *testing.T) {
 	}
 }
 
+// TestInstallRefusesAFlagAsTheSettingsValue: `install --settings "$S" --codex`
+// with S empty and unquoted hands "--codex" to --settings as the file name, and
+// the settings were written into ./--codex. A --settings value that is one of the
+// command's own flags, or a bare dash or help spelling, is refused with exit 2
+// before anything is read or written, for both verbs; an ordinary --settings path
+// is unchanged.
+func TestInstallRefusesAFlagAsTheSettingsValue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install refuses native windows by design; the settings write is exercised on unix")
+	}
+	dir := t.TempDir()
+	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(dir, "shims"))
+	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(dir, "commands"))
+	t.Setenv("DIRECTOR_SETTINGS_PATH", filepath.Join(dir, "default-settings.json"))
+	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(dir, "codex-hooks.json"))
+	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(dir, "skills"))
+	cwd := filepath.Join(dir, "cwd")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+
+	verbs := map[string]func([]string) int{"install": runInstall, "uninstall": runUninstall}
+	for verb, run := range verbs {
+		for _, v := range []string{"--codex", "-codex", "--settings", "--all", "--codex=true", "-", "--", "-h", "-help", "--help"} {
+			var code int
+			stdout, stderr := captureStreams(t, func() { code = run([]string{"--settings", v}) })
+			want := verb + ": --settings is missing its value"
+			if code != 2 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("%s --settings %q: exit %d stdout %q stderr %q, want exit 2, no stdout, one line starting %q", verb, v, code, stdout, stderr, want)
+			}
+		}
+		// The reproduced shape, with a target flag after it.
+		var code int
+		_, stderr := captureStreams(t, func() { code = run([]string{"--settings", "--codex", "--opencode"}) })
+		if code != 2 || !strings.HasPrefix(stderr, verb+": --settings is missing its value") {
+			t.Errorf("%s --settings --codex --opencode: exit %d stderr %q, want exit 2 and the missing-value refusal", verb, code, stderr)
+		}
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"cwd"}) {
+		t.Errorf("a refused install or uninstall left %v in the temp dir, want only cwd", names)
+	}
+	if entries, _ := os.ReadDir(cwd); len(entries) != 0 {
+		t.Errorf("a refused install or uninstall created files in the working directory: %v", entries)
+	}
+
+	// An ordinary --settings path, and a dashed name that is not a flag, still work.
+	for _, name := range []string{"settings.json", "-dashed.json"} {
+		path := filepath.Join(dir, name)
+		if name[0] == '-' {
+			path = name // a relative name that begins with a dash and is not a flag
+		}
+		if code := runInstall([]string{"--settings", path}); code != 0 {
+			t.Fatalf("install --settings %q: exit = %d, want 0", path, code)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("install --settings %q wrote nothing: %v", path, err)
+		}
+		if code := runUninstall([]string{"--settings", path}); code != 0 {
+			t.Errorf("uninstall --settings %q: exit = %d, want 0", path, code)
+		}
+	}
+}
+
 // TestInstallAllPartialFailure: a failing target must not block the others —
 // the loop keeps going and the run exits non-zero. Codex is sabotaged by
 // pointing its hooks path under a regular file; claude and opencode must

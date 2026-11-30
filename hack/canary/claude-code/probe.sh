@@ -20,7 +20,9 @@
 # covered too). The logger saves those variables per firing into findings/ (env.*),
 # a directory that can be committed; run from inside another harness session the
 # probe would otherwise save THAT session's ids into the baseline. Everything else
-# of the caller's environment is inherited as before.
+# of the caller's environment is inherited unchanged, DIRECTOR_DISABLE included
+# (the logger records it, so env.* shows the caller's value); the probe only adds
+# CANARY_RESULTS_DIR.
 #
 # Exit codes:
 #   0  the probe RAN (verdicts are data, including a negative one)

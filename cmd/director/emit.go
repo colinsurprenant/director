@@ -66,7 +66,7 @@ func runEmit(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := flagAsValue(fs); err != nil {
+	if err := flagAsValue(fs, args); err != nil {
 		failf("emit: %v\n", err)
 		return 2
 	}
@@ -299,7 +299,7 @@ func runEmit(args []string) int {
 	fmt.Println(ev.ID)
 	echo := fmt.Sprintf("→ %s · %s", ws.RepoKey, target)
 	if target != d {
-		echo += fmt.Sprintf(" (checkout default: %s)", d)
+		echo += fmt.Sprintf(" (checkout default: %s)", render.NoControl(d))
 	}
 	fmt.Fprintln(os.Stderr, echo)
 	switch {
@@ -491,7 +491,7 @@ func misplacedFlag(fs *flag.FlagSet, tok string) string {
 	return flagPart
 }
 
-// flagAsValue refuses a string flag whose value is the next argument shifted
+// flagAsValue refuses a non-bool flag whose value is the next argument shifted
 // into its place: `--workstream "$W" --refs P -` with W empty and unquoted hands
 // "--refs" to --workstream as its value, and the rest of the line is read as a
 // body that never reaches stdin. A value is refused when it is one of fs's own
@@ -501,26 +501,67 @@ func misplacedFlag(fs *flag.FlagSet, tok string) string {
 // repository whose name holds no letter or digit begins with one, and the
 // remedy lines tell the user to pass it. Boolean flags take no value and are
 // skipped. The error names the flag; the caller prefixes the command and exits 2.
-func flagAsValue(fs *flag.FlagSet) error {
-	var err error
-	fs.Visit(func(f *flag.Flag) {
-		if err != nil {
-			return
+//
+// Every value a flag was given is checked, not only the last one fs kept
+// (fs.Visit sees that alone, so `--area --risk --area api` looked clean). args is
+// the list fs.Parse was given, and the walk consumes it as Go's flag package does
+// (parseOne in go/src/flag/flag.go): a token that does not begin with a dash, or
+// is exactly "-", or is "--" in flag position, ends the walk, as it ends parsing;
+// otherwise one or two dashes are stripped and the name is cut at the first "=". A
+// bool flag takes that one token. A non-bool flag written name=value has the text
+// after the "=" checked and takes one token; written alone it has the NEXT token
+// checked and takes two, whatever that token is, so in `--area -- body` the "--" is
+// the value of --area and is refused. A shape the walk cannot classify (an
+// undefined flag, a flag with no value left, bad syntax) has already failed
+// fs.Parse, which runs first, so it ends the walk.
+func flagAsValue(fs *flag.FlagSet, args []string) error {
+	for i := 0; i < len(args); {
+		tok := args[i]
+		if len(tok) < 2 || tok[0] != '-' {
+			return nil
 		}
-		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
-			return
-		}
-		v := f.Value.String()
-		switch v {
-		case "-", "--", "-h", "-help", "--help":
-		default:
-			if misplacedFlag(fs, v) == "" {
-				return
+		dashes := 1
+		if tok[1] == '-' {
+			dashes = 2
+			if len(tok) == 2 {
+				return nil
 			}
 		}
-		err = fmt.Errorf("--%s is missing its value: found %q, which is a flag, not a value (an empty shell variable lets the next argument take its place)", f.Name, v)
-	})
-	return err
+		name, value, hasValue := strings.Cut(tok[dashes:], "=")
+		if name == "" || name[0] == '-' {
+			return nil
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			return nil
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			i++
+			continue
+		}
+		used := 1
+		if !hasValue {
+			if i+1 >= len(args) {
+				return nil
+			}
+			value, used = args[i+1], 2
+		}
+		if flagLikeValue(fs, value) {
+			return fmt.Errorf("--%s is missing its value: found %q, which is a flag, not a value (an empty shell variable lets the next argument take its place)", f.Name, value)
+		}
+		i += used
+	}
+	return nil
+}
+
+// flagLikeValue reports whether v is a token flagAsValue refuses as the value of
+// a flag: one of fs's own flags, or a bare dash or help spelling.
+func flagLikeValue(fs *flag.FlagSet, v string) bool {
+	switch v {
+	case "-", "--", "-h", "-help", "--help":
+		return true
+	}
+	return misplacedFlag(fs, v) != ""
 }
 
 // canonicalIDs splits a comma-separated flag value (--refs or --conclude, named

@@ -517,7 +517,9 @@ func startupBanner(workstreamID string, proj render.Projection, siblings int) st
 			needYou++
 		}
 	}
-	banner := fmt.Sprintf("▸ Director: %s · %d open-item(s), %d need-you", workstreamID, len(proj.OpenItems), needYou)
+	// workstreamID is the checkout default, read from a hand-editable file that is
+	// only trimmed: a line break in it must not forge a line of the injection.
+	banner := fmt.Sprintf("▸ Director: %s · %d open-item(s), %d need-you", render.NoControl(workstreamID), len(proj.OpenItems), needYou)
 	// "other" is load-bearing: the banner counts SIBLINGS (self excluded), while
 	// the cockpit's ×N counts every fresh row — the same collision reads "1
 	// other" here and "×2" there, and the wording must make both frames legible.
@@ -564,18 +566,20 @@ func resumeChoice(defaultWS string, proj render.Projection) string {
 	case 0:
 		return ""
 	case 1:
-		// The name comes from the log, and a schema-1 name is unchecked: a line
-		// break in it must not forge a line of the injection (render.NoControl).
-		onlyWS = render.NoControl(onlyWS)
+		// The names come from the log (a schema-1 name is unchecked) and from a
+		// hand-editable file: a line break in either must not forge a line of the
+		// injection (render.NoControl). The raw names are compared, and only what is
+		// printed is flattened, so a stored name equal to the default is still
+		// recognized as it.
 		flag := ""
 		if onlyWS != defaultWS {
-			flag = " `--workstream " + onlyWS + "`"
+			flag = " `--workstream " + render.NoControl(onlyWS) + "`"
 		}
 		return fmt.Sprintf("## Resume choice\nOne live position: [%s] %s. To continue it, read it in full (`director show %s`) and pass `--refs %s`%s. Other work starts its own workstream (`--workstream <name>` on every emit; default [%s]); a handoff retires only what `--refs` names, so this position stays live.\n",
-			onlyWS, onlyID, onlyID, onlyID, flag, defaultWS)
+			render.NoControl(onlyWS), onlyID, onlyID, onlyID, flag, render.NoControl(defaultWS))
 	}
 	return fmt.Sprintf("## Resume choice\n%d live positions on %d workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [%s]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n",
-		positions, workstreams, defaultWS)
+		positions, workstreams, render.NoControl(defaultWS))
 }
 
 // charterExists reports whether the repo has been adopted — a non-empty CHARTER.md

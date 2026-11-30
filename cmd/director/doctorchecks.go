@@ -415,15 +415,16 @@ type binaryCandidate struct {
 // DIRECTOR_BIN of the environment and the one pinned in settings.json, every
 // `director` on a PATH directory, and the shim fallback. A relative PATH entry
 // (the empty one and "." included), a PATH entry that begins with a tilde bash
-// would not expand to an absolute directory (resolvePathEntry), and a relative
-// DIRECTOR_BIN path name the working directory of whatever process looks
-// `director` up, so they are resolved against doctor's own (in.workdir) and flagged
-// on the candidate with a via: a hook resolves them against its own directory,
-// but they are what a shell started where doctor runs would run. Without a
-// working directory they are skipped, not guessed. A path is listed once (by its
-// resolved file), under the spelling that came first, except that an absolute
-// spelling replaces a flagged one: the file is then reached without the working
-// directory, and its version can be asked for.
+// would not expand to an absolute directory (resolvePathEntry), a relative
+// DIRECTOR_BIN path, and a relative shim fallback (a relative DIRECTOR_HOOKS_DIR,
+// or a relative HOME, makes in.binPath relative) name the working directory of
+// whatever process looks `director` up, so they are resolved against doctor's own
+// (in.workdir) and flagged on the candidate with a via: a hook resolves them
+// against its own directory, but they are what a shell started where doctor runs
+// would run. Without a working directory they are skipped, not guessed. A path
+// is listed once (by its resolved file), under the spelling that came first,
+// except that an absolute spelling replaces a flagged one: the file is then
+// reached without the working directory, and its version can be asked for.
 func binaryCandidates(in doctorInputs) []binaryCandidate {
 	var cands []binaryCandidate
 	for _, v := range []string{in.directorBin, in.settingsDirectorBin} {
@@ -457,7 +458,12 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 		cands = append(cands, binaryCandidate{path: filepath.Join(dir, "director"), via: via})
 	}
 	if in.binPath != "" {
-		cands = append(cands, binaryCandidate{path: in.binPath})
+		switch {
+		case filepath.IsAbs(in.binPath):
+			cands = append(cands, binaryCandidate{path: in.binPath})
+		case in.workdir != "":
+			cands = append(cands, binaryCandidate{path: filepath.Join(in.workdir, in.binPath), via: fmt.Sprintf("the relative hooks directory %q", in.hooksDir)})
+		}
 	}
 	byReal := map[string]int{}
 	var out []binaryCandidate

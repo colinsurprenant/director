@@ -237,5 +237,10 @@ func TestLegacyRefusesSpecialFilesInTheHub(t *testing.T) {
 		if code != 1 {
 			t.Errorf("exit = %d, want 1 (the stub old binary fails its success check)\n%s", code, out)
 		}
+		// Any exit 1 would pass the check above, including the special-file refusal
+		// this subtest rules out: the stop must be the oracle check's, on the stub.
+		if want := "legacy.sh: old binary: `director render --project=p` exited 1 (stderr: )"; !strings.Contains(out, want) {
+			t.Errorf("the script did not stop on the stub old binary's failure, want %q:\n%s", want, out)
+		}
 	})
 }

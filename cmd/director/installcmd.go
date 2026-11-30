@@ -253,6 +253,12 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	if err := fs.Parse(args); err != nil {
 		return nil, 2
 	}
+	// `--settings "$S" --codex` with S empty and unquoted would otherwise take
+	// "--codex" as the file name and write the settings into ./--codex.
+	if err := flagAsValue(fs, args); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+		return nil, 2
+	}
 	if all {
 		claude, codex, opencode, copilot = true, true, true, true
 	}

@@ -25,7 +25,7 @@ func runShow(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if err := flagAsValue(fs); err != nil {
+	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "show: %v\n", err)
 		return 2
 	}

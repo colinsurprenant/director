@@ -555,6 +555,109 @@ func TestDoctorNeverRunsADirectorReachedThroughTheWorkingDirectory(t *testing.T)
 	})
 }
 
+// TestDoctorNeverRunsARelativeShimFallback: DIRECTOR_HOOKS_DIR=hooks (or a relative
+// HOME) makes the shim fallback bin/director, a path under the working directory.
+// Doctor, run in an untrusted checkout, must not execute the checkout's own file:
+// it gets the was-not-run row, and an absolute spelling of the same file (a PATH
+// entry) replaces it. The control, an absolute DIRECTOR_HOOKS_DIR, is probed.
+func TestDoctorNeverRunsARelativeShimFallback(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	setup := func(t *testing.T, hooksDirEnv string) (in doctorInputs, root, wd, script, marker string) {
+		t.Helper()
+		root = t.TempDir()
+		wd = filepath.Join(root, "checkout")
+		marker = filepath.Join(root, "ran")
+		script = executableScript(t, filepath.Join(wd, "bin"), "director", marker)
+		t.Setenv("DIRECTOR_HOOKS_DIR", hooksDirEnv)
+		hooksDir, err := install.DefaultHooksDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		binPath, err := install.DefaultBinPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(wd) // doctor runs inside the checkout, so bin/director is reachable from here
+		in = checkInputs(t)
+		in.workdir, in.hooksDir, in.binPath = wd, hooksDir, binPath
+		guard := onlyRunsUnder(root)
+		in.directorVersion = func(path string) string {
+			abs, err := filepath.Abs(path) // a relative path would run the same file: name it for the guard
+			if err != nil {
+				panic(err)
+			}
+			return guard(abs)
+		}
+		return in, root, wd, script, marker
+	}
+
+	t.Run("relative DIRECTOR_HOOKS_DIR", func(t *testing.T) {
+		in, _, wd, script, marker := setup(t, "hooks")
+		if in.binPath != filepath.Join("bin", "director") {
+			t.Fatalf("setup: binPath = %q, want the relative bin/director", in.binPath)
+		}
+		var out bytes.Buffer
+		writeReport(&out, doctorReport{checks: deepChecks(in)})
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("doctor ran %s through the relative shim fallback: it created %s", script, marker)
+		}
+		want := "⚠ binaries: " + notRunRow(script, `the relative hooks directory "hooks"`, wd)
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the report lacks the was-not-run row\nwant: %s\n%s", want, out.String())
+		}
+
+		// An absolute spelling of the same file (a PATH entry) is probed instead, and
+		// the flagged one is dropped.
+		in.pathDirs = []string{filepath.Dir(script)}
+		out.Reset()
+		writeReport(&out, doctorReport{checks: deepChecks(in)})
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the absolute spelling was not probed: %v", err)
+		}
+		if strings.Contains(out.String(), "was not run") {
+			t.Errorf("an absolute spelling of the file must replace the flagged one:\n%s", out.String())
+		}
+	})
+
+	t.Run("without a working directory", func(t *testing.T) {
+		in, _, _, _, marker := setup(t, "hooks")
+		in.workdir = ""
+		rows := titled(deepChecks(in), "binaries")
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("doctor ran the relative shim fallback without a working directory")
+		}
+		if len(rows) != 0 {
+			t.Errorf("a relative fallback with no working directory is skipped, got %+v", rows)
+		}
+	})
+
+	t.Run("absolute DIRECTOR_HOOKS_DIR", func(t *testing.T) {
+		root := t.TempDir()
+		marker := filepath.Join(root, "ran")
+		hooksDir := filepath.Join(root, "install", "hooks")
+		t.Setenv("DIRECTOR_HOOKS_DIR", hooksDir)
+		binPath, err := install.DefaultBinPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !filepath.IsAbs(binPath) {
+			t.Fatalf("setup: binPath = %q, want an absolute path", binPath)
+		}
+		executableScript(t, filepath.Dir(binPath), "director", marker)
+		in := checkInputs(t)
+		in.workdir, in.hooksDir, in.binPath = filepath.Join(root, "checkout"), hooksDir, binPath
+		in.directorVersion = onlyRunsUnder(root)
+		var out bytes.Buffer
+		writeReport(&out, doctorReport{checks: deepChecks(in)})
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("an absolute shim fallback %s must be probed: %v", binPath, err)
+		}
+		if strings.Contains(out.String(), "was not run") {
+			t.Errorf("an absolute shim fallback is not flagged:\n%s", out.String())
+		}
+	})
+}
+
 // TestDoctorBinariesLiteralTildeEntry: a PATH entry written `~/bin` (a quoted
 // `export PATH="~/bin:$PATH"` leaves it literal) is what bash expands to
 // $HOME/bin when it searches PATH, and the hook shims run the binary found there.
@@ -1760,13 +1863,19 @@ const (
 // not fire" only when the failing checks can stop the hooks. A binary that misreads
 // schema-2 events (binaries) and a log from a newer director (newer schema) leave
 // the hooks firing, so when they are the only failures the verdict says that;
-// any other failing check among them keeps the old sentence.
+// any other failing check among them keeps the old sentence. So does a report
+// that carries the DIRECTOR_DISABLE warning: every hook does nothing then, and
+// "the hooks fire" would contradict it.
 func TestDoctorVerdictNamesWhatFailed(t *testing.T) {
 	fail := func(titles ...string) doctorReport {
 		rep := doctorReport{healthy: false}
 		for _, title := range titles {
 			rep.checks = append(rep.checks, check{title, levelFail, "x"})
 		}
+		return rep
+	}
+	disabled := func(rep doctorReport) doctorReport {
+		rep.checks = append(rep.checks, check{disableCheckTitle, levelWarn, "x"})
 		return rep
 	}
 	for _, tc := range []struct {
@@ -1782,6 +1891,9 @@ func TestDoctorVerdictNamesWhatFailed(t *testing.T) {
 		{"missing hooks", fail("claude code hooks"), verdictNotFiring},
 		{"the binary check", fail("binary"), verdictNotFiring},
 		{"unhealthy with no failing check recorded", doctorReport{healthy: false}, verdictNotFiring},
+		{"binaries with DIRECTOR_DISABLE", disabled(fail("binaries")), verdictNotFiring},
+		{"newer schema with DIRECTOR_DISABLE", disabled(fail("newer schema")), verdictNotFiring},
+		{"both with DIRECTOR_DISABLE", disabled(fail("binaries", "newer schema")), verdictNotFiring},
 	} {
 		var buf bytes.Buffer
 		writeReport(&buf, tc.rep)
@@ -1798,8 +1910,9 @@ func TestDoctorVerdictNamesWhatFailed(t *testing.T) {
 
 // TestDoctorVerdictOnARealHub: through runDoctor on an installed fixture. A hub
 // holding one schema-3 event with the wiring intact exits 1 with the verdict that
-// says the hooks fire; the same hub with a hook event dropped from settings.json
-// (a failure that does stop a hook) keeps "coordination will not fire".
+// says the hooks fire; the same hub with DIRECTOR_DISABLE set, or with a hook
+// event dropped from settings.json (a failure that does stop a hook), keeps
+// "coordination will not fire".
 func TestDoctorVerdictOnARealHub(t *testing.T) {
 	root, settings := doctorEnvFixture(t) // the hub is root
 	writeRawLog(t, root, "widget", schemaEvent(idAgo(t, dayDur), 3, "ws"))
@@ -1812,6 +1925,19 @@ func TestDoctorVerdictOnARealHub(t *testing.T) {
 	if strings.Contains(stdout, "coordination will not fire") || !strings.Contains(stdout, verdictHooksFire+"\n") {
 		t.Errorf("a schema-3 event with working wiring: the verdict must say the hooks fire\n%s", stdout)
 	}
+
+	// DIRECTOR_DISABLE switches the hooks off, so the schema-3 failure alone no
+	// longer leaves them firing: the verdict is the coordination one, beside the
+	// warning that says why.
+	t.Setenv("DIRECTOR_DISABLE", "1")
+	stdout, _ = captureStreams(t, func() { code = runDoctor(nil) })
+	if code != 1 || !strings.Contains(stdout, "✗ newer schema: ") || !strings.Contains(stdout, "⚠ "+disableCheckTitle+": ") {
+		t.Fatalf("a schema-3 event with DIRECTOR_DISABLE: exit %d, want 1 with the newer schema and hooks disabled rows\n%s", code, stdout)
+	}
+	if !strings.Contains(stdout, verdictNotFiring+"\n") || strings.Contains(stdout, verdictHooksFire) {
+		t.Errorf("a schema-3 event with DIRECTOR_DISABLE: the verdict must not say the hooks fire\n%s", stdout)
+	}
+	t.Setenv("DIRECTOR_DISABLE", "")
 
 	dropHookEvent(t, settings, "Stop")
 	stdout, _ = captureStreams(t, func() { code = runDoctor(nil) })

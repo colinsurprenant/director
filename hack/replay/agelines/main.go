@@ -17,10 +17,13 @@
 //
 // K counts positions; each workstream is named once, in ascending byte order. An
 // id that does not parse is skipped, and when the newest id does not parse there
-// is no line. The ULID time is decoded here by hand (Crockford base32 over the
-// first ten characters), not with internal/id, so the replay's expectation shares
-// no code with the brief it checks; a test pins the decode against the known
-// values and against internal/id.
+// is no line. A name is printed flattened, as the brief prints it: each control or
+// line-breaking rune becomes one space, after the sort. The ULID time is decoded
+// here by hand (Crockford base32 over the first ten characters), and the names are
+// flattened by a local helper, not with internal/id or internal/render, so the
+// replay's expectation shares no code with the brief it checks; a test pins the
+// decode against the known values and against internal/id, and the flattening
+// against render.NoControl.
 package main
 
 import (
@@ -29,6 +32,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -111,10 +115,23 @@ func ageLine(render renderJSON, manifest manifestJSON) string {
 	}
 	sort.Strings(names)
 	for i, ws := range names {
-		names[i] = "[" + ws + "]"
+		names[i] = "[" + flatten(ws) + "]"
 	}
 	return fmt.Sprintf("(%d position(s) on %s have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n",
 		k, strings.Join(names, ", "))
+}
+
+// flatten turns each rune of s for which unicode.IsControl is true, and U+2028 and
+// U+2029, into one space, and changes nothing else (no trimming, no collapsing).
+// It is what a stored workstream name goes through before the brief prints it, so
+// a name written by another tool cannot break the line it is printed on.
+func flatten(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 func readJSON(path string, into any) error {

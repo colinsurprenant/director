@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -326,4 +327,119 @@ func TestEmitAppendFailureExitsOneWithOnePrefix(t *testing.T) {
 	if lines := stderrLines(stderr); len(lines) != 1 || !strings.HasPrefix(lines[0], "emit: store: create project dir ") || strings.Count(stderr, "emit:") != 1 {
 		t.Errorf("stderr = %q, want one line, `emit: store: create project dir ...`, one prefix", stderr)
 	}
+}
+
+// TestFlagAsValueChecksEveryOccurrence: fs.Visit sees only the last value a flag
+// was given, so `emit --area --risk --area api body` took "--risk" as the first
+// --area's value, kept "api", and appended with exit 0; `render --project --json
+// --project widget` wrote a manifest. Every value is checked, in command-line
+// order, and the walk stops where flag parsing does.
+func TestFlagAsValueChecksEveryOccurrence(t *testing.T) {
+	t.Run("emit", func(t *testing.T) {
+		emitRepo(t)
+		for _, args := range [][]string{
+			{"--type", "note", "--area", "--risk", "--area", "api", "a body"},
+			{"--type", "note", "--area", "a", "--area", "-", "--area", "b", "a body"},
+			{"--type", "note", "--area=--risk", "a body"},
+			{"--type", "note", "--area=--", "a body"},
+			{"--type", "note", "--area", "--", "a body"},
+			{"--type", "note", "--to", "x", "--area", "--help", "--to", "y", "a body"},
+		} {
+			code, stderr := emitRefused(t, args...)
+			if code != 2 || !strings.HasPrefix(stderr, "emit: --area is missing its value") || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("emit %q: exit %d stderr %q, want exit 2 and one line starting `emit: --area is missing its value`", args, code, stderr)
+			}
+		}
+		// A flag repeated with ordinary values is not refused: the stdlib keeps the last.
+		id, _ := emitCapture(t, "--type", "note", "--area", "a", "--area", "b", "a body")
+		for _, e := range readLog(t) {
+			if e.ID == id && e.Area != "b" {
+				t.Errorf("--area a --area b stored area %q, want the last, b", e.Area)
+			}
+		}
+	})
+
+	t.Run("render, show and brief", func(t *testing.T) {
+		hub := t.TempDir()
+		t.Setenv("DIRECTOR_HUB", hub)
+		target := mintID(t)
+		for _, tc := range []struct {
+			verb string
+			run  func(args []string) int
+			args []string
+		}{
+			{"render", runRender, []string{"--project", "--json", "--project", "widget"}},
+			{"render", runRender, []string{"--project", "--verify", "--project", "widget", "--json"}},
+			{"show", runShow, []string{"--project", "--json", "--project", "widget", target}},
+			{"brief", runBrief, []string{"--project", "--project", "widget"}},
+		} {
+			var code int
+			stdout, stderr := captureStreams(t, func() { code = tc.run(tc.args) })
+			want := tc.verb + ": --project is missing its value"
+			if code != 2 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("%s %q: exit %d stdout %q stderr %q, want exit 2, no stdout, one line starting %q", tc.verb, tc.args, code, stdout, stderr, want)
+			}
+		}
+		if left, _ := filepath.Glob(filepath.Join(hub, "health", "*")); len(left) != 0 {
+			t.Errorf("a refused render left files in the hub: %v", left)
+		}
+		if left, _ := filepath.Glob(filepath.Join(hub, "projects", "*")); len(left) != 0 {
+			t.Errorf("a refused render, show or brief created projects: %v", left)
+		}
+	})
+
+	t.Run("open-items", func(t *testing.T) {
+		r := newRORepo(t)
+		r.seed(t, roOpen(roID(t, 1), r.ws.ID, "an item on the default"))
+		out, errOut, code := runCLI(t, "open-items", "--closeout", "--workstream", "--closeout", "x")
+		want := "open-items: --closeout is missing its value"
+		if code != 2 || out != "" || !strings.HasPrefix(errOut, want) || strings.Count(errOut, "\n") != 1 {
+			t.Errorf("open-items --closeout --workstream --closeout x: exit %d stdout %q stderr %q, want exit 2, no stdout, one line starting %q", code, out, errOut, want)
+		}
+	})
+
+	t.Run("the walk", func(t *testing.T) {
+		newFS := func() *flag.FlagSet {
+			fs := flag.NewFlagSet("t", flag.ContinueOnError)
+			fs.String("a", "", "")
+			fs.String("b", "", "")
+			fs.Bool("v", false, "")
+			return fs
+		}
+		for _, tc := range []struct {
+			name string
+			args []string
+			bad  string // the flag named in the error, "" for none
+		}{
+			{"empty", nil, ""},
+			{"one occurrence", []string{"--a", "x"}, ""},
+			{"repeated with ordinary values", []string{"--a", "x", "--a", "y"}, ""},
+			{"an earlier value is a flag", []string{"--a", "--b", "--a", "y"}, "a"},
+			{"the last value is a flag", []string{"--a", "x", "--a", "--b"}, "a"},
+			{"single dashes", []string{"-a", "-b", "-a", "y"}, "a"},
+			{"name=value with a flag value", []string{"--a=--b"}, "a"},
+			{"name=value with a dash", []string{"--a=-"}, "a"},
+			{"name=value with a terminator", []string{"--a=--"}, "a"},
+			{"name=value with an ordinary dashed value", []string{"--a=-x", "--b=--zzz"}, ""},
+			{"the terminator as a value", []string{"--a", "--", "body"}, "a"},
+			{"a bare dash as a value", []string{"--a", "-"}, "a"},
+			{"a help spelling as a value", []string{"--a", "-h", "--b", "x"}, "a"},
+			{"an empty value", []string{"--a", "", "--b="}, ""},
+			{"a bool flag takes one token", []string{"--v", "--a", "x"}, ""},
+			{"a bool flag with =value takes one token", []string{"--v=false", "--a", "--b"}, "a"},
+			{"a bool flag does not shield the next flag", []string{"--v", "--a", "--b", "y"}, "a"},
+			{"the walk ends at the first positional", []string{"--a", "x", "body", "--a", "--b"}, ""},
+			{"the walk ends at a lone dash", []string{"--a", "x", "-", "--a", "--b"}, ""},
+			{"the walk ends at the terminator", []string{"--a", "x", "--", "--a", "--b"}, ""},
+			{"the second flag is the offender", []string{"--b", "ok", "--a", "--b"}, "a"},
+		} {
+			err := flagAsValue(newFS(), tc.args)
+			switch {
+			case tc.bad == "" && err != nil:
+				t.Errorf("%s: %q refused: %v", tc.name, tc.args, err)
+			case tc.bad != "" && (err == nil || !strings.HasPrefix(err.Error(), "--"+tc.bad+" is missing its value")):
+				t.Errorf("%s: %q gave %v, want a refusal naming --%s", tc.name, tc.args, err, tc.bad)
+			}
+		}
+	})
 }

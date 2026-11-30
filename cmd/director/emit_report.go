@@ -148,9 +148,13 @@ func handoffReport(events []event.Event, p, x []string) (lines []string, live ma
 // Three forms, in this order:
 //   - some element of P below ev.ID was live: `replaces` and those ids only.
 //   - P below ev.ID is not empty and none of it was live (a stale session named a
-//     position another handoff already replaced): `replaces nothing live`, with
-//     the count of the other live positions of the workstream, which is how the
-//     line says two positions now exist where the session may have expected one.
+//     position another handoff already replaced, or a note already concluded):
+//     `replaces nothing live`, followed by the count of the other live positions
+//     of the workstream when there are any. A handoff that replaced the parent
+//     usually leaves one beside the new handoff, and the count says that two
+//     positions now exist where the session may have expected one; when a note had
+//     concluded the parent and nothing else is live, the new handoff stands alone
+//     and the line stays bare.
 //   - no element of P is below ev.ID (none named, or every parent above): the
 //     root form, with the same count, never "replaces" with an empty list.
 //

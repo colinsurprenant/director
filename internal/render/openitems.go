@@ -116,7 +116,7 @@ func OpenItemsCloseout(events []event.Event, proj Projection, target, checkoutDe
 	unlisted := len(classF) + len(classW) - selF - selW
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "## open items on [%s]\n", target)
+	fmt.Fprintf(&b, "## open items on [%s]\n", NoControl(target))
 	b.WriteString(OpenItemsFor(proj, target))
 
 	names := "none"
@@ -131,14 +131,14 @@ func OpenItemsCloseout(events []event.Event, proj Projection, target, checkoutDe
 			names += fmt.Sprintf(" (+%d more)", more)
 		}
 	}
-	since := fmt.Sprintf("(no window: [%s] has no dated event)", target)
+	since := fmt.Sprintf("(no window: [%s] has no dated event)", NoControl(target))
 	if t0 != "" {
 		// t0 was chosen among ids id.Time accepts, so the decode cannot fail.
 		if at, err := id.Time(t0); err == nil {
 			since = at.Format("2006-01-02")
 		}
 	}
-	fmt.Fprintf(&b, "## possibly related (not on [%s]): former names %s; other workstreams' items since %s\n", target, names, since)
+	fmt.Fprintf(&b, "## possibly related (not on [%s]): former names %s; other workstreams' items since %s\n", NoControl(target), names, since)
 
 	lines := 0
 	for _, class := range [][]event.Event{classF[:selF], classW[:selW]} {
@@ -152,7 +152,7 @@ func OpenItemsCloseout(events []event.Event, proj Projection, target, checkoutDe
 		lines++
 	}
 	if onDefault > 0 {
-		fmt.Fprintf(&b, "(%d open item(s) on this checkout's default [%s], not listed: director open-items --workstream %s)\n", onDefault, checkoutDefault, checkoutDefault)
+		fmt.Fprintf(&b, "(%d open item(s) on this checkout's default [%s], not listed: director open-items --workstream %s)\n", onDefault, NoControl(checkoutDefault), NoControl(checkoutDefault))
 		lines++
 	}
 	if lines == 0 {

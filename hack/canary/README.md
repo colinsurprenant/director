@@ -184,7 +184,9 @@ Each run writes to `<module>/findings/run-<UTC timestamp>-v<version>/`:
   `<n>.<pid>` as the payload file of that firing. `claude-code/probe.sh` unsets
   `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
   `CLAUDE_CODE_SESSION_ATTENDED` and `CLAUDE_CODE_ENTRYPOINT` before launching
-  the harness, so the file shows only what the harness itself sets. The identity
+  the harness, so for those five the file shows only what the harness itself sets.
+  `DIRECTOR_DISABLE` is not unset: the file records it as the caller's shell has
+  it (the identity launcher sets `DIRECTOR_DISABLE=1` itself). The identity
   scripts read it; no probe summarizer does. With `CANARY_RESULTS_DIR` unset or
   empty (no results dir named) the logger writes no `env.*`; `fired.log` and the
   payloads still go to a fallback dir, so the hook never fails. `env.*` and a

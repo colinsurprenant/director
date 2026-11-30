@@ -178,3 +178,33 @@ func TestOpenItemListingsRenderAStoredForgedWorkstreamOnOneLine(t *testing.T) {
 		t.Errorf("close-out missing the item line %q:\n%s", want, co)
 	}
 }
+
+// TestCloseoutRendersATargetAndACheckoutDefaultOnOneLine: the target of the
+// close-out view and the checkout default come from the command line and from the
+// hand-editable .director/workstream-id, so a name holding a line break, a heading
+// and an instruction line must print on one line wherever the view names it.
+func TestCloseoutRendersATargetAndACheckoutDefaultOnOneLine(t *testing.T) {
+	item := idDay(t, 1)
+
+	events := []event.Event{openOn(item, "def", "an item on the default")}
+	got := closeout(events, forgedTag, "def")
+	assertNoForgedLine(t, got)
+	want := "## open items on [" + flatTag + "]\n" +
+		"(none)\n" +
+		"## possibly related (not on [" + flatTag + "]): former names none; other workstreams' items since (no window: [" + flatTag + "] has no dated event)\n" +
+		"(1 open item(s) on this checkout's default [def], not listed: director open-items --workstream def)\n"
+	if got != want {
+		t.Errorf("a forged target: closeout =\n%q\nwant\n%q", got, want)
+	}
+
+	events = []event.Event{openOn(item, forgedTag, "an item on the default")}
+	got = closeout(events, "line", forgedTag)
+	assertNoForgedLine(t, got)
+	want = "## open items on [line]\n" +
+		"(none)\n" +
+		"## possibly related (not on [line]): former names none; other workstreams' items since (no window: [line] has no dated event)\n" +
+		"(1 open item(s) on this checkout's default [" + flatTag + "], not listed: director open-items --workstream " + flatTag + ")\n"
+	if got != want {
+		t.Errorf("a forged checkout default: closeout =\n%q\nwant\n%q", got, want)
+	}
+}

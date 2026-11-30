@@ -65,12 +65,18 @@ func (r doctorReport) hasDisabled() bool {
 	return false
 }
 
-// hooksFireDespiteFailures reports whether the report has a failing check and
-// every failing check is one that leaves the hooks firing: the binaries check (an
-// old binary that misreads schema-2 events) and the newer schema check (a log from
-// a newer director). The closing line says "coordination will not fire" for any
-// other failing check, so one such check among them keeps that sentence.
+// hooksFireDespiteFailures reports whether the report has a failing check, every
+// failing check is one that leaves the hooks firing, and DIRECTOR_DISABLE is not
+// switching them off. The checks that leave the hooks firing are the binaries
+// check (an old binary that misreads schema-2 events) and the newer schema check
+// (a log from a newer director). The closing line says "coordination will not
+// fire" for any other failing check, so one such check among them keeps that
+// sentence, and so does a report that carries the DIRECTOR_DISABLE warning: with
+// every hook doing nothing, saying they fire would contradict it.
 func (r doctorReport) hooksFireDespiteFailures() bool {
+	if r.hasDisabled() {
+		return false
+	}
 	failed := false
 	for _, c := range r.checks {
 		if c.level != levelFail {

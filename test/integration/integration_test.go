@@ -240,7 +240,8 @@ func TestT3ResumeAcrossCompaction(t *testing.T) {
 		t.Fatalf("read workstream id: %v", err)
 	}
 
-	// Resume: a brand-new session uuid must re-derive the identical workstream id.
+	// Resume: a brand-new session uuid must read back the identical workstream id
+	// from .director/workstream-id, where the first session persisted it.
 	h.runUUID(t, "sess-B", "emit", "--type", "handoff", "--area", "x", "after compaction")
 	id2, err := os.ReadFile(idPath)
 	if err != nil {

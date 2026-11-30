@@ -106,9 +106,10 @@ const EraNewer = 3
 // the nearest rules this one knows instead of being misread as schema 1. That
 // holds only for a line that still parses: a later schema may add fields but
 // must never change the type of an existing one, and schema_version stays a JSON
-// integer. A line that breaks this fails the read of the whole log (scan in
-// store.go) and is not skipped. See "Additive-only schema" in
-// docs/architecture/08-crosscutting-concepts.md.
+// integer. Any value but a JSON integer or null fails the read of the whole log
+// (scan in store.go) and is not skipped; a null reads as an absent field does
+// (Go's decoder leaves the field untouched), as schema 1. See "Additive-only
+// schema" in docs/architecture/08-crosscutting-concepts.md.
 func Era(e Event) int {
 	switch {
 	case e.SchemaVersion <= SchemaV1:

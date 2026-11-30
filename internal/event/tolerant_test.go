@@ -370,3 +370,55 @@ func TestPathTrulyAbsent(t *testing.T) {
 		t.Error("an error that is not a plain not-found is never absence")
 	}
 }
+
+// TestSchemaVersionNullReadsAsAbsentAndNonIntegersFailTheRead pins what the
+// additive-only rule says about the field: schema_version stays a JSON integer, any
+// value but a JSON integer or null fails the read of the whole log (the error
+// names the line), and a null reads as an absent field does, as schema 1. Go's
+// decoder accepts a null for any field and leaves its value untouched, so the
+// event decodes to the zero value.
+func TestSchemaVersionNullReadsAsAbsentAndNonIntegersFailTheRead(t *testing.T) {
+	withVersion := func(t *testing.T, literal string) string {
+		t.Helper()
+		line := logLine(t, 2, "b")
+		if !strings.Contains(line, `"schema_version":2`) {
+			t.Fatalf("setup: the line has no schema_version field: %s", line)
+		}
+		return strings.Replace(line, `"schema_version":2`, `"schema_version":`+literal, 1)
+	}
+
+	for literal, wantEra := range map[string]int{"null": 1, "1": 1, "2": 2, "3": EraNewer} {
+		s := NewStore(t.TempDir(), "p")
+		writeLog(t, s, withVersion(t, literal))
+		got, err := s.ReadAll()
+		if err != nil || len(got) != 1 {
+			t.Errorf("schema_version %s: ReadAll = %d events, %v; want one event", literal, len(got), err)
+			continue
+		}
+		if era := Era(got[0]); era != wantEra {
+			t.Errorf("schema_version %s: era %d, want %d", literal, era, wantEra)
+		}
+	}
+	// A null is the absent field: the same line without the field decodes alike.
+	absent := strings.Replace(withVersion(t, "null"), `"schema_version":null,`, "", 1)
+	a, err := Unmarshal([]byte(absent))
+	if err != nil {
+		t.Fatalf("a line without schema_version: %v", err)
+	}
+	n, err := Unmarshal([]byte(withVersion(t, "null")))
+	if err != nil {
+		t.Fatalf("a null schema_version: %v", err)
+	}
+	if a.SchemaVersion != 0 || n.SchemaVersion != 0 || Era(a) != Era(n) {
+		t.Errorf("absent decodes to %d (era %d) and null to %d (era %d), want the same", a.SchemaVersion, Era(a), n.SchemaVersion, Era(n))
+	}
+
+	for _, literal := range []string{"2.0", "1e0", "2.5", `"2"`, "true", "[2]", "{}", "99999999999999999999"} {
+		s := NewStore(t.TempDir(), "p")
+		writeLog(t, s, logLine(t, 2, "a")+withVersion(t, literal)+logLine(t, 2, "c"))
+		got, err := s.ReadAll()
+		if err == nil || got != nil || !strings.Contains(err.Error(), " line 2") {
+			t.Errorf("schema_version %s: ReadAll = %d events, %v; want no events and an error naming line 2", literal, len(got), err)
+		}
+	}
+}
