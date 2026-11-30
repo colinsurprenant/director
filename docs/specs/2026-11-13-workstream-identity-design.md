@@ -288,7 +288,7 @@ A decision with refs fails closed on an unreadable log for the same reason `reso
 - **Handoff with R ≠ ∅:**
   - P = the elements of R that are handoffs in this log, and X = R \ P.
   - Exit 2 on each refusal; the log stays byte-identical.
-  - `<L>`, `<D>` and `<W>` are printed verbatim, at any length.
+  - `<L>`, `<D>` and `<W>` are printed at any length, through `render.NoControl` (a control or line-breaking character becomes a space).
 
 1. **P = ∅:**
    `emit: refused, nothing written: --refs names no handoff in this project's log (<ids>). If you meant a position, fix --refs; only the first handoff of new work omits --refs, citing those ULIDs in the body.`
@@ -296,13 +296,13 @@ A decision with refs fails closed on an unreadable log for the same reason `reso
    ```
    emit: refused, nothing written: --refs names positions of several workstreams ([<A>] <ULIDs>; [<B>] <ULIDs>); a handoff replaces positions of one workstream only.
    - A position you only started from is not replaced: drop it from --refs and cite its ULID in the body. Keep the refs of the workstream this handoff continues, with --workstream <that name> unless it is [<D>].
-   - Only if this body carries the whole content of every listed position: emit it with --workstream <name> and no --refs (or only your own earlier handoff there), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -
+   - Only if this body carries the whole content of every listed position: emit it with --workstream <name>, naming in --refs your own earlier handoff there, if you have one (otherwise no --refs), then retire the listed positions you wrote (ask the human before concluding one another session wrote) with: director emit --type note --workstream <name> --conclude <their live ULIDs> -
    ```
 3. **L = P's workstream. W given and W ≠ L.**
    ```
    emit: refused, nothing written: --refs names position(s) of [<L>] (<ULIDs>), but --workstream is [<W>]; a handoff replaces positions only on their own workstream.
    - If you meant a position of [<W>], fix --refs. Live on [<W>]: <ULIDs, or "none">.
-   - To move this work to [<W>]: read each position in full (director show <ULID>), emit this body with --workstream <W> and no --refs (or only your own earlier handoff there), then: director emit --type note --workstream <W> --conclude <their live ULIDs> -
+   - To move this work to [<W>]: read each position in full (director show <ULID>), emit this body with --workstream <W>, naming in --refs your own earlier handoff there, if you have one (otherwise no --refs), then conclude the moved positions you wrote (ask the human before concluding one another session wrote): director emit --type note --workstream <W> --conclude <their live ULIDs> -
    ```
 4. **W absent and L ≠ D (the foreign-workstream guard).** First line: `emit: refused, nothing written: --refs names position(s) of [<L>] (<ULIDs>), not this checkout's default [<D>].`
    - The remedies:
@@ -995,7 +995,7 @@ Replace "Then run `director open-items` (from that directory) and keep the list"
 4. **Update anything else that restates the old rules.** Skills, memory files and instruction files of your own (or of tools you run on top of Director) may still say that a handoff without `--refs` retires every older position, or that a conclusion retires everything older. A session that reads that will keep avoiding handoffs beside other sessions. Search for those phrases and fix them.
 5. **Run `director doctor`:** binaries, stale copies, recent late schema-1 writes, newer-schema events, and the count of session starts Director stayed out of.
 6. **Existing positions stay correct.** Stacked positions on a checkout default keep working: each session continues its own with `--refs`, which retires exactly that one.
-   - Naming lines is optional and happens at a session's next checkpoint. Choose the name first, emit the handoff as a root with `--workstream <name>` (the body carries the whole position), then `director emit --type note --workstream <name> --conclude <old ULID> -`.
+   - Naming lines is optional and happens at a session's next checkpoint. Choose the name first, emit the handoff as a root with `--workstream <name>` (the body carries the whole position), then, for a position this session wrote, `director emit --type note --workstream <name> --conclude <old ULID> -` (ask the human before concluding another session's).
    - Do this only after that line's other running sessions have checkpointed.
 7. **Old or finished lines:** close them with `/director:complete <workstream>`. The note is tagged with that workstream.
    - Run `director open-items --all` once. Close tags you recognize that never held a handoff with the same command (an item-only close-out).

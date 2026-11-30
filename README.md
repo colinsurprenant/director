@@ -232,7 +232,7 @@ Then:
 4. **Update anything else that restates the old rules.** Skills, memory files and instruction files of your own (or of tools you run on top of Director) may still say that a handoff without `--refs` retires every older position, or that a conclusion retires everything older. A session that reads that will keep avoiding handoffs beside other sessions. Search for those phrases and fix them.
 5. **Run `director doctor`:** binaries, stale copies, recent late schema-1 writes, newer-schema events, and the count of session starts Director stayed out of.
 6. **Existing positions stay correct.** Stacked positions on a checkout default keep working: each session continues its own with `--refs`, which retires exactly that one.
-   - Naming lines is optional and happens at a session's next checkpoint. Choose the name first, emit the handoff as a root with `--workstream <name>` (the body carries the whole position), then `director emit --type note --workstream <name> --conclude <old ULID> -`.
+   - Naming lines is optional and happens at a session's next checkpoint. Choose the name first, emit the handoff as a root with `--workstream <name>` (the body carries the whole position), then, for a position this session wrote, `director emit --type note --workstream <name> --conclude <old ULID> -` (ask the human before concluding another session's).
    - Do this only after that line's other running sessions have checkpointed.
 7. **Old or finished lines:** close them with `/director:complete <workstream>`. The note is tagged with that workstream.
    - Run `director open-items --all` once. Close tags you recognize that never held a handoff with the same command (an item-only close-out).

@@ -372,7 +372,7 @@ func TestEmitHandoffGuards(t *testing.T) {
 				t.Errorf("%v: first line wrong, want %q:\n%s", args, want, stderr)
 			}
 			const drop = "- A position you only started from is not replaced: drop it from --refs and cite its ULID in the body."
-			const only = "- Only if this body carries the whole content of every listed position: emit it with --workstream <name> and no --refs (or only your own earlier handoff there), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -"
+			const only = "- Only if this body carries the whole content of every listed position: emit it with --workstream <name>, naming in --refs your own earlier handoff there, if you have one (otherwise no --refs), then retire the listed positions you wrote (ask the human before concluding one another session wrote) with: director emit --type note --workstream <name> --conclude <their live ULIDs> -"
 			if !strings.Contains(stderr, drop) || !strings.Contains(stderr, only) || !precedes(stderr, drop, only) {
 				t.Errorf("%v: the remedies are missing, reworded or out of order:\n%s", args, stderr)
 			}
@@ -393,7 +393,7 @@ func TestEmitHandoffGuards(t *testing.T) {
 			t.Errorf("first line wrong, want %q:\n%s", first, stderr)
 		}
 		fix := "- If you meant a position of [" + f.d + "], fix --refs. Live on [" + f.d + "]: " + f.mainPos + ".\n"
-		move := "- To move this work to [" + f.d + "]: read each position in full (director show <ULID>), emit this body with --workstream " + f.d + " and no --refs (or only your own earlier handoff there), then: director emit --type note --workstream " + f.d + " --conclude <their live ULIDs> -"
+		move := "- To move this work to [" + f.d + "]: read each position in full (director show <ULID>), emit this body with --workstream " + f.d + ", naming in --refs your own earlier handoff there, if you have one (otherwise no --refs), then conclude the moved positions you wrote (ask the human before concluding one another session wrote): director emit --type note --workstream " + f.d + " --conclude <their live ULIDs> -"
 		if !strings.Contains(stderr, fix) || !strings.Contains(stderr, move) || !precedes(stderr, fix, move) {
 			t.Errorf("the remedies are missing, reworded or out of order:\n%s", stderr)
 		}
