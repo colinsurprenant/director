@@ -397,7 +397,9 @@ Just start Claude Code (or Codex, or OpenCode, or Copilot CLI) in the adopted re
   session continues one is decided from what you ask it to do.
 
 Director stays out of some sessions: a subagent and a Claude Code print-mode run (`claude -p`) get no
-injection and no liveness row, and nothing is injected into anything started with `DIRECTOR_DISABLE`.
+injection (and a subagent no guard or nudge), a print-mode run gets no liveness row, and nothing is injected
+into anything started with `DIRECTOR_DISABLE`. On Claude Code and Codex a subagent's tool calls still mark
+the parent session as active in that checkout, for up to 4 hours after the last one.
 See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
 You don't run anything. The session is now coordinating. As it works, its `PostToolUse` hook keeps the

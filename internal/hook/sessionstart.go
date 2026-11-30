@@ -276,7 +276,10 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// row's lifetime actually is: PostToolUse heartbeats materialize it,
 		// every allowed Stop archives it per turn (stop.go), and SessionEnd reaps
 		// it when the session exits (sessionend.go), including an /exit with zero
-		// turns. So a live row means a sibling is MID-TURN right now, or was
+		// turns. A subagent's tool call (Claude Code, Codex) refreshes its
+		// parent's row too (subagentRefreshesRow). So a live row means a sibling is
+		// MID-TURN right now, had a subagent make a tool call within the TTL (the
+		// row outlives the parent's turn until its next Stop or SessionEnd), or was
 		// killed ungracefully within the TTL. A sibling sitting at its prompt
 		// between turns has no row and is NOT detected — the signal is honest but
 		// narrow. Fail open: a fleet read problem costs the hint, never the Ground
@@ -601,8 +604,10 @@ func charterText(hub, repoKey string) string {
 // (register and heartbeat) and skips the handoff nudge (posttooluse.go); it does
 // NOT stop the SessionStart injection or the Stop guard. It is not the subagent
 // test: a subagent is recognised by its agent_id and muted whole in Dispatch
-// (muteReason), before any handler runs, so none reaches this. The complete
-// opt-outs are those mutes and DIRECTOR_DISABLE.
+// (muteReason), before any handler runs, so none reaches a handler. The one
+// thing a subagent's PostToolUse does is the fleet-row refresh Dispatch runs for
+// it (subagentRefreshesRow), which applies this check too. The complete opt-outs
+// are those mutes and DIRECTOR_DISABLE.
 func isThrowawaySession(in Input) bool {
 	return strings.TrimSpace(in.SessionID) == ""
 }

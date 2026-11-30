@@ -44,42 +44,36 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 	// and both the heartbeat and the handoff nudge need the same workstream.
 	// A session with no session_id (throwaway) skips both: it must not
 	// materialize a liveness row (H3). A muted subagent never gets here: Dispatch
-	// returns before this handler, so its calls neither heartbeat the parent's row
-	// nor touch the flush counter or the nudge marker.
-	if !isThrowawaySession(in) {
-		if ws, err := identity.Resolve(in.CWD); err != nil {
-			logFailure(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("resolve workstream from %q: %v", in.CWD, err))
-		} else {
-			// Heartbeat first, regardless of any nudge setting: liveness is derived
-			// from heartbeat age (§5.5), and PostToolUse — firing on every tool call —
-			// is what keeps a long-running ACTIVE session from aging into idle/
-			// dormant. fleet.Heartbeat is create-or-update; failures log and continue.
-			if err := fleet.Heartbeat(hub, ws.ID, sessionUUID(in), time.Now()); err != nil {
-				logFailure(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("heartbeat: %v", err))
-			}
-
-			// Handoff-threshold nudge (handoffnudge.go): it has the real context-fill
-			// signal, so when it fires this call carries ITS nudge alone — never
-			// stacked with the blind flush nudge below on the same tool call.
-			// The nudge text names /director:handoff — rewrite it for the starting
-			// agent's command namespace, same rule as the session-start protocol.
-			// (Inert off Claude Code today — the nudge needs a CC transcript — but
-			// the rewrite must not be the thing that breaks when that changes.)
-			//
-			// Copilot is skipped EXPLICITLY, the same enforcement handleStop applies
-			// to the emit-guard: its PostToolUse payload carries no transcript_path
-			// at all, and the path on its Stop payload names an events.jsonl in
-			// Copilot's own format (verified live on copilot 1.0.80). A tail-read
-			// there could only mis-measure a foreign file, once per tool call.
-			flavor := agentFlavor(in)
-			if flavor != "copilot" {
-				if text, usage := runHandoffNudge(in, hub, ws); text != "" {
-					if err := writePostToolUseContext(out, commandNamesFor(text, flavor), flavor); err != nil {
-						return fmt.Errorf("write handoff nudge: %w", err)
-					}
-					logSuccess(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("handoff nudge fired at ~%d context tokens", usage))
-					return nil
+	// returns before this handler, so its calls reach neither the nudges nor the
+	// flush counter nor the nudge marker; the one thing a subagent's call does
+	// is the heartbeat below, which Dispatch runs for it on its own
+	// (subagentRefreshesRow) and whose failure it never logs.
+	ws, resolved, err := refreshFleetRow(in, hub)
+	if err != nil {
+		logFailure(hub, EventPostToolUse, in.SessionID, err.Error())
+	}
+	if resolved {
+		// Handoff-threshold nudge (handoffnudge.go): it has the real context-fill
+		// signal, so when it fires this call carries ITS nudge alone — never
+		// stacked with the blind flush nudge below on the same tool call.
+		// The nudge text names /director:handoff — rewrite it for the starting
+		// agent's command namespace, same rule as the session-start protocol.
+		// (Inert off Claude Code today — the nudge needs a CC transcript — but
+		// the rewrite must not be the thing that breaks when that changes.)
+		//
+		// Copilot is skipped EXPLICITLY, the same enforcement handleStop applies
+		// to the emit-guard: its PostToolUse payload carries no transcript_path
+		// at all, and the path on its Stop payload names an events.jsonl in
+		// Copilot's own format (verified live on copilot 1.0.80). A tail-read
+		// there could only mis-measure a foreign file, once per tool call.
+		flavor := agentFlavor(in)
+		if flavor != "copilot" {
+			if text, usage := runHandoffNudge(in, hub, ws); text != "" {
+				if err := writePostToolUseContext(out, commandNamesFor(text, flavor), flavor); err != nil {
+					return fmt.Errorf("write handoff nudge: %w", err)
 				}
+				logSuccess(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("handoff nudge fired at ~%d context tokens", usage))
+				return nil
 			}
 		}
 	}
@@ -109,6 +103,32 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 	}
 	logSuccess(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("flush nudge fired at tool #%d", count))
 	return nil
+}
+
+// refreshFleetRow resolves the session's workstream and creates or refreshes
+// its fleet row (the heartbeat): liveness is derived from heartbeat age (§5.5),
+// and PostToolUse, firing on every tool call, is what keeps a long-running
+// ACTIVE session from aging into idle/dormant. fleet.Heartbeat is
+// create-or-update, so it also recreates the row a Stop archived. It is the
+// whole of what a muted subagent's call does (Dispatch, subagentRefreshesRow).
+//
+// A session with no session_id (throwaway) refreshes nothing and reports no
+// error: it must not materialize a liveness row (H3). resolved is true once the
+// workstream resolved, whatever the heartbeat then did: the handoff nudge needs
+// the workstream, not the row. err is the failure to report, from either step,
+// already worded for the health log; the caller decides whether to log it.
+func refreshFleetRow(in Input, hub string) (ws identity.Workstream, resolved bool, err error) {
+	if isThrowawaySession(in) {
+		return identity.Workstream{}, false, nil
+	}
+	ws, err = identity.Resolve(in.CWD)
+	if err != nil {
+		return identity.Workstream{}, false, fmt.Errorf("resolve workstream from %q: %w", in.CWD, err)
+	}
+	if err := fleet.Heartbeat(hub, ws.ID, sessionUUID(in), time.Now()); err != nil {
+		return ws, true, fmt.Errorf("heartbeat: %w", err)
+	}
+	return ws, true, nil
 }
 
 // nudgeInterval reads the opt-in cadence from DIRECTOR_FLUSH_NUDGE_EVERY. A

@@ -270,7 +270,7 @@ func TestT3ResumeAcrossCompaction(t *testing.T) {
 	}
 	where := out[strings.Index(out, "## where we are\n"):strings.Index(out, "\n## carried forward")]
 	if lines := nonEmptyLines(where); len(lines) != 2 || !strings.Contains(lines[1], "["+ws+"] after compaction") {
-		t.Fatalf("two session uuids did not collapse to one workstream [%s] with one position in the brief:\n%s", ws, out)
+		t.Fatalf("the brief does not show the two emits on the one persisted workstream [%s] with the handoff as its one position:\n%s", ws, out)
 	}
 	if !strings.Contains(out, "before compaction") {
 		t.Fatalf("the entry from before the compaction boundary is missing from the brief:\n%s", out)

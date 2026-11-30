@@ -181,19 +181,24 @@ var muteCauses = []struct {
 // of the same payload without the signal acts (so the muted run is not vacuous),
 // and the muted run exits 0, prints nothing and leaves the whole hub, fleet row,
 // health log, tool counter and nudge marker included, byte for byte as it was.
+// The one exception is a subagent's PostToolUse, which refreshes its parent's
+// fleet row (subagentRefreshesRow): there that row may be rewritten, and nothing
+// else in the hub may change, so no counter, nudge marker or health line appears.
 func TestMutedHooksTouchNothing(t *testing.T) {
 	const sid = "s-real"
 	cases := []struct {
-		name    string
-		event   string
-		env     map[string]string
-		payload func(f muteFixture, extra []string) string
-		control func(t *testing.T, f muteFixture, out string, before, after map[string]string)
+		name                 string
+		event                string
+		env                  map[string]string
+		subagentRefreshesRow bool // a subagent's call may rewrite the parent's row, and only that
+		payload              func(f muteFixture, extra []string) string
+		control              func(t *testing.T, f muteFixture, out string, before, after map[string]string)
 	}{
 		{
 			name: "posttooluse flush nudge", event: EventPostToolUse,
-			env:     map[string]string{"DIRECTOR_FLUSH_NUDGE_EVERY": "1"},
-			payload: func(f muteFixture, extra []string) string { return toolJSON(sid, f.repo, "", extra...) },
+			env:                  map[string]string{"DIRECTOR_FLUSH_NUDGE_EVERY": "1"},
+			subagentRefreshesRow: true,
+			payload:              func(f muteFixture, extra []string) string { return toolJSON(sid, f.repo, "", extra...) },
 			control: func(t *testing.T, f muteFixture, out string, before, after map[string]string) {
 				if !strings.Contains(out, "director emit") {
 					t.Errorf("control: want the flush nudge, got %q", out)
@@ -212,8 +217,9 @@ func TestMutedHooksTouchNothing(t *testing.T) {
 		},
 		{
 			name: "posttooluse handoff nudge", event: EventPostToolUse,
-			env:     map[string]string{handoffNudgeEnv: "100000"},
-			payload: func(f muteFixture, extra []string) string { return toolJSON(sid, f.repo, f.transcript, extra...) },
+			env:                  map[string]string{handoffNudgeEnv: "100000"},
+			subagentRefreshesRow: true,
+			payload:              func(f muteFixture, extra []string) string { return toolJSON(sid, f.repo, f.transcript, extra...) },
 			control: func(t *testing.T, f muteFixture, out string, before, after map[string]string) {
 				if !strings.Contains(out, "/director:handoff") {
 					t.Errorf("control: want the handoff nudge, got %q", out)
@@ -292,7 +298,18 @@ func TestMutedHooksTouchNothing(t *testing.T) {
 					if out := f.run(t, c.event, c.payload(f, cause.extra)); out != "" {
 						t.Errorf("muted hook wrote %q", out)
 					}
-					if after := hubSnapshot(t, f.hub); !maps.Equal(before, after) {
+					after := hubSnapshot(t, f.hub)
+					if cause.reason == muteSubagent && c.subagentRefreshesRow {
+						changed := changedFiles(before, after)
+						if len(changed) == 0 {
+							t.Error("a subagent's call must refresh its parent's fleet row")
+						}
+						for _, n := range changed {
+							if filepath.Dir(n) != "fleet" {
+								t.Errorf("a subagent's call changed %s: only the parent's live fleet row may change", n)
+							}
+						}
+					} else if !maps.Equal(before, after) {
 						t.Errorf("muted hook changed the hub: %v", changedFiles(before, after))
 					}
 				})
@@ -566,8 +583,9 @@ func TestAgentIDIsLenient(t *testing.T) {
 // TestCodexChildToolHooksAreMutedBySubagent is K17, with fixtures in the
 // observed shape from synthetic ids and paths: a child's PostToolUse carries the
 // parent's session_id, a non-empty agent_id with agent_type default, and a
-// rollout- transcript path. agent_id mutes it, so it neither heartbeats nor
-// nudges; the same payload without agent_id is the parent's and heartbeats.
+// rollout- transcript path. agent_id mutes it, so it never nudges and touches no
+// counter; its one effect is to refresh the parent's fleet row. The same payload
+// without agent_id is the parent's and heartbeats and nudges.
 func TestCodexChildToolHooksAreMutedBySubagent(t *testing.T) {
 	const parent = "019e0000-0000-7000-8000-000000000001"
 	rollout := "/home/u/.codex/sessions/2026/11/26/rollout-2026-11-26T00-00-00-" + parent + ".jsonl"
@@ -586,8 +604,10 @@ func TestCodexChildToolHooksAreMutedBySubagent(t *testing.T) {
 	if out := f.run(t, EventPostToolUse, child(`"agent_id":"019e0000-0000-7000-8000-0000000000c1"`, `"agent_type":"default"`)); out != "" {
 		t.Errorf("a muted child call wrote %q", out)
 	}
-	if after := hubSnapshot(t, f.hub); !maps.Equal(before, after) {
-		t.Errorf("a child's tool call touched the hub (heartbeat, counter or nudge): %v", changedFiles(before, after))
+	mid := hubSnapshot(t, f.hub)
+	changed := changedFiles(before, mid)
+	if len(changed) != 1 || filepath.Dir(changed[0]) != "fleet" {
+		t.Errorf("a child's tool call must rewrite the parent's fleet row and nothing else (no counter, nudge marker or health line): %v", changed)
 	}
 
 	// Without agent_id the payload is the parent's own: it heartbeats and nudges.
@@ -595,12 +615,16 @@ func TestCodexChildToolHooksAreMutedBySubagent(t *testing.T) {
 		t.Errorf("the same payload without agent_id must be treated as the parent's and nudge, got %q", out)
 	}
 	after := hubSnapshot(t, f.hub)
-	var heartbeat bool
-	for _, n := range changedFiles(before, after) {
-		heartbeat = heartbeat || strings.HasPrefix(n, "fleet"+string(filepath.Separator))
+	var heartbeat, counter bool
+	for _, n := range changedFiles(mid, after) {
+		heartbeat = heartbeat || filepath.Dir(n) == "fleet"
+		counter = counter || n == filepath.Join("health", "posttooluse."+parent+".count")
 	}
 	if !heartbeat {
 		t.Error("the same payload without agent_id must heartbeat the parent's row")
+	}
+	if !counter {
+		t.Error("the same payload without agent_id must bump the parent's counter")
 	}
 }
 
@@ -646,6 +670,177 @@ func TestCopilotSubagentHooksCreateNothing(t *testing.T) {
 	f.run(t, EventPostToolUse, toolJSON(parent, f.repo, ""))
 	if _, ok := hubSnapshot(t, f.hub)[filepath.Join("health", "posttooluse."+parent+".count")]; !ok {
 		t.Error("control: the parent's own PostToolUse must bump its counter")
+	}
+}
+
+// --- subagent tool calls keep the parent's fleet row alive ------------------------
+
+// parentRollout is a Codex transcript path in the observed shape, so a payload
+// carrying it reads as Codex.
+const parentRollout = "/home/u/.codex/sessions/2026/11/26/rollout-2026-11-26T00-00-00-parent.jsonl"
+
+// archivedParent seeds session sid's row from an attended start, then lets a
+// Stop archive it: the state a turn is in when it begins by dispatching a
+// subagent, or after a background one outlives it.
+func (f muteFixture) archivedParent(t *testing.T, sid string) {
+	t.Helper()
+	f.seedAttended(t, sid)
+	f.run(t, EventStop, stopJSON(sid, f.repo, f.plain, false))
+	if fleetRowExists(t, f.hub, f.wsID) || !fleetArchivedRowExists(t, f.hub, f.wsID) {
+		t.Fatal("seed: the Stop must archive the parent's row")
+	}
+}
+
+// TestSubagentToolCallRecreatesTheParentRow is the review's scenario, on each
+// harness whose subagent carries the parent's session_id: session A starts and
+// stops (row archived), a PostToolUse with A's session_id and an agent_id
+// arrives, then session B starts in the same checkout and gets the "Other
+// sessions" note. Without the subagent's call B gets no note. The call itself
+// prints nothing, counts nothing and leaves no nudge marker and no health line:
+// the row is the only thing it writes.
+func TestSubagentToolCallRecreatesTheParentRow(t *testing.T) {
+	const note = "## Other sessions\n1 other session(s) are mid-turn in this checkout"
+	for _, c := range []struct {
+		name       string
+		transcript string
+	}{
+		{"claude", ""},
+		{"codex", parentRollout},
+	} {
+		start := func(t *testing.T, f muteFixture) string {
+			return injectedContext(t, f.run(t, EventSessionStart, startJSON("s-B", f.repo, "startup")))
+		}
+		t.Run(c.name+" control: no subagent call, no note", func(t *testing.T) {
+			f := newMuteFixture(t)
+			f.archivedParent(t, "s-A")
+			if ctx := start(t, f); strings.Contains(ctx, "## Other sessions") {
+				t.Errorf("with the parent's row archived B must get no note:\n%.1500s", ctx)
+			}
+		})
+		t.Run(c.name, func(t *testing.T) {
+			// Every nudge is armed, so an unmuted call would print and count.
+			t.Setenv("DIRECTOR_FLUSH_NUDGE_EVERY", "1")
+			t.Setenv(handoffNudgeEnv, "100000")
+			f := newMuteFixture(t)
+			f.archivedParent(t, "s-A")
+			healthBefore := readHealth(t, f.hub)
+			before := hubSnapshot(t, f.hub)
+
+			transcript := f.transcript
+			if c.transcript != "" {
+				transcript = c.transcript
+			}
+			sub := toolJSON("s-A", f.repo, transcript, `"agent_id":"agent-7"`, `"agent_type":"general-purpose"`)
+			if out := f.run(t, EventPostToolUse, sub); out != "" {
+				t.Errorf("a subagent's call wrote %q", out)
+			}
+			if !fleetRowExists(t, f.hub, f.wsID) {
+				t.Fatal("a subagent's call must recreate the parent's row")
+			}
+			after := hubSnapshot(t, f.hub)
+			for _, n := range changedFiles(before, after) {
+				if filepath.Dir(n) != "fleet" {
+					t.Errorf("a subagent's call changed %s: only the parent's live row may change", n)
+				}
+			}
+			if got := readHealth(t, f.hub); got != healthBefore {
+				t.Errorf("a subagent's call left a health line:\n%s", strings.TrimPrefix(got, healthBefore))
+			}
+			for name := range after {
+				base := filepath.Base(name)
+				if strings.HasPrefix(base, "posttooluse.") || strings.HasPrefix(base, "handoffnudge.") {
+					t.Errorf("a subagent's call left a counter or nudge marker: %s", name)
+				}
+			}
+
+			if ctx := start(t, f); !strings.Contains(ctx, note) {
+				t.Errorf("B must get the %q note after the subagent's call:\n%.1500s", note, ctx)
+			}
+		})
+	}
+}
+
+// TestSubagentRefreshNeedsAllThreeConditions pins the three conditions under
+// which a muted subagent PostToolUse refreshes the row, and that every other
+// case creates nothing: the flavor is claude or codex; session_id differs from
+// agent_id (a Copilot child carries one value in both); the print-mode pair is
+// not exported (muteReason answers subagent first, so it is checked on its own);
+// and a payload with no session_id is a throwaway that never gets a row.
+func TestSubagentRefreshNeedsAllThreeConditions(t *testing.T) {
+	const agent = `"agent_id":"agent-7"`
+	for _, c := range []struct {
+		name       string
+		session    string
+		extra      string // the agent_id member
+		transcript string
+		flavorEnv  string // DIRECTOR_HOOK_AGENT
+		agentField string // the payload's `agent` member, as the OpenCode plugin sets it
+		pair       bool
+		wantRow    bool
+	}{
+		{name: "claude", session: "s-A", extra: agent, wantRow: true},
+		{name: "codex", session: "s-A", extra: agent, transcript: parentRollout, wantRow: true},
+		{name: "copilot flavor with distinct ids", session: "s-A", extra: agent, flavorEnv: "copilot"},
+		{name: "opencode flavor", session: "s-A", extra: agent, agentField: "opencode"},
+		{name: "session_id equals agent_id", session: "agent-7", extra: agent},
+		{name: "session_id equals agent_id on codex", session: "agent-7", extra: agent, transcript: parentRollout},
+		{name: "print-mode pair on claude", session: "s-A", extra: agent, pair: true},
+		{name: "print-mode pair on codex", session: "s-A", extra: agent, transcript: parentRollout, pair: true},
+		{name: "no session_id", session: "", extra: agent},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newMuteFixture(t)
+			f.archivedParent(t, "s-A")
+			t.Setenv("DIRECTOR_FLUSH_NUDGE_EVERY", "1")
+			if c.flavorEnv != "" {
+				t.Setenv(hookAgentEnv, c.flavorEnv)
+			}
+			if c.pair {
+				printPair(t)
+			}
+			extra := []string{c.extra}
+			if c.agentField != "" {
+				extra = append(extra, `"agent":`+jsonString(c.agentField))
+			}
+			before := hubSnapshot(t, f.hub)
+			if out := f.run(t, EventPostToolUse, toolJSON(c.session, f.repo, c.transcript, extra...)); out != "" {
+				t.Errorf("wrote %q", out)
+			}
+			if got := fleetRowExists(t, f.hub, f.wsID); got != c.wantRow {
+				t.Errorf("a live row exists = %t, want %t", got, c.wantRow)
+			}
+			if after := hubSnapshot(t, f.hub); !c.wantRow && !maps.Equal(before, after) {
+				t.Errorf("the call changed the hub: %v", changedFiles(before, after))
+			}
+		})
+	}
+}
+
+// TestSubagentRefreshFailureLeavesNoHealthLine: a refresh that fails (the cwd is
+// no repository, so no workstream resolves) is dropped, where the same payload
+// without agent_id logs the failure.
+func TestSubagentRefreshFailureLeavesNoHealthLine(t *testing.T) {
+	hub := t.TempDir()
+	notARepo := t.TempDir()
+	run := func(extra ...string) string {
+		var out bytes.Buffer
+		if code := Dispatch(EventPostToolUse, strings.NewReader(toolJSON("s-A", notARepo, "", extra...)), &out, hub); code != 0 {
+			t.Fatalf("exit %d, want 0", code)
+		}
+		return out.String()
+	}
+
+	if out := run(`"agent_id":"agent-7"`); out != "" {
+		t.Errorf("a subagent's failing call wrote %q", out)
+	}
+	if got := hubSnapshot(t, hub); len(got) != 0 {
+		t.Errorf("a subagent's failing call left files in the hub: %v", got)
+	}
+
+	// Control: the parent's own call logs the same failure.
+	run()
+	if got := readHealth(t, hub); !strings.Contains(got, "resolve workstream") {
+		t.Errorf("control: the parent's call must log the failure, health log is %q", got)
 	}
 }
 
