@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,4 +82,65 @@ func TestRunRenderRejectsPositionals(t *testing.T) {
 			t.Errorf("render %v stdout = %q stderr = %q, want a usage line only", args, stdout, stderr)
 		}
 	}
+}
+
+// A positional stops Go's flag parsing, so `brief my-repo-key` and
+// `status x --project k` used to print the whole-hub brief with exit 0. They are
+// usage errors, as for render, and print nothing.
+func TestRunBriefRejectsPositionals(t *testing.T) {
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	ev := event.Event{
+		ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision,
+		Workstream: "widget-main", Body: "a decision the brief would print",
+	}
+	if err := event.NewStore(hub, "widget").Append(ev); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"brief", "my-repo-key"},
+		{"brief", "--project", "widget", "extra"},
+		{"brief", "extra", "--project", "widget"},
+		{"status", "x", "--project", "k"},
+	} {
+		var code int
+		stdout, stderr := captureStreams(t, func() { code = run(args) })
+		if code != 2 {
+			t.Errorf("%v exit = %d, want 2", args, code)
+		}
+		if stdout != "" || !strings.HasSuffix(stderr, "usage: director brief [--project <repo-key>]\n") {
+			t.Errorf("%v stdout = %q stderr = %q, want the brief usage line and no output", args, stdout, stderr)
+		}
+	}
+}
+
+// The render package's brief errors carry no "brief: " prefix of their own: the
+// command adds the one, so a failure reads "brief: read log for widget: ...", not
+// "brief: brief: read log for widget: ...".
+func TestRunBriefErrorsCarryOnePrefix(t *testing.T) {
+	t.Run("a log that cannot be read", func(t *testing.T) {
+		hub := t.TempDir()
+		t.Setenv("DIRECTOR_HUB", hub)
+		writeLogText(t, hub, "widget", `{"id":"x","body":"`+strings.Repeat("a", 1<<20)+`"}`+"\n")
+		for _, args := range [][]string{{"brief", "--project", "widget"}, {"brief"}} {
+			var code int
+			stdout, stderr := captureStreams(t, func() { code = run(args) })
+			if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "brief: read log for widget: ") || strings.Contains(stderr, "brief: brief") {
+				t.Errorf("%v: exit %d stdout %q stderr %q, want exit 1 and one 'brief: read log for widget: ' prefix", args, code, stdout, stderr)
+			}
+		}
+	})
+	t.Run("a projects directory that cannot be listed", func(t *testing.T) {
+		hub := t.TempDir()
+		t.Setenv("DIRECTOR_HUB", hub)
+		if err := os.WriteFile(filepath.Join(hub, "projects"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var code int
+		stdout, stderr := captureStreams(t, func() { code = run([]string{"brief"}) })
+		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "brief: read projects dir: ") || strings.Contains(stderr, "brief: brief") {
+			t.Errorf("exit %d stdout %q stderr %q, want exit 1 and one 'brief: read projects dir: ' prefix", code, stdout, stderr)
+		}
+	})
 }

@@ -108,11 +108,11 @@ func handoffReport(events []event.Event, p, x []string) (lines []string, live ma
 		case live[r.By] && !named[r.By]:
 			// r.By is live in the log as read and no ref of this handoff names it: the
 			// line states that fact and says nothing of what the handoff does to it.
-			lines = append(lines, fmt.Sprintf("ℹ %s was already replaced by %s, which is live in the log as read; naming it retires nothing more.", id, r.By))
+			lines = append(lines, fmt.Sprintf("ℹ %s was already replaced by %s, which is live in the log as read; naming it retires nothing more.", id, render.NoControl(r.By)))
 		default:
 			// Says what retired the position and nothing about whether that stays
 			// live: true when r.By is retired too, by this handoff or already.
-			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live (%s by %s); naming it retires nothing more.", id, r.Verb, r.By))
+			lines = append(lines, fmt.Sprintf("ℹ %s is no longer live (%s by %s); naming it retires nothing more.", id, r.Verb, render.NoControl(r.By)))
 		}
 	}
 

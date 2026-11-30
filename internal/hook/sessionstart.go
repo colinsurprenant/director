@@ -575,8 +575,10 @@ func resumeChoice(defaultWS string, proj render.Projection) string {
 		if onlyWS != defaultWS {
 			flag = " `--workstream " + render.NoControl(onlyWS) + "`"
 		}
+		// The id comes from the log too, and is printed three times.
+		id := render.NoControl(onlyID)
 		return fmt.Sprintf("## Resume choice\nOne live position: [%s] %s. To continue it, read it in full (`director show %s`) and pass `--refs %s`%s. Other work starts its own workstream (`--workstream <name>` on every emit; default [%s]); a handoff retires only what `--refs` names, so this position stays live.\n",
-			render.NoControl(onlyWS), onlyID, onlyID, onlyID, flag, render.NoControl(defaultWS))
+			render.NoControl(onlyWS), id, id, id, flag, render.NoControl(defaultWS))
 	}
 	return fmt.Sprintf("## Resume choice\n%d live positions on %d workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [%s]. Several under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continue; if one looks covered by a later one, tell the human. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n",
 		positions, workstreams, render.NoControl(defaultWS))

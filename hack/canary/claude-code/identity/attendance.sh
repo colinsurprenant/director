@@ -21,8 +21,9 @@
 # Writes <out>/cc-e-p/ and <out>/cc-e-i/ (captures) and <out>/cc-e-summary.txt,
 # and prints the summary. Exit 0 when both arms launched and ended cleanly, whatever
 # they showed; exit 1 when a launch failed (the summary says which arm and its
-# status: an interactive run that never reached its Stop line within the cap is one,
-# see common.sh for the launch statuses). Every launch is `env -i` with HOME, PATH,
+# status: an interactive run that never reached its Stop line is one, whether the
+# cap ended it or it exited on its own first, even with status 0; see common.sh for
+# the launch statuses). Every launch is `env -i` with HOME, PATH,
 # USER, TERM and DIRECTOR_DISABLE=1.
 set -uo pipefail
 unset CDPATH

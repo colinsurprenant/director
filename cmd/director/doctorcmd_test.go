@@ -1060,6 +1060,33 @@ func TestHubDanglingSymlinkAncestorFails(t *testing.T) {
 	}
 }
 
+// TestHubDanglingSymlinkFails: a hub that is itself a dangling symlink reads as
+// not-exist to Stat, and every first write fails (MkdirAll cannot create through
+// the link). It fails, names the link, and says to remove or repair that path; an
+// ancestor that is the dangling link names the ancestor.
+func TestHubDanglingSymlinkFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privilege on native Windows")
+	}
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	if err := os.Symlink(filepath.Join(root, "no-such-target"), hub); err != nil {
+		t.Fatal(err)
+	}
+	c := hubCheck(hub)
+	want := hub + " cannot be created — " + hub + " is a dangling symlink; the first coordination write (MkdirAll) will fail; remove or repair " + hub
+	if c.level != levelFail || c.detail != want {
+		t.Errorf("a dangling-symlink hub: level %v detail %q, want a fail saying %q", c.level, c.detail, want)
+	}
+
+	below := filepath.Join(hub, "deeper")
+	c = hubCheck(below)
+	want = below + " cannot be created — " + hub + " is a dangling symlink; the first coordination write (MkdirAll) will fail; remove or repair " + hub
+	if c.level != levelFail || c.detail != want {
+		t.Errorf("a hub below a dangling symlink: level %v detail %q, want a fail saying %q", c.level, c.detail, want)
+	}
+}
+
 // TestDoctorHubUnwritableAncestorFails covers the P2 branch: a not-yet-created
 // hub whose nearest existing parent is unwritable must FAIL (the first write's
 // MkdirAll would fail). Guarded off Windows (which ignores unix perms) and root

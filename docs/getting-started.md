@@ -544,7 +544,7 @@ Most sessions need no name: their events land on the checkout's default workstre
 Start with **`director doctor`**: it checks the whole install chain (binary resolution, Claude Code,
 Codex, OpenCode (including whether an OpenCode 2 host can load the plugin), and Copilot CLI hooks, shims present, the hub's sandbox write grant, hub writable) and names the broken link, exiting non-zero when coordination
 would not fire, or when it finds a log from a newer director or, once the hub holds schema-2
-events, a binary that misreads them (before that, such a binary is a warning); it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
+events (or may hold some, when doctor could not read every log), a binary that misreads them (before that, with every log read, such a binary is a warning); it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
 
 | Symptom | Cause & fix |
 |---|---|

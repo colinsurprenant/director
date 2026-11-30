@@ -40,8 +40,10 @@
 # still compared old against new.
 #
 # What each mode fails on (exit 1, naming the cause). Both modes fail on: the
-# old-binary success check; a missing render manifest, or a `render: manifest:`
-# line on stderr; a binary that writes anywhere in the temp hub but health/, or
+# old-binary success check; an old binary that is not a pre-v1.24 build (the first
+# line of its hub-wide brief is not `# director brief — fleet`, the header only a
+# pre-v1.24 binary prints: two builds of the same source would otherwise report
+# ZERO diffs); a missing render manifest, or a `render: manifest:` line on stderr; a binary that writes anywhere in the temp hub but health/, or
 # alters the copied projects/ tree; a coverage gap (the compared projects are not
 # exactly the directories under projects/, or one lacks a command or a manifest; a
 # handoff line that is not a reused id has no saved show; the shows compared are
@@ -159,8 +161,8 @@ usage: $0 [--mode wo2|zero] <hub> <old-binary> <new-binary>
                 handoff id carried by more than one log line (a reused id)
   <new-binary>  the build under test; it must differ from the old binary
 
-both modes also fail on: a missing render manifest, a write outside health/ in
-the temp hub, a coverage gap (a project, a command or a handoff show left
+both modes also fail on: an old binary that is not a pre-v1.24 build, a missing
+render manifest, a write outside health/ in the temp hub, a coverage gap (a project, a command or a handoff show left
 unchecked), an unreadable log, a special file (a FIFO and the like) in the hub's
 projects/ tree, and any other operational error. A reused id alone never fails
 the replay.
@@ -367,8 +369,10 @@ oracle_exempt=0
 run_cmd() {
 	local which=$1 dir=$2 name=$3 bin=$4 rc=0
 	shift 4
+	# stdin is /dev/null: a binary that read it would drain the ids file the show
+	# loop is reading.
 	(cd -- "$cwd" && env -i PATH="$PATH" HOME="$home" DIRECTOR_HUB="$hub" TZ=UTC LC_ALL=C \
-		"$bin" "$@") >"$dir/$name.out" 2>"$dir/$name.err" || rc=$?
+		"$bin" "$@") </dev/null >"$dir/$name.out" 2>"$dir/$name.err" || rc=$?
 	printf '%s\n' "$rc" >"$dir/$name.rc"
 	printf '%s\n' "$*" >"$dir/$name.cmd"
 	[ "$which" != old ] || [ "$oracle_exempt" = 1 ] || oracle_check "$dir" "$name"
@@ -520,8 +524,20 @@ if [ "$mode" = wo2 ]; then
 		die "briefframe listed a different number of projects than the replay discovered"
 fi
 
+# The first line of the hub-wide brief of a pre-v1.24 binary (b41c438
+# internal/render/brief.go:55). A `brief --project` starts with "# project:" and a
+# v1.24 binary prints "# director brief — all projects", so only a pre-v1.24 build
+# prints this line.
+old_brief_header="# director brief — fleet"
+
 echo "hub copy: ${#keys[@]} projects from $hub_in"
 pass old "$old_bin"
+# Both modes: the oracle must be a pre-v1.24 build. Without this, two builds of the
+# same source (or the wrong commit) read as an old binary that agrees with itself.
+old_first_line=$(head -n 1 -- "$out/old/hub/brief.out") ||
+	die "cannot read the old binary's hub-wide brief"
+[ "$old_first_line" = "$old_brief_header" ] ||
+	die "the old binary '$old_bin' is not a pre-v1.24 build: the first line of its hub-wide brief is '$old_first_line', not '$old_brief_header' (build it from b41c438)"
 pass new "$new_bin"
 
 # The replay's verdict.
@@ -545,7 +561,7 @@ verdict_zero() {
 # them, not read from the binary under test).
 old_marker_suffix=" un-consolidated positions — parallel sessions; the next session's handoff consolidates them)"
 new_marker_suffix=" parallel positions on this workstream)"
-old_brief_header="# director brief — fleet"
+# old_brief_header is defined above, before the passes (the release check uses it).
 new_brief_header="# director brief — all projects"
 
 # expect_marker <old file> <expected file> <indent> — the old digest with every
@@ -677,7 +693,8 @@ verdict_wo2() {
 		f=$relpath
 		case $f in
 		p/*/render.out)
-			expect_marker "$out/old/$f" "$work/expected" "  "
+			expect_marker "$out/old/$f" "$work/expected" "  " ||
+				die "cannot build the expected $f from the old pass"
 			n=$(cat -- "$work/expected.n")
 			digest_markers=$((digest_markers + n))
 			;;

@@ -87,7 +87,7 @@ func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
 	store := event.NewStore(hub, repoKey)
 	events, err := store.ReadAll()
 	if err != nil {
-		return fmt.Errorf("brief: read log for %s: %w", repoKey, err)
+		return fmt.Errorf("read log for %s: %w", repoKey, err)
 	}
 	proj := Fold(events)
 
@@ -208,7 +208,7 @@ func projectKeys(hub string) ([]string, error) {
 				return nil, nil
 			}
 		}
-		return nil, fmt.Errorf("brief: read projects dir: %w", err)
+		return nil, fmt.Errorf("read projects dir: %w", err)
 	}
 	var keys []string
 	for _, e := range entries {

@@ -972,6 +972,20 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		}
 	})
 
+	t.Run("several handoffs are listed ascending, whatever order they were typed in", func(t *testing.T) {
+		emitRepo(t)
+		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the first position")
+		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the second position")
+		lo, hi := a, b
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		_, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", hi+","+lo, "cites two handoffs")
+		if !strings.Contains(stderr, "a note's --refs cannot name a handoff ("+lo+", "+hi+"): ") {
+			t.Errorf("stderr must list %s then %s:\n%s", lo, hi, stderr)
+		}
+	})
+
 	// The handoff refusal wins when a note names both: it is the destructive one.
 	t.Run("a handoff and an unknown id: the handoff refusal comes first", func(t *testing.T) {
 		emitRepo(t)

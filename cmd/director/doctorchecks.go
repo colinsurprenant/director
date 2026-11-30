@@ -124,7 +124,10 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 // runDirectorVersion returns stdout of `<path> version` (at most maxProbeOutput
 // bytes of it), or "" when the binary fails or outlives versionProbeTimeout.
 // WaitDelay makes the timeout hold even when a child keeps the stdout pipe open
-// past the kill.
+// past the kill. A binary that exited successfully but left a descendant holding
+// stdout open (a wrapper that backgrounds a helper) makes Run return
+// exec.ErrWaitDelay after copying everything it printed: that output is its
+// answer, not a missing one.
 func runDirectorVersion(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
 	defer cancel()
@@ -133,7 +136,10 @@ func runDirectorVersion(path string) string {
 	stdout := &cappedWriter{max: maxProbeOutput}
 	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil {
-		return ""
+		exitedOK := errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success()
+		if !exitedOK {
+			return ""
+		}
 	}
 	return stdout.buf.String()
 }
@@ -152,7 +158,7 @@ func (in doctorInputs) clock() time.Time {
 func deepChecks(in doctorInputs) []check {
 	scan := scanHubSchemas(in.hub, in.clock())
 	var out []check
-	out = append(out, binariesChecks(in, hubHoldsSchemaV2(scan))...)
+	out = append(out, binariesChecks(in, hubHoldsSchemaV2(scan), hubScanIncomplete(scan))...)
 	out = append(out, lateWriteChecks(scan)...)
 	out = append(out, copiesChecks(in)...)
 	out = append(out, newerSchemaChecks(scan)...)
@@ -187,9 +193,10 @@ type projectSchema struct {
 // error: opening a FIFO blocks until something writes to it. A walk that fails
 // (the projects directory cannot be listed, a project cannot be statted) never
 // reads as an empty hub: it comes back as an entry with walkMsg set, which the
-// log-lines row reports as an incomplete scan. The other checks still work from
-// what was seen (a hub that could not be listed holds no schema-2 event as far as
-// they know), so that row is the signal.
+// log-lines row reports as an incomplete scan. The binaries check treats such a
+// scan (see hubScanIncomplete) that saw no schema-2 event as a hub that may hold
+// one; the other checks work from what was seen, so the log-lines row is their
+// signal.
 func scanHubSchemas(hub string, now time.Time) []projectSchema {
 	projects := filepath.Join(hub, "projects")
 	entries, err := os.ReadDir(projects)
@@ -306,11 +313,24 @@ func summarizeSchemas(key string, events []event.Event, now time.Time) projectSc
 	return sum.finish()
 }
 
-// hubHoldsSchemaV2 reports whether any readable project log holds an event
-// stamped schema 2 or newer.
+// hubHoldsSchemaV2 reports whether any project log, as far as it was read, holds
+// an event stamped schema 2 or newer. A log that was not read says nothing here:
+// hubScanIncomplete reports that.
 func hubHoldsSchemaV2(scan []projectSchema) bool {
 	for _, p := range scan {
 		if p.hasV2 {
+			return true
+		}
+	}
+	return false
+}
+
+// hubScanIncomplete reports whether the scan failed to list the hub's projects
+// or to open or read a log (an entry with walkMsg or readErr set). Lines that did
+// not parse do not make a scan incomplete: every log was read.
+func hubScanIncomplete(scan []projectSchema) bool {
+	for _, p := range scan {
+		if p.walkMsg != "" || p.readErr != nil {
 			return true
 		}
 	}
@@ -544,12 +564,13 @@ func (in doctorInputs) expandTilde(entry string) (string, bool) {
 // that cannot be trusted with a log that may hold schema-2 events: a build whose
 // number cannot be judged (a warning, see parseDirectorVersion) and a release
 // older than firstSchemaV2Release (a failure when the hub already holds a
-// schema-2 event, a warning before). Nothing is reported for a release at or past
-// firstSchemaV2Release. A candidate reached through doctor's working directory is
+// schema-2 event, or when the scan of the logs was incomplete and so may have
+// missed one: hubScanIncomplete; a warning only when every log was read and none
+// holds one). Nothing is reported for a release at or past firstSchemaV2Release. A candidate reached through doctor's working directory is
 // never run: the directory may be an untrusted checkout, and the file its relative
 // PATH entry names is the checkout's own. It is a warning that says so. A nil
 // probe skips the check.
-func binariesChecks(in doctorInputs, hubHasV2 bool) []check {
+func binariesChecks(in doctorInputs, hubHasV2, scanIncomplete bool) []check {
 	if in.directorVersion == nil {
 		return nil
 	}
@@ -572,6 +593,9 @@ func binariesChecks(in doctorInputs, hubHasV2 bool) []check {
 		case versionLess(nums, firstNums) && hubHasV2:
 			level = levelFail
 			msg = fmt.Sprintf("%s is %s, older than %s, and this hub holds schema-2 events: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it", c.path, version, first)
+		case versionLess(nums, firstNums) && scanIncomplete:
+			level = levelFail
+			msg = fmt.Sprintf("%s is %s, older than %s, and this hub may hold schema-2 events doctor could not read: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it, and fix what the log lines rows below name so doctor can read every log", c.path, version, first)
 		case versionLess(nums, firstNums):
 			level = levelWarn
 			msg = fmt.Sprintf("%s is %s, older than %s, and it will misread schema-2 events once they are written; upgrade it", c.path, version, first)

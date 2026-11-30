@@ -35,7 +35,11 @@
 #                 Stop line (the child then dies of the SIGHUP, by design), 124 when
 #                 it had to end it at the cap, the child's own code when the child
 #                 exited first (128+signal for a signal), 127 when it cannot be
-#                 executed, 125 when the pty could not be set up; 97 as above.
+#                 executed, 125 when the pty could not be set up; 97 as above; and 96
+#                 when ptyrun reported 0 but fired.log has no Stop line (the child
+#                 exited 0 before reaching a turn). 96 is not unique: a child can
+#                 exit with it too, so command.txt's "no-stop:" line, not the number,
+#                 says which it was.
 # attendance.sh runs its arms through idc_arm, which records a failed arm; the
 # summary marks it and the script exits 1 at the end (idc_exit_status).
 # Claude Code still writes its own session transcripts under ~/.claude/projects.
@@ -274,7 +278,9 @@ idc_headless() {
 # fresh pty with no keystrokes (ptyrun.py). It ends 6 s after the first Stop line of
 # fired.log ("<ts> Stop" or "<ts> Stop <pid>"), or at the cap. The capture dir must not exist (refused even under
 # --dry-run). Returns ptyrun's exit status (header: 0 after a Stop, 124 at the cap,
-# the child's own code, 127, 125).
+# the child's own code, 127, 125), except that a 0 with no Stop line in fired.log
+# (the child exited 0 on its own before reaching a turn: ptyrun cannot tell that
+# from a match) becomes 96, with a "no-stop:" line in command.txt.
 idc_pty() {
   local arm="$1" cwd="$2" max="$3" d rc settings
   shift 3
@@ -295,6 +301,13 @@ idc_pty() {
       claude "$@" --settings "$settings"
   ) </dev/null >"$d/pty.raw" 2>"$d/pty.err"
   rc=$?
+  # ptyrun returns the child's own status when the child exits before the
+  # --wait-for match, so a 0 can mean "exited 0 without a turn". Every other path
+  # already ends non-zero (the cap, a non-zero child exit, a match implies a Stop).
+  if [ "$rc" -eq 0 ] && ! grep -Eq -- '^[^ ]+ Stop( |$)' "$d/fired.log" 2>/dev/null; then
+    rc=96
+    printf 'no-stop: the interactive run exited 0 without reaching Stop (no Stop line in fired.log)\n' >>"$d/command.txt"
+  fi
   printf 'rc: %s\n' "$rc" >>"$d/command.txt"
   printf 'ptyrun: %s\n' "$(tr '\n' ' ' <"$d/pty.err")" >>"$d/command.txt"
   return "$rc"

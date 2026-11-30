@@ -97,7 +97,7 @@ func runShow(args []string) int {
 // lifecycle string `show --json` carries for the same event.
 func formatEvent(ev event.Event, retirement render.Retirement) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s", ev.ID, ev.Type)
+	fmt.Fprintf(&b, "%s %s", render.NoControl(ev.ID), ev.Type)
 	if ev.Status != "" {
 		fmt.Fprintf(&b, " [status:%s]", ev.Status)
 	}
@@ -116,11 +116,11 @@ func formatEvent(ev event.Event, retirement render.Retirement) string {
 		fmt.Fprintf(&b, "promoted_to: %s\n", ev.PromotedTo)
 	}
 	if len(ev.Refs) > 0 {
-		fmt.Fprintf(&b, "refs: %s\n", strings.Join(ev.Refs, " "))
+		fmt.Fprintf(&b, "refs: %s\n", render.NoControl(strings.Join(ev.Refs, " ")))
 	}
 	// Last header line, so it sits beside the [status:...] tag it corrects.
 	if retirement.By != "" {
-		fmt.Fprintf(&b, "lifecycle: %s by %s", retirement.Verb, retirement.By)
+		fmt.Fprintf(&b, "lifecycle: %s by %s", retirement.Verb, render.NoControl(retirement.By))
 		if retirement.Verb == render.VerbPromoted && retirement.PromotedTo != "" {
 			fmt.Fprintf(&b, " to %s", retirement.PromotedTo)
 		}

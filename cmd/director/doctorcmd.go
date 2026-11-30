@@ -704,14 +704,16 @@ func opencodePluginShapeFailure(in doctorInputs, plugin []byte, readErr error) s
 // hub is fine (it is made on first write) — but only if the nearest existing
 // ancestor is writable, else the first write's MkdirAll fails and coordination is
 // dead while doctor would otherwise call it healthy. An existing-but-unwritable
-// hub is fatal.
+// hub is fatal, and so is a hub that is itself a dangling symlink (Stat follows
+// it to not-exist, but MkdirAll cannot create through it).
 func hubCheck(hub string) check {
 	fi, err := os.Stat(hub)
 	if os.IsNotExist(err) {
-		anc, ancErr := nearestExistingAncestor(filepath.Dir(hub))
+		anc, ancErr := nearestExistingAncestor(hub)
 		if ancErr != nil {
+			// anc is the path the error is about: the one to remove or repair.
 			return check{"hub", levelFail, fmt.Sprintf(
-				"%s cannot be created — %v; the first coordination write (MkdirAll) will fail.", hub, ancErr)}
+				"%s cannot be created — %v; the first coordination write (MkdirAll) will fail; remove or repair %s", hub, ancErr, anc)}
 		}
 		if !dirWritable(anc) {
 			return check{"hub", levelFail, fmt.Sprintf(

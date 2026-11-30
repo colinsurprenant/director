@@ -91,21 +91,28 @@ func TestLegacyUsageAndHeaderStateTheContractOfBothModes(t *testing.T) {
 // without hanging with it.
 func legacyRun(t *testing.T, hub string) (code int, out string) {
 	t.Helper()
+	return legacyRunStubs(t, hub, nil, "#!/bin/sh\nexit 1\n", "#!/bin/sh\nexit 2\n")
+}
+
+// legacyRunStubs is legacyRun with the two binaries given as the text of their
+// scripts, and with extra arguments (such as --mode zero) ahead of the operands.
+func legacyRunStubs(t *testing.T, hub string, extra []string, oldScript, newScript string) (code int, out string) {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("no bash on PATH")
 	}
 	bin := t.TempDir()
 	oldBin, newBin := filepath.Join(bin, "old"), filepath.Join(bin, "new")
-	for path, status := range map[string]string{oldBin: "1", newBin: "2"} {
-		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit "+status+"\n"), 0o755); err != nil {
+	for path, script := range map[string]string{oldBin: oldScript, newBin: newScript} {
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bash, "legacy.sh", hub, oldBin, newBin)
+	cmd := exec.CommandContext(ctx, bash, append(append([]string{"legacy.sh"}, extra...), hub, oldBin, newBin)...)
 	// The script builds its helpers with the Go toolchain, which needs a build
 	// cache and a module cache; everything else it gets is the same emptied
 	// environment its own header promises.
@@ -243,4 +250,109 @@ func TestLegacyRefusesSpecialFilesInTheHub(t *testing.T) {
 			t.Errorf("the script did not stop on the stub old binary's failure, want %q:\n%s", want, out)
 		}
 	})
+}
+
+// stubBinary is the text of a stand-in director that exits 0 and prints something
+// on every command, writes the render manifest of both render commands, prints
+// brief as given for the hub-wide brief (no arguments but `brief`), and drains its
+// stdin the way a binary that reads it would. tag differs between two stubs so the
+// replay does not refuse them as byte-identical.
+func stubBinary(fleetHeader, tag string) string {
+	return `#!/bin/sh
+# ` + tag + `
+cat >/dev/null
+key=
+for a in "$@"; do
+  case "$a" in --project=*) key=${a#--project=} ;; esac
+done
+if [ "$1" = render ]; then
+  echo '{}' >"$DIRECTOR_HUB/health/render-manifest.$key.json"
+fi
+if [ "$*" = brief ]; then
+  echo '` + fleetHeader + `'
+else
+  echo 'stub output'
+fi
+exit 0
+`
+}
+
+// TestLegacyRefusesAnOldBinaryThatIsNotPreV124: the old binary is the oracle only
+// if it is a pre-v1.24 build, and the one line only such a build prints is the
+// hub-wide brief's header, "# director brief — fleet". A stub that succeeds on every
+// command but prints another header is refused in both modes, naming that line;
+// without the check two builds of the same source report ZERO diffs.
+func TestLegacyRefusesAnOldBinaryThatIsNotPreV124(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("legacy.sh is a bash script")
+	}
+	hubWithNoLog := func(t *testing.T) string {
+		t.Helper()
+		hub := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(hub, "projects", "p"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return hub
+	}
+	const fleet = "# director brief \u2014 fleet"
+	for _, mode := range []string{"wo2", "zero"} {
+		t.Run("not a pre-v1.24 build, mode "+mode, func(t *testing.T) {
+			code, out := legacyRunStubs(t, hubWithNoLog(t), []string{"--mode", mode},
+				stubBinary("# director brief \u2014 all projects", "old"), stubBinary("# director brief \u2014 all projects", "new"))
+			if code != 1 {
+				t.Errorf("exit = %d, want 1\n%s", code, out)
+			}
+			for _, want := range []string{"legacy.sh: the old binary ", "is not a pre-v1.24 build", "'# director brief \u2014 all projects'", "not '" + fleet + "'"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the refusal lacks %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, "ZERO diffs") || strings.Contains(out, "\nnew: ") {
+				t.Errorf("the replay went on after refusing the old binary:\n%s", out)
+			}
+		})
+	}
+
+	// The control: the same stubs with the pre-v1.24 header pass the check, and the
+	// replay goes on to the new pass. (In mode zero they are identical in output,
+	// so it ends with no difference.)
+	t.Run("a pre-v1.24 build passes the check", func(t *testing.T) {
+		code, out := legacyRunStubs(t, hubWithNoLog(t), []string{"--mode", "zero"},
+			stubBinary(fleet, "old"), stubBinary(fleet, "new"))
+		if strings.Contains(out, "is not a pre-v1.24 build") {
+			t.Errorf("a binary printing the pre-v1.24 header was refused:\n%s", out)
+		}
+		if code != 0 || !strings.Contains(out, "legacy replay: ZERO diffs") {
+			t.Errorf("exit = %d, want 0 and ZERO diffs\n%s", code, out)
+		}
+	})
+}
+
+// TestLegacyBinariesUnderTestDoNotReadTheIdsFile: the show loop reads the ids of a
+// project's handoffs from a file on its stdin, and runs the binary inside it. A
+// binary that reads stdin (the stubs drain it) must find /dev/null there, not the
+// rest of that file: otherwise only the first handoff is shown and the replay
+// stops on its coverage check.
+func TestLegacyBinariesUnderTestDoNotReadTheIdsFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("legacy.sh is a bash script")
+	}
+	hub := t.TempDir()
+	project := filepath.Join(hub, "projects", "p")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Two handoff lines, so a drained ids file leaves one show uncompared.
+	var log strings.Builder
+	for _, id := range []string{"01KZ3QXFG027H6P3AMKDQG6STT", "01KZ3QXFG027H6P3AMKDQG6STV"} {
+		log.WriteString(`{"id":"` + id + `","schema_version":1,"type":"handoff","workstream":"w","area":"x","body":"b"}` + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(project, "log.ndjson"), []byte(log.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const fleet = "# director brief \u2014 fleet"
+	code, out := legacyRunStubs(t, hub, []string{"--mode", "zero"}, stubBinary(fleet, "old"), stubBinary(fleet, "new"))
+	if code != 0 || !strings.Contains(out, "2 handoffs shown") || !strings.Contains(out, "legacy replay: ZERO diffs") {
+		t.Errorf("exit = %d, want 0, both handoffs shown and ZERO diffs\n%s", code, out)
+	}
 }

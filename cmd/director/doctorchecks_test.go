@@ -818,6 +818,33 @@ func TestDoctorBinariesProbeIsBounded(t *testing.T) {
 	}
 }
 
+// TestDoctorBinariesProbeReadsAnAnswerAStdoutHolderDelays: a director that prints
+// its version and exits 0, but leaves a descendant holding stdout open (a wrapper
+// that backgrounds a helper), makes os/exec return ErrWaitDelay after copying
+// everything: the version is read, not reported as no answer. A binary that fails
+// while a descendant holds stdout open stays no answer.
+func TestDoctorBinariesProbeReadsAnAnswerAStdoutHolderDelays(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "wrapper")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\necho 'director v1.20.1'\nsleep 5 &\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failing := filepath.Join(dir, "failing-wrapper")
+	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho 'director v1.20.1'\nsleep 5 &\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := versionProbeTimeout
+	versionProbeTimeout = 20 * time.Second
+	t.Cleanup(func() { versionProbeTimeout = orig })
+	if got := runDirectorVersion(wrapper); got != "director v1.20.1\n" {
+		t.Errorf("a binary that exited 0 and left stdout open: %q, want its version", got)
+	}
+	if got := runDirectorVersion(failing); got != "" {
+		t.Errorf("a binary that exited 3 and left stdout open: %q, want \"\"", got)
+	}
+}
+
 // --- 2. late schema-1 writes (C33) ---
 
 func TestDoctorLateSchema1Writes(t *testing.T) {
@@ -969,6 +996,12 @@ func TestDoctorSchemaScanFollowsSymlinkedProjectDirs(t *testing.T) {
 	}
 }
 
+// oldBinaryUnreadFail is the row for a pre-v1.24 binary at path v1.23.0 when the
+// scan of the logs was incomplete and saw no schema-2 event.
+func oldBinaryUnreadFail(path string) string {
+	return path + " is v1.23.0, older than v1.24.0, and this hub may hold schema-2 events doctor could not read: that binary misreads them (see \"What an old binary sees\"); upgrade or remove it, and fix what the log lines rows below name so doctor can read every log"
+}
+
 // skipWithoutPermissionBits skips a case that needs chmod to deny a read: Windows
 // has no such bits, and root ignores them (the way emit_test.go skips).
 func skipWithoutPermissionBits(t *testing.T) {
@@ -994,9 +1027,9 @@ func deny(t *testing.T, path string, mode os.FileMode, restore os.FileMode) {
 // TestDoctorWalkFailuresAreReportedNotReadAsEmpty: a projects/ directory that
 // cannot be listed, or a project that cannot be statted, must never read as an
 // empty hub without saying so; each is a warn row saying the schema checks are
-// incomplete. That row is the whole signal: the other checks work from what was
-// seen, so an old binary is still judged on the schema-2 events that were seen
-// (none, here), and gets the "once they are written" warning and not the failure.
+// incomplete. An old binary is then a failure, not the "once they are written"
+// warning: the hub may hold schema-2 events doctor could not read, and the
+// failure says so and points at the log-lines rows, which name what to fix.
 // A hub with no projects/ yet is fresh, and says nothing.
 func TestDoctorWalkFailuresAreReportedNotReadAsEmpty(t *testing.T) {
 	skipUnixOnlyDoctor(t)
@@ -1015,12 +1048,14 @@ func TestDoctorWalkFailuresAreReportedNotReadAsEmpty(t *testing.T) {
 		if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot list "+projects+" (") || !strings.HasSuffix(got[0].detail, "): the schema checks here are incomplete") {
 			t.Errorf("log lines = %+v", got)
 		}
-		// The binaries check works from what the scan saw: the schema-2 event in the
-		// unlistable directory is unseen, so the old binary is a warning. The
-		// incomplete-scan row above is what tells a reader not to trust that.
+		// The schema-2 event in the unlistable directory is unseen, but the scan is
+		// incomplete: the old binary fails, and doctor exits non-zero.
 		bins := titled(checks, "binaries")
-		if len(bins) != 1 || bins[0].level != levelWarn || !strings.Contains(bins[0].detail, "it will misread schema-2 events once they are written") {
-			t.Errorf("binaries = %+v, want the no-schema-2-seen warning", bins)
+		if len(bins) != 1 || bins[0].level != levelFail || bins[0].detail != oldBinaryUnreadFail(bin) {
+			t.Errorf("binaries = %+v, want the fail %q", bins, oldBinaryUnreadFail(bin))
+		}
+		if !hasFail(checks) {
+			t.Error("an old binary beside logs doctor could not list must make the report unhealthy")
 		}
 	})
 	t.Run("a project cannot be statted", func(t *testing.T) {
@@ -1030,6 +1065,37 @@ func TestDoctorWalkFailuresAreReportedNotReadAsEmpty(t *testing.T) {
 		got := titled(deepChecks(in), "log lines")
 		if len(got) != 1 || got[0].level != levelWarn || !strings.HasPrefix(got[0].detail, "cannot read project widget (") || !strings.HasSuffix(got[0].detail, "): the schema checks here are incomplete") {
 			t.Errorf("log lines = %+v", got)
+		}
+	})
+	t.Run("a log cannot be opened", func(t *testing.T) {
+		in := checkInputs(t)
+		writeRawLog(t, in.hub, "widget", schemaEvent(idAgo(t, dayDur), event.SchemaV2, "ws"))
+		dir, bin := fakeBinary(t)
+		in.pathDirs = []string{dir}
+		in = in.withVersions(map[string]string{bin: "director v1.23.0\n"})
+		deny(t, event.NewStore(in.hub, "widget").Path(), 0o000, 0o644)
+		checks := deepChecks(in)
+		if got := titled(checks, "log lines"); len(got) != 1 || !strings.HasPrefix(got[0].detail, "cannot read the log of widget (") {
+			t.Errorf("log lines = %+v", got)
+		}
+		bins := titled(checks, "binaries")
+		if len(bins) != 1 || bins[0].level != levelFail || bins[0].detail != oldBinaryUnreadFail(bin) || !hasFail(checks) {
+			t.Errorf("binaries = %+v, want the fail %q", bins, oldBinaryUnreadFail(bin))
+		}
+	})
+	t.Run("lines that do not parse leave the scan complete", func(t *testing.T) {
+		in := checkInputs(t)
+		writeLogText(t, in.hub, "widget", "not json at all\n"+eventLine(t, schemaEvent(idAgo(t, 30*dayDur), event.SchemaV1, "ws")))
+		dir, bin := fakeBinary(t)
+		in.pathDirs = []string{dir}
+		in = in.withVersions(map[string]string{bin: "director v1.23.0\n"})
+		checks := deepChecks(in)
+		if got := titled(checks, "log lines"); len(got) != 1 || !strings.Contains(got[0].detail, "do not parse as events") {
+			t.Errorf("log lines = %+v", got)
+		}
+		bins := titled(checks, "binaries")
+		if len(bins) != 1 || bins[0].level != levelWarn || !strings.Contains(bins[0].detail, "it will misread schema-2 events once they are written") || hasFail(checks) {
+			t.Errorf("binaries = %+v, want the warning: every log was read and none holds schema 2", bins)
 		}
 	})
 	t.Run("no projects directory yet is a fresh hub", func(t *testing.T) {

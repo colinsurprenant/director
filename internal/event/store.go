@@ -131,7 +131,7 @@ func (s *Store) Append(ev Event) error {
 		}
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("store: append to log %s: close: %w", s.Path(), err)
+		return fmt.Errorf("store: append to log %s: close: %w (the event may be in the log: run director render before retrying)", s.Path(), err)
 	}
 	return nil
 }

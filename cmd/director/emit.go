@@ -426,7 +426,7 @@ func vetNoteRefs(store *event.Store, refs, conclude []string) (int, error) {
 		// The cross-link remedy leads on purpose: an agent that only wants the
 		// write to go through will take the first remedy offered, and swapping in
 		// --conclude is the destructive one.
-		return 2, fmt.Errorf("a note's --refs cannot name a handoff (%s): on a note, naming a handoff concludes it. To cross-link, drop it from --refs and cite its ULID in the note's body. To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names", strings.Join(offending, ", "))
+		return 2, fmt.Errorf("a note's --refs cannot name a handoff (%s): on a note, naming a handoff concludes it. To cross-link, drop it from --refs and cite its ULID in the note's body. To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names", ulidList(offending))
 	}
 
 	// After the handoff check: an id the log does not hold is not yet a handoff,

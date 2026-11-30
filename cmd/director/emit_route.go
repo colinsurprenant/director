@@ -122,7 +122,7 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 		live := "none"
 		var ids []string
 		for _, h := range render.Fold(events).ResumeHandoffs[w] {
-			ids = append(ids, h.ID)
+			ids = append(ids, render.NoControl(h.ID)) // from the log: a line break in it must not forge a line
 		}
 		if len(ids) > 0 {
 			live = ulidList(ids)

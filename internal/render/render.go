@@ -131,7 +131,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 		b.WriteString("(none)\n")
 	} else {
 		for _, o := range proj.OpenItems {
-			fmt.Fprintf(&b, "- %s %s%s%s\n", o.ID, dateTag(o.TS), escalateTag(o.Risk), headline(o.Body, openRunes))
+			fmt.Fprintf(&b, "- %s %s%s%s\n", NoControl(o.ID), dateTag(o.TS), escalateTag(o.Risk), headline(o.Body, openRunes))
 		}
 	}
 
@@ -147,7 +147,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 		for _, ws := range sortedKeys(proj.ResumeHandoffs) {
 			stack := proj.ResumeHandoffs[ws]
 			for _, h := range stack {
-				fmt.Fprintf(&b, "- %s %s[%s] %s\n", h.ID, dateTag(h.TS), NoControl(ws), headline(h.Body, handoffBodyRunes))
+				fmt.Fprintf(&b, "- %s %s[%s] %s\n", NoControl(h.ID), dateTag(h.TS), NoControl(ws), headline(h.Body, handoffBodyRunes))
 			}
 			// Named only in the >1 state, so a one-position digest is unchanged:
 			// repeated [ws] lines otherwise read as a duplicate render rather
@@ -177,7 +177,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 			fmt.Fprintf(&b, "(%d older decision(s) elided for size — the newest %d follow; run `director render` for the full index, `director show <ulid>` for a full body)\n", elided, keepDecisions)
 		}
 		for _, d := range proj.Decisions[len(proj.Decisions)-keepDecisions:] {
-			fmt.Fprintf(&b, "- %s %s%s\n", d.ID, areaTag(d.Area), headline(d.Body, decisionHeadlineRunes))
+			fmt.Fprintf(&b, "- %s %s%s\n", NoControl(d.ID), areaTag(d.Area), headline(d.Body, decisionHeadlineRunes))
 		}
 	}
 

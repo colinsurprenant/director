@@ -128,6 +128,12 @@ func runBrief(args []string) int {
 			return 2
 		}
 	}
+	// Go's flag package stops at the first positional, so `brief my-repo-key` or
+	// `brief x --project k` would print the whole-hub brief and exit 0.
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: director brief [--project <repo-key>]")
+		return 2
+	}
 
 	hub, err := hubRoot()
 	if err != nil {
