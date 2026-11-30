@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/colinsurprenant/director/internal/testenv"
 )
 
 // binPath is the director binary built once for the whole suite in TestMain.
@@ -24,8 +26,18 @@ var binPath string
 
 func TestMain(m *testing.M) {
 	// The binary under test inherits os.Environ(); a DIRECTOR_DISABLE exported in
-	// the developer's shell would turn every hook it runs into a no-op.
-	os.Unsetenv("DIRECTOR_DISABLE")
+	// the developer's shell would turn every hook it runs into a no-op, and any
+	// other variable testenv.Clear lists would change what it resolves.
+	testenv.Clear()
+	// The build below runs before Isolate, and `go build` asks git about version
+	// control: a GIT_DIR or GIT_WORK_TREE exported by a git hook would stamp the
+	// binary from another repository or fail the build. Isolate removes the same
+	// variables for the tests; the build needs them gone first. Nothing restores
+	// them: the process ends at os.Exit below.
+	if _, err := testenv.ClearGit(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	tmp, err := os.MkdirTemp("", "director-bin-*")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -47,7 +59,18 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build director: %v\n%s", err, out)
 		os.Exit(1)
 	}
+	// Isolate comes after the build: `go build` finds its caches under the home
+	// directory, which Isolate moves. The binary and every command it runs inherit
+	// the isolated environment, so one that forgets its own hub resolves a
+	// temporary one.
+	remove, err := testenv.Isolate()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.RemoveAll(tmp)
+		os.Exit(1)
+	}
 	code := m.Run()
+	remove() // os.Exit skips deferred calls
 	os.RemoveAll(tmp)
 	os.Exit(code)
 }
@@ -112,6 +135,13 @@ func (h *harness) runFull(t *testing.T, stdin, uuid string, args ...string) (str
 // from concurrent goroutines (the t1 race test). It returns -1 and no error on a
 // non-ExitError failure so the caller can distinguish a real exec failure.
 func execBin(h *harness, stdin, uuid string, args ...string) (string, int, error) {
+	out, _, code, err := execBinStreams(h, stdin, uuid, args...)
+	return out, code, err
+}
+
+// execBinStreams is execBin with the binary's stderr returned as well, for the
+// tests that assert what a verb says there.
+func execBinStreams(h *harness, stdin, uuid string, args ...string) (stdout, stderr string, code int, err error) {
 	cmd := exec.Command(binPath, args...)
 	cmd.Dir = h.repo
 	cmd.Env = append(os.Environ(), "DIRECTOR_HUB="+h.hub, "CLAUDE_CODE_SESSION_ID="+uuid)
@@ -121,14 +151,14 @@ func execBin(h *harness, stdin, uuid string, args ...string) (string, int, error
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
-	err := cmd.Run()
-	if err == nil {
-		return out.String(), 0, nil
+	runErr := cmd.Run()
+	if runErr == nil {
+		return out.String(), errb.String(), 0, nil
 	}
-	if ee, ok := err.(*exec.ExitError); ok {
-		return out.String(), ee.ExitCode(), nil
+	if ee, ok := runErr.(*exec.ExitError); ok {
+		return out.String(), errb.String(), ee.ExitCode(), nil
 	}
-	return "", -1, err
+	return "", "", -1, runErr
 }
 
 func (h *harness) readLog(t *testing.T) []map[string]any {
@@ -196,14 +226,13 @@ func TestT1ConcurrencyZeroLoss(t *testing.T) {
 	}
 }
 
-// TestT3ResumeAcrossCompaction (§13 t3): a resumed session (fresh uuid)
-// re-derives the SAME workstream id, entries from before and after the
-// compaction boundary all survive, and the two sessions collapse to one
-// workstream in the cockpit.
+// TestT3ResumeAcrossCompaction (§13 t3): a run under a fresh session uuid finds
+// the SAME workstream id in .director/workstream-id (the CLI does not read the
+// uuid), entries from before and after the compaction boundary all survive on
+// that workstream, and the brief shows it with one position.
 func TestT3ResumeAcrossCompaction(t *testing.T) {
 	h := setup(t)
-	h.run(t, "emit", "--type", "decision", "--area", "x", "--risk", "low", "before compaction")
-	h.runUUID(t, "sess-A", "register")
+	h.runUUID(t, "sess-A", "emit", "--type", "decision", "--area", "x", "--risk", "low", "before compaction")
 
 	idPath := filepath.Join(h.repo, ".director", "workstream-id")
 	id1, err := os.ReadFile(idPath)
@@ -211,8 +240,9 @@ func TestT3ResumeAcrossCompaction(t *testing.T) {
 		t.Fatalf("read workstream id: %v", err)
 	}
 
-	// Resume: a brand-new session uuid must re-derive the identical workstream id.
-	h.runUUID(t, "sess-B", "register")
+	// Resume: a brand-new session uuid must read back the identical workstream id
+	// from .director/workstream-id, where the first session persisted it.
+	h.runUUID(t, "sess-B", "emit", "--type", "handoff", "--area", "x", "after compaction")
 	id2, err := os.ReadFile(idPath)
 	if err != nil {
 		t.Fatalf("read resumed workstream id: %v", err)
@@ -221,17 +251,85 @@ func TestT3ResumeAcrossCompaction(t *testing.T) {
 		t.Fatalf("workstream id shifted across resume: %q -> %q", id1, id2)
 	}
 
-	h.run(t, "emit", "--type", "handoff", "--area", "x", "after compaction")
-	if got := h.readLog(t); len(got) != 2 {
-		t.Fatalf("entries lost across compaction boundary: got %d, want 2", len(got))
+	events := h.readLog(t)
+	if len(events) != 2 {
+		t.Fatalf("entries lost across compaction boundary: got %d, want 2", len(events))
+	}
+	ws := strings.TrimSpace(string(id1))
+	for _, e := range events {
+		if e["workstream"] != ws {
+			t.Fatalf("entry %v is not on the persisted workstream %q", e, ws)
+		}
 	}
 
-	out, code := h.run(t, "status")
+	// Through the brief: the two emits, run under different session uuids, are on
+	// one workstream; it shows one position (the handoff), and the decision from
+	// before the boundary is present.
+	out, code := h.run(t, "brief", "--project", "github.com-acme-widget")
 	if code != 0 {
-		t.Fatalf("status exited %d", code)
+		t.Fatalf("brief exited %d", code)
 	}
-	if lines := nonEmptyLines(out); len(lines) != 1 {
-		t.Fatalf("two session uuids did not collapse to one workstream in status:\n%s", out)
+	where := out[strings.Index(out, "## where we are\n"):strings.Index(out, "\n## carried forward")]
+	if lines := nonEmptyLines(where); len(lines) != 2 || !strings.Contains(lines[1], "["+ws+"] after compaction") {
+		t.Fatalf("the brief does not show the two emits on the one persisted workstream [%s] with the handoff as its one position:\n%s", ws, out)
+	}
+	if !strings.Contains(out, "before compaction") {
+		t.Fatalf("the entry from before the compaction boundary is missing from the brief:\n%s", out)
+	}
+}
+
+// TestC18RetiredVerbsAndStatusAlias (C18, through the built binary): register,
+// heartbeat and done each print their one line on stderr, exit 0 and write
+// nothing, whatever the session; status prints its deprecation line on stderr and
+// its stdout and exit code are brief's for the same arguments.
+func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
+	h := setup(t)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"register"}, "director register is retired: session presence is automatic now; nothing to do\n"},
+		{[]string{"heartbeat"}, "director heartbeat is retired: session presence is automatic now; nothing to do\n"},
+		{[]string{"done"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
+		{[]string{"done", "--workstream", "some-dead-sibling"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
+	} {
+		out, errOut, code, err := execBinStreams(h, "", "sess-1", c.args...)
+		if err != nil {
+			t.Fatalf("exec %v: %v", c.args, err)
+		}
+		if code != 0 || out != "" || errOut != c.want {
+			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 0, no stdout, %q", c.args, code, out, errOut, c.want)
+		}
+	}
+	entries, err := os.ReadDir(h.hub)
+	if err != nil {
+		t.Fatalf("read the hub: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the retired verbs wrote into the hub: %v", entries)
+	}
+	if _, err := os.Stat(filepath.Join(h.repo, ".director")); !os.IsNotExist(err) {
+		t.Errorf("the retired verbs resolved an identity and wrote .director/ in the checkout (stat err %v)", err)
+	}
+
+	h.run(t, "emit", "--type", "handoff", "--area", "x", "a position to brief")
+	h.run(t, "emit", "--type", "open-item", "--area", "x", "a loose end")
+	const deprecated = "director status is deprecated and now runs director brief (per project: director render)\n"
+	for _, args := range [][]string{nil, {"--project", "github.com-acme-widget"}, {"--project", "../escape"}} {
+		bOut, bErr, bCode, err := execBinStreams(h, "", "sess-1", append([]string{"brief"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sOut, sErr, sCode, err := execBinStreams(h, "", "sess-1", append([]string{"status"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sOut != bOut || sCode != bCode {
+			t.Errorf("status %v: exit %d stdout %q; brief: exit %d stdout %q (must match)", args, sCode, sOut, bCode, bOut)
+		}
+		if sErr != deprecated+bErr {
+			t.Errorf("status %v stderr = %q, want the deprecation line then brief's stderr %q", args, sErr, bErr)
+		}
 	}
 }
 

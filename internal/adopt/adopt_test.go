@@ -83,8 +83,9 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 }
 
 // TestAdoptFloor is Task 7.1: adopting a fixture repo scaffolds the project dir +
-// CHARTER and registers a fleet row; re-adopting after a human edit keeps the same
-// identity and does NOT clobber the edited CHARTER.
+// CHARTER and writes nothing else (no fleet row: presence is the hooks' business);
+// re-adopting after a human edit keeps the same identity and does NOT clobber the
+// edited CHARTER.
 func TestAdoptFloor(t *testing.T) {
 	hub := t.TempDir()
 	repo := filepath.Join(t.TempDir(), "widget")
@@ -115,9 +116,17 @@ func TestAdoptFloor(t *testing.T) {
 		t.Errorf("charter stub missing goal/non-goals placeholders:\n%s", stub)
 	}
 
-	// Fleet row present for the workstream.
-	if !fleetRowExists(t, hub, res.Workstream.ID) {
-		t.Errorf("no fleet row for workstream %q", res.Workstream.ID)
+	// Nothing but projects/ lands in the hub: adoption writes no fleet row.
+	entries, err := os.ReadDir(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "projects" {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("hub holds %v after adopt, want only projects/", names)
 	}
 
 	// A human edits the CHARTER.
@@ -144,29 +153,4 @@ func TestAdoptFloor(t *testing.T) {
 	if string(got) != edited {
 		t.Errorf("re-adopt clobbered the edited CHARTER:\n got: %q\nwant: %q", got, edited)
 	}
-}
-
-// fleetRowExists reports whether any live fleet row file under hub belongs to
-// workstream. It reads the row JSON rather than guessing the filename so the test
-// is decoupled from fleet's internal slug/path scheme.
-func fleetRowExists(t *testing.T, hub, workstream string) bool {
-	t.Helper()
-	dir := filepath.Join(hub, "fleet")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read fleet dir: %v", err)
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(b), `"workstream":"`+workstream+`"`) {
-			return true
-		}
-	}
-	return false
 }

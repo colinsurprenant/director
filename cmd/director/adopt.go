@@ -12,9 +12,8 @@ import (
 	"github.com/colinsurprenant/director/internal/identity"
 )
 
-// runAdopt registers an existing repo in the fleet (§6): derive the stable
-// identity, scaffold a CHARTER stub, register the fleet row. That is ALL the CLI
-// does — deterministic, no analysis. The informed pass (CHARTER proposal +
+// runAdopt registers an existing repo (§6): derive the stable identity and
+// scaffold a CHARTER stub. That is ALL the CLI does — deterministic, no analysis. The informed pass (CHARTER proposal +
 // triaged open-loop import) is the model-orchestrated /director:adopt command
 // (docs/specs/2026-07-03-informed-adoption-design.md), which starts by running
 // this. dir defaults to the current directory.

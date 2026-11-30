@@ -33,10 +33,10 @@ func TestStatusBlockedOn(t *testing.T) {
 
 	// ws1 has an escalated open-item; ws2 has only a low-risk open-item.
 	seedProject(t, hub, "repo1", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "human needs to decide X"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "human needs to decide X"},
 	})
 	seedProject(t, hub, "repo2", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusOpen, Risk: event.RiskLow, Body: "routine follow-up"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusOpen, Risk: event.RiskLow, Body: "routine follow-up"},
 	})
 	registerRow(t, hub, "ws1", "repo1", time.Minute)
 	registerRow(t, hub, "ws2", "repo2", time.Minute)
@@ -153,8 +153,8 @@ func TestStatusBlockedOnPerWorkstream(t *testing.T) {
 
 	// One repo, two workstreams, each with a distinct escalated open-item.
 	seedProject(t, hub, "shared", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "wsA", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "A needs a decision"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "wsB", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "B needs a decision"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "wsA", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "A needs a decision"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "wsB", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "B needs a decision"},
 	})
 	registerRow(t, hub, "wsA", "shared", time.Minute)
 	registerRow(t, hub, "wsB", "shared", time.Minute)
@@ -185,8 +185,8 @@ func TestStatusGoneShowsRemedy(t *testing.T) {
 	hub := t.TempDir()
 
 	seedProject(t, hub, "repo1", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskLow, Body: "loose end one"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "loose end two"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskLow, Body: "loose end one"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "loose end two"},
 	})
 	// A row whose Branch+Dir point at a vanished worktree reads gone: BranchAlive
 	// treats any show-ref failure (here, the dir not existing) as branch-gone.
@@ -226,7 +226,7 @@ func TestStatusNeedsYouCap(t *testing.T) {
 	const total = needsYouCap + 3
 	for i := 0; i < total; i++ {
 		evs = append(evs, event.Event{
-			ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem,
+			ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem,
 			Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate,
 			Body: "escalate item",
 		})

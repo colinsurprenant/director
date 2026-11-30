@@ -1,8 +1,11 @@
 package event
 
 // write.go is the emit + resolve + promote orchestration the CLI calls — the
-// sanctioned way new lines reach the LOG (§5.3). Emit mints the id, stamps the
-// schema and timestamp, and appends a fresh event; Resolve appends a close-marker
+// sanctioned way new lines reach the LOG (§5.3). PrepareEmit mints the id, stamps
+// the schema and timestamp, and builds a validated event; CommitEmit appends it.
+// The CLI calls those two halves itself (cmd/director/emit.go), so its report can
+// sit between them; Emit, the two in one call, has no caller outside tests.
+// Resolve appends a close-marker
 // after validating the target is a real, still-open open-item (§15.6); Promote
 // appends a promote-marker after validating every target is a known original
 // decision not superseded and not already claimed by a live promote-marker.
@@ -51,6 +54,22 @@ var (
 	ErrInvalidDoc = errors.New("promote: invalid destination")
 )
 
+// ErrNewerSchema matches a *NewerSchemaError with errors.Is: the log holds events
+// from a newer director, so a write that acts on the log's state is refused.
+var ErrNewerSchema = errors.New("log holds events from a newer director")
+
+// NewerSchemaError is what Resolve and Promote return when the log they just read
+// holds N events of era "newer" (schema 3 or later). The CLI takes N from it, so
+// the message needs no second pass over the log.
+type NewerSchemaError struct{ N int }
+
+func (e *NewerSchemaError) Error() string {
+	return fmt.Sprintf("this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director", e.N)
+}
+
+// Is makes errors.Is(err, ErrNewerSchema) true for every NewerSchemaError.
+func (e *NewerSchemaError) Is(target error) bool { return target == ErrNewerSchema }
+
 // EmitParams carries the model-supplied fields of a new event. The id, schema
 // version, workstream, timestamp, and (for open-items) the initial open status
 // are stamped by Emit, not the caller.
@@ -64,16 +83,40 @@ type EmitParams struct {
 }
 
 // Emit mints a ULID, builds the event from p, validates it, and appends it. It
-// is the only sanctioned creator of new log lines (§4.1). Open-items are stamped
-// Status=open so the renderer's open-set fold and Resolve can find them. The
-// event is appended only if it validates, so a bad param (e.g. a risk on a note)
-// surfaces the validation error and writes nothing.
+// is PrepareEmit followed by CommitEmit. Open-items are stamped Status=open so
+// the renderer's open-set fold and Resolve can find them. The event is appended
+// only if it validates, so a bad param (e.g. a risk on a note) surfaces the
+// validation error and writes nothing.
+//
+// Nothing outside tests calls Emit: a caller that has something to say between
+// the two halves (the CLI's pre-append report) calls them itself, so what it
+// prints is about an event that is known to be valid. The sanctioned creators of
+// new log lines (§4.1) are CommitEmit, Resolve and Promote; Store.Append has no
+// other non-test caller.
 func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
-	newID, err := id.New()
+	ev, err := PrepareEmit(workstreamID, p)
 	if err != nil {
-		return Event{}, fmt.Errorf("emit: mint id: %w", err)
+		return Event{}, err
 	}
+	if err := CommitEmit(store, ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
 
+// probeID and probeWorkstream stand in for the two fields CheckEmitParams does
+// not have yet: the all-zero ULID parses, and "probe" is a valid workstream name.
+const (
+	probeID         = "00000000000000000000000000"
+	probeWorkstream = "probe"
+)
+
+// newEmitEvent builds the event an emit of p stamps with newID on workstreamID:
+// every field that depends on the params and on nothing else, shared by the probe
+// and the real build so the two cannot disagree. An open-item starts open so the
+// fold can track its lifecycle and Resolve can later close it (§17); other kinds
+// leave status empty.
+func newEmitEvent(newID, workstreamID string, p EmitParams) Event {
 	ev := Event{
 		ID:            newID,
 		SchemaVersion: SchemaVersion,
@@ -86,19 +129,47 @@ func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
 		TS:            time.Now().UTC().Format(time.RFC3339),
 		Body:          p.Body,
 	}
-	// An open-item starts open so the fold can track its lifecycle and Resolve
-	// can later close it (§17). Other kinds leave status empty.
 	if p.Type == KindOpenItem {
 		ev.Status = StatusOpen
 	}
+	return ev
+}
 
-	if err := ev.Validate(); err != nil {
-		return Event{}, fmt.Errorf("emit: %w", err)
+// CheckEmitParams reports whether p would build a valid event: it runs Validate
+// on the event p would make, with a placeholder id and workstream that are valid,
+// so it fails only for what the caller supplied (an unknown type, a risk where
+// none is allowed or a value that is not one, an oversize body, a malformed ref).
+// A caller that has the params before it has the log uses it to tell that misuse
+// from the failures PrepareEmit and CommitEmit can still report, which are the
+// system's: no id could be minted, or the log could not be written. It touches
+// nothing and mints nothing.
+func CheckEmitParams(p EmitParams) error {
+	return newEmitEvent(probeID, probeWorkstream, p).Validate()
+}
+
+// PrepareEmit is the first half of Emit: it mints the id and builds the event,
+// validated, without touching the log. A failure writes nothing and says nothing
+// else about the event, which does not exist. Its errors carry no verb prefix:
+// the caller that prints them names the verb once.
+func PrepareEmit(workstreamID string, p EmitParams) (Event, error) {
+	newID, err := id.New()
+	if err != nil {
+		return Event{}, fmt.Errorf("mint id: %w", err)
 	}
-	if err := store.Append(ev); err != nil {
-		return Event{}, fmt.Errorf("emit: %w", err)
+
+	ev := newEmitEvent(newID, workstreamID, p)
+	if err := ev.Validate(); err != nil {
+		return Event{}, err
 	}
 	return ev, nil
+}
+
+// CommitEmit is the second half of Emit: it appends an event PrepareEmit built.
+// The store re-validates and refuses a reused id or an oversized line, so this
+// can still fail; only a nil return means the event is in the log. The store's
+// error is returned as it is, with no verb prefix of its own.
+func CommitEmit(store *Store, ev Event) error {
+	return store.Append(ev)
 }
 
 // Resolve closes an open-item by appending a close-marker that refs target. Per
@@ -106,7 +177,10 @@ func Emit(store *Store, workstreamID string, p EmitParams) (Event, error) {
 // validates hard: target must parse, must already exist as an original open
 // open-item, and must not already be closed. On success it appends a marker of
 // the locked shape (type: open-item, status: closed, refs: [target] — §17) and
-// returns it. Rejections come back as ErrTargetNotFound / ErrAlreadyResolved.
+// returns it. Rejections come back as ErrTargetNotFound / ErrAlreadyResolved. A
+// log that holds an event from a newer director is refused before the target is
+// looked at (*NewerSchemaError): this build cannot tell what the newer events did
+// to the item.
 func Resolve(store *Store, workstreamID, target string) (Event, error) {
 	canonical, err := id.Parse(target)
 	if err != nil {
@@ -116,6 +190,9 @@ func Resolve(store *Store, workstreamID, target string) (Event, error) {
 	events, err := store.ReadAll()
 	if err != nil {
 		return Event{}, fmt.Errorf("resolve: read log: %w", err)
+	}
+	if n := NewerCount(events); n > 0 {
+		return Event{}, &NewerSchemaError{N: n}
 	}
 
 	// One pass over history: confirm the target is a real open-item and detect a
@@ -168,11 +245,12 @@ func Resolve(store *Store, workstreamID, target string) (Event, error) {
 // superseded by an ordinary decision, and not already claimed by a LIVE
 // promote-marker (a target whose marker was itself superseded is deliberately
 // re-promotable — the recovery path). The whole batch is validated before
-// anything is appended (one bad target rejects the marker, writes nothing). Like Resolve,
-// the validate-then-append window is single-process: a concurrent writer can
-// land a duplicate or superseding event in between. That is accepted by design
-// — the fold is a monotone set union, so duplicate markers coexist harmlessly
-// and nothing is lost; a lock could only ever cover one machine anyway.
+// anything is appended (one bad target rejects the marker, writes nothing). A log
+// that holds an event from a newer director is refused first, as in Resolve.
+// Like Resolve, the validate-then-append window is single-process: a concurrent
+// writer can land a duplicate or superseding event in between. That is accepted
+// by design — the fold is a monotone set union, so duplicate markers coexist
+// harmlessly and nothing is lost; a lock could only ever cover one machine anyway.
 func Promote(store *Store, workstreamID string, targets []string, doc string) (Event, error) {
 	if len(targets) == 0 {
 		return Event{}, fmt.Errorf("%w: at least one target is required", ErrInvalidTarget)
@@ -203,6 +281,9 @@ func Promote(store *Store, workstreamID string, targets []string, doc string) (E
 	events, err := store.ReadAll()
 	if err != nil {
 		return Event{}, fmt.Errorf("promote: read log: %w", err)
+	}
+	if n := NewerCount(events); n > 0 {
+		return Event{}, &NewerSchemaError{N: n}
 	}
 
 	// Pass 1: every id named by any decision's refs. Supersession is monotone,

@@ -5,7 +5,7 @@ Three kinds of documents live here, and the distinction is deliberate (it mirror
 **Living documents**: kept current; when anything disagrees with these or the code, these win:
 
 - [`why-director.md`](why-director.md), the positioning: what Director is, where it sits, what it refuses to be, honest comparisons.
-- [`getting-started.md`](getting-started.md), task-oriented first run: install → adopt → first session → cockpit, plus troubleshooting.
+- [`getting-started.md`](getting-started.md), task-oriented first run: install → adopt → first session → brief, plus troubleshooting.
 - [`../README.md`](../README.md), the reference.
 - [`architecture/`](architecture/README.md), how Director is built and why, in the arc42 structure (twelve sections, one file each).
 

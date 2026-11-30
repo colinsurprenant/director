@@ -65,6 +65,31 @@ func (r doctorReport) hasDisabled() bool {
 	return false
 }
 
+// hooksFireDespiteFailures reports whether the report has a failing check, every
+// failing check is one that leaves the hooks firing, and DIRECTOR_DISABLE is not
+// switching them off. The checks that leave the hooks firing are the binaries
+// check (an old binary that misreads schema-2 events) and the newer schema check
+// (a log from a newer director). The closing line says "coordination will not
+// fire" for any other failing check, so one such check among them keeps that
+// sentence, and so does a report that carries the DIRECTOR_DISABLE warning: with
+// every hook doing nothing, saying they fire would contradict it.
+func (r doctorReport) hooksFireDespiteFailures() bool {
+	if r.hasDisabled() {
+		return false
+	}
+	failed := false
+	for _, c := range r.checks {
+		if c.level != levelFail {
+			continue
+		}
+		if c.title != binariesCheckTitle && c.title != newerSchemaCheckTitle {
+			return false
+		}
+		failed = true
+	}
+	return failed
+}
+
 func (r doctorReport) hasWarn() bool {
 	for _, c := range r.checks {
 		if c.level == levelWarn {
@@ -95,6 +120,22 @@ type doctorInputs struct {
 	copilotHooks            string                // ~/.copilot/hooks/director.json
 	hub                     string                // the coordination hub root
 	hubAllowWrite           string                // the hub form install grants in sandbox.filesystem.allowWrite
+
+	// The inputs of the checks that look past the wiring (doctorchecks.go). An
+	// empty path or a nil function skips the part of the check that needs it, so
+	// a test states only what it exercises.
+	settingsDirectorBin string                   // DIRECTOR_BIN pinned in settings.json's env block, whether or not the shell's value shadows it
+	pathDirs            []string                 // the directories of PATH, in order
+	workdir             string                   // doctor's working directory, which a relative PATH entry is resolved against ("" skips such entries)
+	directorVersion     func(path string) string // stdout of `<path> version`, "" when it fails or times out; nil skips the binaries check
+	commandsDir         string                   // ~/.claude/commands/director: the installed Claude Code commands
+	codexSkillsDir      string                   // ~/.agents/skills: the installed Codex and Copilot skills
+	opencodeCommandsDir string                   // ~/.config/opencode/command: the installed OpenCode commands
+	now                 func() time.Time         // the wall clock; nil is time.Now
+
+	// What a PATH entry that begins with a tilde expands to (resolvePathEntry).
+	home     string                           // $HOME, used only when it is absolute
+	userHome func(name string) (string, bool) // the home directory of the named user; nil expands no `~name` entry
 }
 
 // runDoctor is the CLI wrapper: resolve the environment, diagnose, print, and
@@ -116,7 +157,7 @@ func runDoctor(args []string) int {
 	// nothing is broken; it's the platform limitation.
 	if installGOOS == "windows" {
 		fmt.Println("director doctor: native Windows is CLI-only — the hook shims are bash scripts, so the ambient layer (session-start injection, heartbeats, boundary nudges) is not wired here.")
-		fmt.Println("  The manual verbs (emit, render, status, brief, show, resolve) work natively; run under WSL with the Linux binary for the full hook-driven layer.")
+		fmt.Println("  The manual verbs (emit, render, brief, show, resolve) work natively; run under WSL with the Linux binary for the full hook-driven layer.")
 		fmt.Println("  Details: https://github.com/colinsurprenant/director/blob/main/docs/getting-started.md")
 		return 0
 	}
@@ -165,6 +206,18 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 	if err != nil {
 		return doctorInputs{}, err
 	}
+	commandsDir, err := install.DefaultCommandsDir()
+	if err != nil {
+		return doctorInputs{}, err
+	}
+	codexSkillsDir, err := install.DefaultCodexSkillsDir()
+	if err != nil {
+		return doctorInputs{}, err
+	}
+	opencodeCommandsDir, err := install.DefaultOpenCodeCommandsDir()
+	if err != nil {
+		return doctorInputs{}, err
+	}
 	hub, err := hubRoot()
 	if err != nil {
 		return doctorInputs{}, err
@@ -184,6 +237,10 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 			fromSettings = true
 		}
 	}
+	// The binaries check wants the settings.json pin even when the shell's
+	// DIRECTOR_BIN shadows it: both are candidates a session could run.
+	settingsBin, _ := install.SettingsDirectorBin(settingsPath)
+	workdir, _ := os.Getwd() // "" when it cannot be read: relative PATH entries are then skipped
 	// DIRECTOR_DISABLE is read from both places like DIRECTOR_BIN, but disableCheck
 	// reports the settings.json pin first: Claude Code injects that env into the
 	// session, so a doctor run inside one sees the pin in its own environment too.
@@ -197,18 +254,27 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		directorBinFromSettings: fromSettings,
 		disableFromEnv:          disableFromEnv,
 		disableFromSettings:     disableFromSettings,
-		lookDirector:            func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil },
+		lookDirector:            doctorLookDirector,
 		settingsPath:            settingsPath,
 		hooksDir:                hooksDir,
 		binPath:                 binPath,
 		codexHooks:              codexHooks,
 		codexRulesDir:           codexRulesDir,
-		codexExecpolicyCheck:    runCodexExecpolicyCheck,
+		codexExecpolicyCheck:    doctorCodexExecpolicy,
 		opencodePlugin:          opencodePlugin,
-		opencodeVersion:         runOpenCodeVersion,
+		opencodeVersion:         doctorOpenCodeVersion,
 		copilotHooks:            copilotHooks,
 		hub:                     hub,
 		hubAllowWrite:           install.HubAllowWriteValue(),
+		settingsDirectorBin:     settingsBin,
+		pathDirs:                doctorPathDirs(),
+		workdir:                 workdir,
+		home:                    os.Getenv("HOME"),
+		userHome:                doctorUserHome,
+		directorVersion:         doctorDirectorVersion,
+		commandsDir:             commandsDir,
+		codexSkillsDir:          codexSkillsDir,
+		opencodeCommandsDir:     opencodeCommandsDir,
 	}, nil
 }
 
@@ -227,13 +293,15 @@ func diagnose(in doctorInputs) doctorReport {
 	// would hide a broken file) while another agent IS wired. A machine with no
 	// target at all keeps the CC fail as its "run director install" guidance;
 	// without this gate an OpenCode- or Codex-only install (documented as
-	// standalone) would deterministically exit unhealthy.
+	// standalone) would deterministically exit unhealthy. An OpenCode plugin path
+	// that cannot be read still gets its row (opencodeShown) but is not wired, so it
+	// does not stand in for the Claude Code check.
 	codexCheck, codexPresent := codexHooksCheck(in)
-	opencodeCheck, opencodePresent := opencodeHooksCheck(in)
+	opencodeCheck, opencodeShown, opencodeWired := opencodeHooksCheck(in)
 	copilotCheck, copilotPresent := copilotHooksCheck(in)
 	claudePresent := install.ManagedEntriesPresent(in.settingsPath, in.hooksDir)
 	claudeAbsent := !claudePresent && install.SettingsParseError(in.settingsPath) == nil
-	if !claudeAbsent || (!codexPresent && !opencodePresent && !copilotPresent) {
+	if !claudeAbsent || (!codexPresent && !opencodeWired && !copilotPresent) {
 		r.checks = append(r.checks, claudeHooksCheck(in))
 	}
 	if codexPresent {
@@ -242,7 +310,7 @@ func diagnose(in doctorInputs) doctorReport {
 			r.checks = append(r.checks, c)
 		}
 	}
-	if opencodePresent {
+	if opencodeShown {
 		r.checks = append(r.checks, opencodeCheck)
 	}
 	if copilotPresent {
@@ -255,6 +323,9 @@ func diagnose(in doctorInputs) doctorReport {
 	if claudePresent {
 		r.checks = append(r.checks, sandboxWriteCheck(in))
 	}
+	// The checks that read the hub's logs, the installed copies and the hook
+	// health log (doctorchecks.go).
+	r.checks = append(r.checks, deepChecks(in)...)
 	r.checks = append(r.checks, hubCheck(in.hub))
 
 	r.healthy = true
@@ -500,19 +571,33 @@ func copilotDocumentDrift(path string) string {
 //
 // The plugin's SHAPE is checked first, because nothing downstream matters when
 // the host refuses to load it: see opencodePluginShapeFailure.
-func opencodeHooksCheck(in doctorInputs) (check, bool) {
-	if !install.OpenCodePluginPresent(in.opencodePlugin) {
-		return check{}, false
+//
+// It returns the row, whether to show it, and whether OpenCode counts as wired.
+// The two differ for a plugin path that exists and cannot be read: its row is
+// always shown, but the plugin is not known to be wired, so it must not stand in
+// for the Claude Code check (diagnose).
+func opencodeHooksCheck(in doctorInputs) (c check, show, wired bool) {
+	// One bounded read of a regular file serves the presence test and the text the
+	// checks below look at: nothing is read twice, and a file that is not a regular
+	// file is refused before it is opened (a FIFO there must not hang doctor).
+	data, present, perr := install.ReadOpenCodePlugin(in.opencodePlugin)
+	if perr != nil {
+		// A plugin file that exists and cannot be read must not vanish from the
+		// report: whether it is Director's, and whether OpenCode can load it, is
+		// unknown. Re-installing cannot repair it, so the remedy is to clear the path
+		// first.
+		return check{"opencode hooks", levelWarn, fmt.Sprintf(
+			"cannot read %s (%v): Director cannot tell whether its OpenCode plugin is installed there or whether OpenCode can load it; remove or repair that path, then run director install --opencode again", in.opencodePlugin, perr)}, true, false
 	}
-	data, readErr := os.ReadFile(in.opencodePlugin)
-	if msg := opencodePluginShapeFailure(in, data, readErr); msg != "" {
-		return check{"opencode hooks", levelFail, msg}, true
+	if !present {
+		return check{}, false, false
+	}
+	if msg := opencodePluginShapeFailure(in, data, nil); msg != "" {
+		return check{"opencode hooks", levelFail, msg}, true, true
 	}
 	baked := false
-	if readErr == nil {
-		if lit, err := json.Marshal(in.binPath); err == nil {
-			baked = bytes.Contains(data, lit)
-		}
+	if lit, err := json.Marshal(in.binPath); err == nil {
+		baked = bytes.Contains(data, lit)
 	}
 	envBin := in.directorBin != "" && !in.directorBinFromSettings
 	_, pathHit := in.lookDirector()
@@ -522,13 +607,13 @@ func opencodeHooksCheck(in doctorInputs) (check, bool) {
 	symlinkOK := isExecutable(in.binPath)
 	switch {
 	case envBin || pathHit || (baked && symlinkOK):
-		return check{"opencode hooks", levelOK, fmt.Sprintf("plugin present at %s", in.opencodePlugin)}, true
+		return check{"opencode hooks", levelOK, fmt.Sprintf("plugin present at %s", in.opencodePlugin)}, true, true
 	case !baked:
 		return check{"opencode hooks", levelFail, fmt.Sprintf(
-			"plugin at %s bakes a fallback path that is not the current %s (hooks dir moved, or the file is untemplated) — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true
+			"plugin at %s bakes a fallback path that is not the current %s (hooks dir moved, or the file is untemplated) — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true, true
 	default:
 		return check{"opencode hooks", levelFail, fmt.Sprintf(
-			"plugin present at %s but its binary ladder resolves nothing: no DIRECTOR_BIN in the environment (a settings.json env pin does NOT reach the OpenCode server), `director` not on PATH, and the fallback %s is missing — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true
+			"plugin present at %s but its binary ladder resolves nothing: no DIRECTOR_BIN in the environment (a settings.json env pin does NOT reach the OpenCode server), `director` not on PATH, and the fallback %s is missing — re-run `director install --opencode`.", in.opencodePlugin, in.binPath)}, true, true
 	}
 }
 
@@ -619,14 +704,16 @@ func opencodePluginShapeFailure(in doctorInputs, plugin []byte, readErr error) s
 // hub is fine (it is made on first write) — but only if the nearest existing
 // ancestor is writable, else the first write's MkdirAll fails and coordination is
 // dead while doctor would otherwise call it healthy. An existing-but-unwritable
-// hub is fatal.
+// hub is fatal, and so is a hub that is itself a dangling symlink (Stat follows
+// it to not-exist, but MkdirAll cannot create through it).
 func hubCheck(hub string) check {
 	fi, err := os.Stat(hub)
 	if os.IsNotExist(err) {
-		anc, ancErr := nearestExistingAncestor(filepath.Dir(hub))
+		anc, ancErr := nearestExistingAncestor(hub)
 		if ancErr != nil {
+			// anc is the path the error is about: the one to remove or repair.
 			return check{"hub", levelFail, fmt.Sprintf(
-				"%s cannot be created — %v; the first coordination write (MkdirAll) will fail.", hub, ancErr)}
+				"%s cannot be created — %v; the first coordination write (MkdirAll) will fail; remove or repair %s", hub, ancErr, anc)}
 		}
 		if !dirWritable(anc) {
 			return check{"hub", levelFail, fmt.Sprintf(
@@ -653,6 +740,8 @@ func writeReport(w io.Writer, rep doctorReport) {
 	}
 	fmt.Fprintln(w)
 	switch {
+	case !rep.healthy && rep.hooksFireDespiteFailures():
+		fmt.Fprintln(w, "✗ Director is NOT healthy: the hooks fire, but fix the ✗ items above.")
 	case !rep.healthy:
 		fmt.Fprintln(w, "✗ Director is NOT healthy: coordination will not fire. Fix the ✗ items above.")
 	case rep.hasDisabled():
@@ -662,7 +751,7 @@ func writeReport(w io.Writer, rep doctorReport) {
 	default:
 		fmt.Fprintln(w, "✓ Director is healthy: the hooks will fire and coordination is live.")
 	}
-	fmt.Fprintln(w, "  (For a repo's coordination state, run `director status`.)")
+	fmt.Fprintln(w, "  (For a repo's coordination state, run `director brief`.)")
 }
 
 // binResolves models how the shims resolve DIRECTOR_BIN (`[ -x "$bin" ] ||

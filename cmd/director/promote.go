@@ -37,9 +37,19 @@ func runPromote(args []string) int {
 		failf("promote: %v\n", err)
 		return 1
 	}
+	// The marker carries the checkout default, so a default that is not a valid
+	// name stops the write here, before the log is read, with the remedy.
+	if !event.ValidWorkstreamName(ws.ID) {
+		failf("promote: %s\n", invalidDefaultMessage("promote", ws.ID))
+		return 1
+	}
 	store := event.NewStore(hub, ws.RepoKey)
 	marker, err := event.Promote(store, ws.ID, targets, doc)
 	if err != nil {
+		if n, ok := newerSchemaN(err); ok {
+			failf("promote: %s\n", newerSchemaRefusal(n))
+			return 1
+		}
 		failf("promote: %v\n", err)
 		// A rejected target or destination is the user's mistake (exit 2), not a
 		// system fault.

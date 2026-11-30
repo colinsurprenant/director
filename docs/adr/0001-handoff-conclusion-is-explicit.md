@@ -1,6 +1,6 @@
 # 0001. A handoff is concluded only by a note's explicit `--conclude`
 
-- **Status:** Accepted
+- **Status:** Superseded by 0005 for events written from v1.24.0 on; schema-1 events still fold by this record
 - **Date:** 2026-07-15 (conclusion by note refs; made explicit with `--conclude` on 2026-10-26 and tightened on 2026-10-27)
 
 ## Context

@@ -46,16 +46,16 @@ func richSet(t *testing.T) (events []event.Event, ids struct {
 	closeMarker := mint(t)
 
 	events = []event.Event{
-		{ID: ids.decA, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "decision A"},
-		{ID: ids.openOpen, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "open and escalated"},
-		{ID: ids.handoffWS1a, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "ws1 older handoff"},
-		{ID: ids.openClosed, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusOpen, Body: "will be closed"},
-		{ID: ids.handoffWS2, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws2", Body: "ws2 handoff"},
-		{ID: ids.decB, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws2", Body: "decision B"},
-		{ID: ids.handoffWS1b, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "ws1 NEWER handoff"},
-		{ID: ids.supersedeA, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Refs: []string{ids.decA}, Body: "supersedes A"},
-		{ID: closeMarker, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusClosed, Refs: []string{ids.openClosed}, Body: "close-marker"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1", Body: "a note"},
+		{ID: ids.decA, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "decision A"},
+		{ID: ids.openOpen, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "open and escalated"},
+		{ID: ids.handoffWS1a, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "ws1 older handoff"},
+		{ID: ids.openClosed, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusOpen, Body: "will be closed"},
+		{ID: ids.handoffWS2, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws2", Body: "ws2 handoff"},
+		{ID: ids.decB, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws2", Body: "decision B"},
+		{ID: ids.handoffWS1b, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "ws1 NEWER handoff"},
+		{ID: ids.supersedeA, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Refs: []string{ids.decA}, Body: "supersedes A"},
+		{ID: closeMarker, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusClosed, Refs: []string{ids.openClosed}, Body: "close-marker"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1", Body: "a note"},
 	}
 	return events, ids
 }
@@ -173,10 +173,10 @@ func TestFoldPromotion(t *testing.T) {
 	d3 := mint(t)
 	m := mint(t)
 	events := []event.Event{
-		{ID: d1, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision 1"},
-		{ID: d2, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision 2"},
-		{ID: d3, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "current decision"},
-		{ID: m, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1",
+		{ID: d1, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision 1"},
+		{ID: d2, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision 2"},
+		{ID: d3, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "current decision"},
+		{ID: m, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1",
 			Status: event.StatusPromoted, PromotedTo: "docs/why-director.md", Refs: []string{d1, d2},
 			Body: "promoted → docs/why-director.md (2 decisions)"},
 	}
@@ -214,11 +214,11 @@ func TestFoldPromoteMarkerSuperseded(t *testing.T) {
 	m := mint(t)
 	regroom := mint(t)
 	events := []event.Event{
-		{ID: d1, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision"},
-		{ID: m, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1",
+		{ID: d1, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision"},
+		{ID: m, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1",
 			Status: event.StatusPromoted, PromotedTo: "docs/old.md", Refs: []string{d1},
 			Body: "promoted → docs/old.md (1 decision)"},
-		{ID: regroom, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1",
+		{ID: regroom, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1",
 			Refs: []string{m}, Body: "pointers consolidated into docs/new.md"},
 	}
 
@@ -246,10 +246,10 @@ func TestFoldDuplicatePromoteMarkers(t *testing.T) {
 	m1 := mint(t)
 	m2 := mint(t)
 	events := []event.Event{
-		{ID: d1, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision"},
-		{ID: m1, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1",
+		{ID: d1, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "aged decision"},
+		{ID: m1, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1",
 			Status: event.StatusPromoted, PromotedTo: "docs/a.md", Refs: []string{d1}, Body: "promoted → docs/a.md (1 decision)"},
-		{ID: m2, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws2",
+		{ID: m2, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws2",
 			Status: event.StatusPromoted, PromotedTo: "docs/b.md", Refs: []string{d1}, Body: "promoted → docs/b.md (1 decision)"},
 	}
 
@@ -279,11 +279,11 @@ func TestFoldConcludedHandoffs(t *testing.T) {
 	open := mint(t)   // ws1 open-item the note also refs (cross-kind guard)
 	note := mint(t)
 	events := []event.Event{
-		{ID: h1, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "older position"},
-		{ID: h2, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "final position"},
-		{ID: hOther, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws2", Body: "live position"},
-		{ID: open, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "carried loop"},
-		{ID: note, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1", Refs: []string{h2, open}, Body: "ws1 complete — PR merged"},
+		{ID: h1, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "older position"},
+		{ID: h2, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "final position"},
+		{ID: hOther, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws2", Body: "live position"},
+		{ID: open, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "carried loop"},
+		{ID: note, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1", Refs: []string{h2, open}, Body: "ws1 complete — PR merged"},
 	}
 
 	proj := Fold(events)
@@ -327,9 +327,9 @@ func TestFoldConclusionHighWaterMark(t *testing.T) {
 	h1 := mint(t)
 	h2 := mint(t)
 	events := []event.Event{
-		{ID: h1, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "old position"},
-		{ID: h2, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "new position"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1", Refs: []string{h1}, Body: "concludes only the old position"},
+		{ID: h1, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "old position"},
+		{ID: h2, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "new position"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1", Refs: []string{h1}, Body: "concludes only the old position"},
 	}
 	proj := Fold(events)
 	if got := stackIDs(proj, "ws1"); !reflect.DeepEqual(got, []string{h2}) {
@@ -364,7 +364,7 @@ func TestFoldConclusionHighWaterMark(t *testing.T) {
 // (it retires everything strictly older, the legacy rule).
 func handoffEvent(id, ws, body string, refs ...string) event.Event {
 	return event.Event{
-		ID: id, SchemaVersion: event.SchemaVersion,
+		ID: id, SchemaVersion: event.SchemaV1,
 		Type: event.KindHandoff, Workstream: ws, Refs: refs, Body: body,
 	}
 }
@@ -484,7 +484,7 @@ func TestFoldExplicitHandoffAboveImplicitStacks(t *testing.T) {
 func TestFoldNonHandoffRefsStayImplicit(t *testing.T) {
 	note, older, hSibling, h := mint(t), mint(t), mint(t), mint(t)
 	events := []event.Event{
-		{ID: note, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1", Body: "context the handoff cross-links"},
+		{ID: note, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1", Body: "context the handoff cross-links"},
 		handoffEvent(older, "ws1", "older ws1 position"),
 		handoffEvent(hSibling, "ws2", "sibling workstream position"),
 		handoffEvent(h, "ws1", "newer ws1 position", note, hSibling),
@@ -668,7 +668,7 @@ func TestFoldExplicitRefToConcludedHandoff(t *testing.T) {
 	older, note, h := mint(t), mint(t), mint(t)
 	events := []event.Event{
 		handoffEvent(older, "ws1", "position the completion note concluded"),
-		{ID: note, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1",
+		{ID: note, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1",
 			Refs: []string{older}, Body: "ws1 complete — PR merged"},
 		handoffEvent(h, "ws1", "work reopened from the concluded position", older),
 	}
@@ -696,7 +696,7 @@ func TestFoldConclusionRetiresWholeStack(t *testing.T) {
 		handoffEvent(shared, "ws1", "shared starting position"),
 		handoffEvent(hA, "ws1", "session A position", shared),
 		handoffEvent(hB, "ws1", "session B position", shared),
-		{ID: note, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1",
+		{ID: note, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1",
 			Refs: []string{hB}, Body: "ws1 complete — PR merged"},
 	}
 
@@ -725,9 +725,9 @@ func TestFoldConclusionRetiresWholeStack(t *testing.T) {
 // order-insensitive rewrite (e.g. dedup-keep-first) would fail.
 func TestFoldDuplicateIDTiesBreakByInputOrder(t *testing.T) {
 	dupID := mint(t)
-	a := event.Event{ID: dupID, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "A"}
-	b := event.Event{ID: dupID, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "B"}
-	other := event.Event{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1", Body: "bystander"}
+	a := event.Event{ID: dupID, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "A"}
+	b := event.Event{ID: dupID, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "B"}
+	other := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1", Body: "bystander"}
 
 	newest := func(input []event.Event) string {
 		t.Helper()
@@ -798,7 +798,7 @@ func legacyLog(r *rand.Rand) []event.Event {
 	for i := 0; i < n; i++ {
 		ev := event.Event{
 			ID:            fmt.Sprintf("01K%023d", i),
-			SchemaVersion: event.SchemaVersion,
+			SchemaVersion: event.SchemaV1,
 			Workstream:    fmt.Sprintf("ws%d", r.Intn(workstreams)),
 			Body:          fmt.Sprintf("event %d", i),
 		}
@@ -888,7 +888,7 @@ func TestFoldLegacyLogRendersOneLinePerWorkstream(t *testing.T) {
 	ws1a, ws1b, ws1c := mint(t), mint(t), mint(t)
 	ws2a, ws2b := mint(t), mint(t)
 	events := []event.Event{
-		{ID: note, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws1", Body: "an ordinary note"},
+		{ID: note, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws1", Body: "an ordinary note"},
 		handoffEvent(ws1a, "ws1", "ws1 oldest"),
 		handoffEvent(ws1b, "ws1", "ws1 middle"),
 		handoffEvent(ws2a, "ws2", "ws2 older"),
@@ -940,14 +940,14 @@ func TestFoldRetired(t *testing.T) {
 	promoter, closer := mint(t), mint(t)
 
 	events := []event.Event{
-		{ID: decOld, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "the earlier call"},
-		{ID: decPromoted, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "rationale that moved to a doc"},
-		{ID: open, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "will be closed"},
-		{ID: decActive, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "still stands"},
-		{ID: supersedeA, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Refs: []string{decOld}, Body: "supersedes"},
-		{ID: supersedeB, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Refs: []string{decOld}, Body: "supersedes again"},
-		{ID: promoter, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Status: event.StatusPromoted, PromotedTo: "docs/why.md", Refs: []string{decPromoted}, Body: "promoted"},
-		{ID: closer, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusClosed, Refs: []string{open}, Body: "closed"},
+		{ID: decOld, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "the earlier call"},
+		{ID: decPromoted, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "rationale that moved to a doc"},
+		{ID: open, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "will be closed"},
+		{ID: decActive, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "still stands"},
+		{ID: supersedeA, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Refs: []string{decOld}, Body: "supersedes"},
+		{ID: supersedeB, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Refs: []string{decOld}, Body: "supersedes again"},
+		{ID: promoter, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Status: event.StatusPromoted, PromotedTo: "docs/why.md", Refs: []string{decPromoted}, Body: "promoted"},
+		{ID: closer, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusClosed, Refs: []string{open}, Body: "closed"},
 	}
 
 	want := map[string]Retirement{
@@ -971,7 +971,7 @@ func TestFoldRetired(t *testing.T) {
 // including the highest position named.
 func noteEvent(id, ws, body string, refs ...string) event.Event {
 	return event.Event{
-		ID: id, SchemaVersion: event.SchemaVersion,
+		ID: id, SchemaVersion: event.SchemaV1,
 		Type: event.KindNote, Workstream: ws, Refs: refs, Body: body,
 	}
 }
@@ -1108,9 +1108,9 @@ func TestFoldRetiredTieBreaks(t *testing.T) {
 	t.Run("promote-marker below the superseding decision", func(t *testing.T) {
 		dec, promoter, superseder := mint(t), mint(t), mint(t)
 		events := []event.Event{
-			{ID: dec, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "the call both events consume"},
-			{ID: promoter, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Status: event.StatusPromoted, PromotedTo: "docs/why.md", Refs: []string{dec}, Body: "promoted"},
-			{ID: superseder, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Refs: []string{dec}, Body: "supersedes"},
+			{ID: dec, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "the call both events consume"},
+			{ID: promoter, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Status: event.StatusPromoted, PromotedTo: "docs/why.md", Refs: []string{dec}, Body: "promoted"},
+			{ID: superseder, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Refs: []string{dec}, Body: "supersedes"},
 		}
 		assertRetired(t, events, map[string]Retirement{
 			dec: {By: promoter, Verb: VerbPromoted, PromotedTo: "docs/why.md"},
@@ -1120,9 +1120,9 @@ func TestFoldRetiredTieBreaks(t *testing.T) {
 	t.Run("superseding decision below the promote-marker", func(t *testing.T) {
 		dec, superseder, promoter := mint(t), mint(t), mint(t)
 		events := []event.Event{
-			{ID: dec, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "the call both events consume"},
-			{ID: superseder, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Refs: []string{dec}, Body: "supersedes"},
-			{ID: promoter, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Status: event.StatusPromoted, PromotedTo: "docs/why.md", Refs: []string{dec}, Body: "promoted"},
+			{ID: dec, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "the call both events consume"},
+			{ID: superseder, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Refs: []string{dec}, Body: "supersedes"},
+			{ID: promoter, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Status: event.StatusPromoted, PromotedTo: "docs/why.md", Refs: []string{dec}, Body: "promoted"},
 		}
 		assertRetired(t, events, map[string]Retirement{
 			dec: {By: superseder, Verb: VerbSuperseded},

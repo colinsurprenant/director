@@ -8,24 +8,42 @@ import (
 )
 
 // complete_conclude_test.go pins the one place an agent is told HOW to conclude
-// a finished workstream. `director emit` refuses a handoff ULID in a note's
-// --refs (concluding is the explicit --conclude), so a /director:complete that
-// still taught `--refs <handoff-ulid>` would fail on every harness at the exact
-// close-out step. The embedded complete.md is the single source for the Claude
-// Code command and the Codex, OpenCode and Copilot skills; this checks the
-// source and what each harness actually installs from it.
+// a finished workstream, and the sentences that keep the close-out from
+// touching what belongs to another session. `director emit` refuses a handoff
+// ULID in a note's --refs (concluding is the explicit --conclude), so a
+// /director:complete that still taught `--refs <handoff-ulid>` would fail on
+// every harness at the exact close-out step. The embedded complete.md is the
+// single source for the Claude Code command and the Codex, OpenCode and Copilot
+// skills; these tests check the source and what each harness actually installs
+// from it.
 
 const (
-	concludeTemplate = "--conclude <handoff-ulid>"
+	concludeTemplate = "--conclude <those live ULIDs>"
 	staleRefsHandoff = "--refs <handoff"
 )
 
-func TestCompleteCommandTeachesConclude(t *testing.T) {
+// completeProtections are the five sentences of the close-out (spec 6.5, "The
+// pinned sentences") that close the ways it could retire or resolve what
+// belongs to another session. The ceremony is prose a model follows, so a test
+// can only pin that they survive into every installed copy. None contains a
+// command name, so the per-harness command rewrite leaves them intact.
+var completeProtections = map[string]string{
+	"the multi-workstream stop":      "If that is more than one workstream, or none, STOP and ask me which workstream to close.",
+	"the never-fall-back rule":       "Never fall back to this checkout's default on your own",
+	"the own-items triage rule":      "triage only the items THIS session emitted or knows it finished",
+	"the wait for confirmation":      "WAIT for me to confirm which to conclude",
+	"the never-conclude-unseen rule": "Never put a ULID in `--conclude` that I have not seen.",
+}
+
+// eachCompleteCopy runs fn on the embedded complete.md and then, in one subtest
+// per harness, on the copy that harness installs from it.
+func eachCompleteCopy(t *testing.T, fn func(t *testing.T, what, text string)) {
+	t.Helper()
 	src, err := commandsFS.ReadFile("commands/complete.md")
 	if err != nil {
 		t.Fatalf("read embedded complete.md: %v", err)
 	}
-	assertConcludes(t, "embedded complete.md", string(src))
+	fn(t, "embedded complete.md", string(src))
 
 	cases := []struct {
 		name    string
@@ -63,17 +81,32 @@ func TestCompleteCommandTeachesConclude(t *testing.T) {
 			if err != nil {
 				t.Fatalf("installed complete command missing: %v", err)
 			}
-			assertConcludes(t, tc.name+" complete command", string(b))
+			fn(t, tc.name+" complete command", string(b))
 		})
 	}
 }
 
-func assertConcludes(t *testing.T, what, got string) {
-	t.Helper()
-	if !strings.Contains(got, concludeTemplate) {
-		t.Errorf("%s no longer shows the %q emit template", what, concludeTemplate)
-	}
-	if strings.Contains(got, staleRefsHandoff) {
-		t.Errorf("%s still teaches %q, which `director emit` now refuses on a note", what, staleRefsHandoff)
-	}
+func TestCompleteCommandTeachesConclude(t *testing.T) {
+	eachCompleteCopy(t, func(t *testing.T, what, text string) {
+		if !strings.Contains(text, concludeTemplate) {
+			t.Errorf("%s no longer shows the %q emit template", what, concludeTemplate)
+		}
+		if strings.Contains(text, staleRefsHandoff) {
+			t.Errorf("%s still teaches %q, which `director emit` now refuses on a note", what, staleRefsHandoff)
+		}
+	})
+}
+
+// TestCompleteCommandProtectsOtherSessions is case A4: the embedded complete.md
+// and the copy each of the four harnesses installs carry the five pinned
+// sentences. The command-level half of the protections is C7 (exact
+// conclusion, and the refused retry).
+func TestCompleteCommandProtectsOtherSessions(t *testing.T) {
+	eachCompleteCopy(t, func(t *testing.T, what, text string) {
+		for rule, want := range completeProtections {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s lost %s; missing %q", what, rule, want)
+			}
+		}
+	})
 }

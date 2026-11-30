@@ -435,3 +435,181 @@ func TestUninstallOpenCodeSparesSharedWhenDefaultInstallPresent(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenCodePluginPresentReportsWhatItCannotRead: nothing at the path is
+// (false, nil); a managed plugin is (true, nil) and a file without the marker
+// (false, nil); a file that exists but cannot be read, or a symlink whose target
+// is gone, is (false, err) so that a caller reporting on the install (doctor)
+// does not let it vanish.
+func TestOpenCodePluginPresentReportsWhatItCannotRead(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	check := func(label, path string, wantPresent, wantErr bool) {
+		t.Helper()
+		present, err := OpenCodePluginPresent(path)
+		if present != wantPresent || (err != nil) != wantErr {
+			t.Errorf("%s: OpenCodePluginPresent = (%v, %v), want present=%v error=%v", label, present, err, wantPresent, wantErr)
+		}
+	}
+	check("empty path", "", false, false)
+	check("missing", filepath.Join(dir, "missing.js"), false, false)
+	check("managed", write("managed.js", "// "+opencodeManagedMarker+"\n"), true, false)
+	check("foreign", write("foreign.js", "export default {}\n"), false, false)
+
+	if runtime.GOOS == "windows" {
+		return // no symlinks or permission bits to exercise
+	}
+	dangling := filepath.Join(dir, "dangling.js")
+	if err := os.Symlink(filepath.Join(dir, "gone.js"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	check("dangling symlink", dangling, false, true)
+	// A symlink above the path whose target is gone is a broken surface too, as
+	// the store reads it, not an absent plugin.
+	danglingDir := filepath.Join(dir, "dangling-dir")
+	if err := os.Symlink(filepath.Join(dir, "gone-dir"), danglingDir); err != nil {
+		t.Fatal(err)
+	}
+	check("dangling plugin dir", filepath.Join(danglingDir, "director.js"), false, true)
+	// An ancestor that is a file is not an absence either.
+	check("ancestor is a file", filepath.Join(write("a-file", "x"), "director.js"), false, true)
+	// Not a regular file: refused without a read.
+	if err := os.Mkdir(filepath.Join(dir, "a-dir.js"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check("directory", filepath.Join(dir, "a-dir.js"), false, true)
+	// Only the first maxPluginBytes are read: a managed plugin that is far larger
+	// than the real one is still found by its marker at the top.
+	check("large managed", write("large.js", "// "+opencodeManagedMarker+"\n"+strings.Repeat("x", 2*maxPluginBytes)), true, false)
+	if os.Geteuid() != 0 {
+		unreadable := write("unreadable.js", "// "+opencodeManagedMarker+"\n")
+		if err := os.Chmod(unreadable, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(unreadable, 0o644) })
+		check("unreadable", unreadable, false, true)
+	}
+}
+
+// b41c438PluginPresent is OpenCodePluginPresent exactly as b41c438 wrote it, kept
+// here as the reference the uninstall gate is held to: the whole file is read, and
+// any error reads as "not present".
+func b41c438PluginPresent(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(data), opencodeManagedMarker)
+}
+
+// TestOpenCodeInstallPresentDecidesAsB41c438Did pins the answer of the probe the
+// uninstall gates use (opencodeInstallPresent) to b41c438's, on the inputs where
+// the bounded, error-reporting probe doctor uses (OpenCodePluginPresent) answers
+// differently: a managed plugin whose marker lies past the doctor bound must
+// still read as present, or another target's uninstall removes the fallback
+// binary that plugin uses; and a file that cannot be read, a dangling symlink, a
+// directory and nothing at all must all read as absent, with no error to act on.
+func TestOpenCodeInstallPresentDecidesAsB41c438Did(t *testing.T) {
+	pluginPath, _, _ := setupOpenCode(t)
+	dir := filepath.Dir(pluginPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := "// " + opencodeManagedMarker + "\n"
+
+	type input struct {
+		name  string
+		setup func(t *testing.T)
+		want  bool
+	}
+	inputs := []input{
+		{"marker at the top", func(t *testing.T) { writeFile(t, pluginPath, marker) }, true},
+		{"marker after 1 MiB", func(t *testing.T) { writeFile(t, pluginPath, strings.Repeat("x", 1<<20)+"\n"+marker) }, true},
+		{"marker after 2 MiB", func(t *testing.T) { writeFile(t, pluginPath, strings.Repeat("x", 2<<20)+"\n"+marker) }, true},
+		{"foreign file", func(t *testing.T) { writeFile(t, pluginPath, "export default {}\n") }, false},
+		{"absent", func(t *testing.T) {}, false},
+		{"directory", func(t *testing.T) {
+			if err := os.Mkdir(pluginPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	}
+	if runtime.GOOS != "windows" {
+		inputs = append(inputs, input{"dangling symlink", func(t *testing.T) {
+			if err := os.Symlink(filepath.Join(dir, "gone.js"), pluginPath); err != nil {
+				t.Fatal(err)
+			}
+		}, false})
+		if os.Geteuid() != 0 {
+			inputs = append(inputs, input{"unreadable file", func(t *testing.T) {
+				writeFile(t, pluginPath, marker)
+				if err := os.Chmod(pluginPath, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(pluginPath, 0o644) })
+			}, false})
+		}
+	}
+	for _, in := range inputs {
+		t.Run(in.name, func(t *testing.T) {
+			if err := os.RemoveAll(pluginPath); err != nil {
+				t.Fatal(err)
+			}
+			in.setup(t)
+			if got := opencodeInstallPresent(); got != in.want {
+				t.Errorf("opencodeInstallPresent() = %v, want %v", got, in.want)
+			}
+			if ref := b41c438PluginPresent(pluginPath); ref != in.want {
+				t.Fatalf("the b41c438 reference answers %v here, the case's expectation %v is wrong", ref, in.want)
+			}
+		})
+	}
+}
+
+// TestUninstallSparesSymlinkForAManagedPluginPastTheDoctorBound is the failure the
+// bounded probe caused when the uninstall gates used it: a managed plugin with
+// more than 1 MiB before its marker read as absent, so another target's uninstall
+// removed the fallback binary that plugin still uses.
+func TestUninstallSparesSymlinkForAManagedPluginPastTheDoctorBound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bin symlink is unix-only")
+	}
+	pluginPath, _, hooksDir := setupOpenCode(t)
+	codexHooks := os.Getenv(codexHooksPathEnv)
+	if err := InstallCodex(codexHooks); err != nil {
+		t.Fatalf("InstallCodex: %v", err)
+	}
+	if err := InstallOpenCode(pluginPath); err != nil {
+		t.Fatalf("InstallOpenCode: %v", err)
+	}
+	// The managed plugin, grown past the bound with the marker line pushed beyond it.
+	body, err := os.ReadFile(pluginPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grown := strings.Replace(string(body), opencodeManagedMarker, strings.Repeat("x", 2*maxPluginBytes)+"\n// "+opencodeManagedMarker, 1)
+	if strings.Index(grown, opencodeManagedMarker) <= maxPluginBytes {
+		t.Fatal("setup: the marker must lie past the doctor bound")
+	}
+	writeFile(t, pluginPath, grown)
+
+	if err := UninstallCodex(codexHooks); err != nil {
+		t.Fatalf("UninstallCodex: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(hooksDir), "bin", "director")); err != nil {
+		t.Errorf("codex uninstall removed the bin symlink a managed OpenCode plugin (marker past 1 MiB) still probes: %v", err)
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -37,8 +37,24 @@ import (
 // The contract turns that silent degradation into a loud, self-healing one; it
 // is the delivery backstop, while keeping the payload small is the real fix
 // (§15.5 bounded digest).
-const groundTruthPreamble = "This is your authoritative current state; build on it, do not re-derive or re-read it.\n" +
-	"DELIVERY CHECK (overrides the line above when it applies): if what you received is a truncated or persisted-output rendering of this block (a 'saved to' file path plus a short preview instead of the full text), the state did NOT reach you — Read that full file before doing anything else; the file, not the preview, is the authoritative block."
+const groundTruthPreamble = groundTruthLead + groundTruthDeliveryCheck
+
+// groundTruthLead is the preamble's first sentence, and groundTruthDeliveryCheck
+// the rest. They are split so a log holding events from a newer director can
+// swap the first for newerSchemaLead while the delivery check always stays.
+const groundTruthLead = "This is your authoritative current state; build on it, do not re-derive or re-read it.\n"
+
+const groundTruthDeliveryCheck = "DELIVERY CHECK (overrides the line above when it applies): if what you received is a truncated or persisted-output rendering of this block (a 'saved to' file path plus a short preview instead of the full text), the state did NOT reach you — Read that full file before doing anything else; the file, not the preview, is the authoritative block."
+
+// newerSchemaLead replaces groundTruthLead when the projection counts n > 0
+// events written by a newer director (schema ≥3): the state below was folded by
+// the nearest rules this build knows, so it is told plainly that it is not
+// authoritative and the human is to upgrade. Only a line that still parses is
+// folded; one that does not fails the read before this is reached
+// (docs/architecture/08-crosscutting-concepts.md, "Additive-only schema").
+func newerSchemaLead(n int) string {
+	return fmt.Sprintf("⚠ This log holds %d event(s) written by a newer director (schema ≥3): the state below is an approximation, not authoritative; tell the human to upgrade director.\n", n)
+}
 
 // emitProtocol is the write-side habit, injected alongside the read-side Ground
 // Truth so it is always in context from turn one. It is PUSHED here rather than
@@ -50,26 +66,31 @@ const emitProtocol = "## Director protocol\n" +
 	"You coordinate with other sessions only through the LOG (digested below), written only via the `director` CLI, never by editing a log file. Emit in the turn a fact arises: state not written during a turn is lost on compaction. An emit records a fact; it commits you to nothing and needs no approval.\n" +
 	"- a decision you make: `director emit --type decision --area <area> - <<'DIRECTOR_EOF'` + what + why\n" +
 	"- a loop you defer: `director emit --type open-item --area <area> --risk <low|escalate> - <<'DIRECTOR_EOF'` + the loop\n" +
-	"- each natural boundary of work that will resume (sub-task done, switching focus, wrapping up mid-workstream): `director emit --type handoff --area <area> --refs <your-resume-point-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends (omit `--refs` when the ground truth shows no resume point for your workstream). Starting a task needs no event.\n" +
+	"- each natural boundary of work that will resume: `director emit --type handoff --area <area> --refs <position-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends. `--refs` names exactly the position(s) this handoff replaces, each read in full first (`director show`); your next handoff replaces your own previous one. A position you only started from is not replaced: cite its ULID in the body. Only the first handoff of new work omits `--refs`. Starting a task needs no event.\n" +
+	"- `--workstream <name>` puts an event on a named workstream (default: this checkout's). One of several long-running lines in this project? Choose your line's name before your first emit (a short name for what it does) and pass it on every emit: close-out finds a line's items by its name. Continuing another workstream's position repeats that workstream's name.\n" +
 	"- an open-item you finished: `director resolve <ulid>` (there is no reopen)\n" +
 	"The body is one line on stdin between the heredoc markers, never a double-quoted argument, never inside $( ), never drafted in a file first: terse, headline plus pointer (ULID, path, PR); a handoff's four parts joined with ` · `. Run an emit beside your next independent tool call rather than in a message of its own, several facts as parallel emits in one message; when no call is left, emit anyway as the turn's last call, since an extra message beats a lost fact. Never run it beside a call that removes the checkout or ends the session.\n" +
-	"`--refs` has side effects. On a decision it supersedes the named decisions, any workstream's: ref the one you replace, amend or withdraw. On a handoff it supersedes the named same-workstream handoffs; a handoff without refs retires every older position of its workstream, a parallel session's included. On a note, `--refs` naming a handoff is refused (cite its ULID in the body instead); `--conclude <ulid>` concludes it and every older position of its workstream, which only `/director:complete` may do, and only on a live resume point; a note's refs on a decision retire nothing.\n" +
+	"`--refs` has side effects. On a decision it supersedes the named decisions, any workstream's. On a handoff it retires exactly the named positions (one workstream's) and nothing else: other sessions' positions stay live, so starting your own workstream beside them is safe. A note's `--refs` may not name a handoff or an id this log does not hold (cite it in the body); `--conclude <ulid,...>` on a note retires exactly those: `/director:complete`, or a deliberate move of a position you wrote (ask the human before concluding another session's).\n" +
 	"Entries below are capped headlines: `director show <ulid>` prints one in full. Pull an area's decisions before touching it.\n" +
-	"At a workstream boundary, suggest `/director:handoff`: it checkpoints work that will resume (context filling up, session ending mid-task, a degraded session to reset); on a merged, clean worktree branch it runs `/director:complete` itself (also valid to run directly), before the branch or worktree is deleted. A finished one-shot task (a PR review, an investigation) takes a note, never a handoff: it plants a phantom resume point.\n"
+	"At a workstream boundary, suggest `/director:handoff`: it checkpoints work that will resume (context filling up, session ending mid-task, a degraded session to reset). When a workstream is finished, suggest `/director:complete <workstream>`. A finished one-shot task (a PR review, an investigation) takes a note, never a handoff: it plants a phantom resume point.\n"
 
 // codexAddDirNote is the one line only a Codex session's protocol carries. The
 // quoted-heredoc emit is a shell redirect, so Codex's execpolicy sees one opaque
 // `bash -lc` script that no `director` prefix rule can match, and the hub sits
 // outside workspace-write's writable roots: every emit escalates to an approval
-// prompt. Outside the checkout an emit writes only the project's log dir (inside
-// it, a checkout with no persisted identity also gets a .director/, writable under
-// workspace-write anyway), so that is the one directory to grant (`codex
-// --add-dir`). An execpolicy allow rule for director is the wrong fix: a matched
+// prompt. The one write an emit needs outside the checkout is to the project's
+// log dir (inside it, a checkout with no persisted identity also gets a
+// .director/, writable under workspace-write anyway), so that is the directory to
+// grant (`codex --add-dir`). When an emit has something to report it may also
+// append a line to <hub>/health/hook.log (hook.LogHealthQuietly), which that grant
+// does not cover. The line is optional and emit ignores a failure to write it; how
+// Codex's sandbox treats that write has not been observed. An execpolicy allow
+// rule for director is the wrong fix: a matched
 // allow runs the command OUTSIDE the sandbox, which let a read-only dispatched
 // agent write the log. %s is the project dir, already
 // shell-quoted (ShellSingleQuote) so a hub path with spaces or an apostrophe
 // survives the shell it is pasted into.
-const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (the only dir outside the checkout an emit writes); never add an execpolicy allow rule for director.\n"
+const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it may also add elsewhere in the hub is optional, and emit ignores its failure); never add an execpolicy allow rule for director.\n"
 
 // ShellSingleQuote returns s as one POSIX shell word: wrapped in single quotes,
 // with each embedded single quote written as close-quote, backslash-quote,
@@ -99,11 +120,12 @@ func protocolFor(hub, repoKey, flavor string) string {
 // Ground-Truth injection. It degrades gracefully at every step: a fleet write
 // failure still injects context; an identity failure means there is nothing to
 // ground, so it logs and injects nothing (the session still starts — never
-// blocked). Subagent/throwaway sessions are filtered so they don't pollute
-// fleet/.
+// blocked). A muted session (a subagent, a Claude Code print-mode run) never
+// reaches it: Dispatch decides that first (muteReason). A session with no id is
+// filtered here so it doesn't pollute fleet/.
 func handleSessionStart(in Input, out io.Writer, hub string) error {
-	// Filter subagent/throwaway sessions BEFORE any fleet write; see
-	// isThrowawaySession for what the verdict does and does not gate.
+	// Filter id-less sessions BEFORE any fleet write; see isThrowawaySession for
+	// what the verdict does and does not gate.
 	throwaway := isThrowawaySession(in)
 
 	ws, err := identity.Resolve(in.CWD)
@@ -218,18 +240,18 @@ func utf16Units(s string) int {
 // byte-for-byte the `director render` / `--verify` output, so what the session
 // is handed is exactly what the cockpit shows. Over injectionBudgetUnits it
 // degrades down a deterministic ladder: first DigestCompact (older decisions
-// collapse to a count+pointer line, the newest — anchored to this workstream's
-// OLDEST surviving position, i.e. the ones no prior session of this workstream
-// has seen — survive), then DigestCompactShort (every open-item headline also
+// collapse to a count+pointer line, the newest — anchored to the oldest live
+// position of the checkout default's workstream, a size heuristic for the ones a
+// resuming session has likely not seen — survive), then DigestCompactShort (every open-item headline also
 // shortens, the same band still shown), then DigestCollapsedShort (the unseen
 // band collapses too). A rung that would not change the digest is skipped.
 // Open-items and handoff positions are never dropped, and a shortened
 // open-item's full text is one `director show` away. Every rung is
 // deliberately NOT the render output: the divergence is announced in the
 // digest itself and health-logged. sessionID is only for health-logging a
-// nudge/concurrency failure (both fail-open, never blocking the injection);
+// concurrency-check failure (fail-open, never blocking the injection);
 // uuid is this session's fleet-row key, used to exclude its own row from the
-// concurrent-session count. flavor switches the protocol/nudge command names
+// concurrent-session count. flavor switches the protocol command names
 // to the starting agent's namespace (see commandNamesFor) and, on Codex, adds
 // the protocol's add-dir line (see protocolFor).
 func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string) (string, error) {
@@ -241,34 +263,29 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	proj := render.Fold(events)
 
 	// Managed = a CHARTER exists or the LOG already has events. The write-side
-	// protocol and nudges are injected only then, so they never nag in an
-	// unrelated repo when the hooks are installed user-level.
+	// protocol is injected only then, so it never nags in an unrelated repo when
+	// the hooks are installed user-level.
 	managed := charterExists(hub, repoKey) || len(events) > 0
 
-	// Compute the managed-only blocks once, outside the assembler: closeOutNudge
-	// reads the fleet and health-logs its own failure, so a budget re-assembly
-	// must not run it twice.
-	var protocol, nudge, banner, concurrent, resume string
+	// Compute the managed-only blocks once, outside the assembler: the concurrency
+	// check reads the fleet and health-logs its own failure, so a budget
+	// re-assembly must not run it twice.
+	var protocol, banner, concurrent, resume string
 	if managed {
 		protocol = protocolFor(hub, repoKey, flavor)
-		n, err := closeOutNudge(hub, repoKey, workstreamID, proj, time.Now().UTC())
-		if err != nil {
-			// Fail open: the nudge is advisory — a fleet read problem must never
-			// cost the session its Ground Truth. Log it and inject without.
-			logFailure(hub, EventSessionStart, sessionID, fmt.Sprintf("close-out nudge: %v", err))
-		} else if n != "" {
-			nudge = commandNamesFor(n, flavor)
-		}
 		// Sibling sessions live on this same workstream (same checkout). "Live"
 		// is a row with a heartbeat younger than the idle TTL — but note what a
 		// row's lifetime actually is: PostToolUse heartbeats materialize it,
 		// every allowed Stop archives it per turn (stop.go), and SessionEnd reaps
 		// it when the session exits (sessionend.go), including an /exit with zero
-		// turns. So a live row means a sibling is MID-TURN right now, or was
+		// turns. A subagent's tool call (Claude Code, Codex) refreshes its
+		// parent's row too (subagentRefreshesRow). So a live row means a sibling is
+		// MID-TURN right now, had a subagent make a tool call within the TTL (the
+		// row outlives the parent's turn until its next Stop or SessionEnd), or was
 		// killed ungracefully within the TTL. A sibling sitting at its prompt
 		// between turns has no row and is NOT detected — the signal is honest but
-		// narrow. Fail open like the nudge: a fleet read problem costs the hint,
-		// never the Ground Truth.
+		// narrow. Fail open: a fleet read problem costs the hint, never the Ground
+		// Truth.
 		siblings := 0
 		if uuids, err := fleet.LiveSessions(hub, workstreamID, time.Now().UTC(), render.IdleAfter); err != nil {
 			logFailure(hub, EventSessionStart, sessionID, fmt.Sprintf("concurrent-session check: %v", err))
@@ -281,9 +298,9 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		}
 		banner = startupBanner(workstreamID, proj, siblings)
 		if siblings > 0 {
-			concurrent = concurrencyNote(siblings, workstreamID)
+			concurrent = concurrencyNote(siblings)
 		}
-		resume = resumePoint(workstreamID, proj)
+		resume = resumeChoice(workstreamID, proj)
 	}
 
 	// Assembly order is survival order: any truncation (harness demotion, a
@@ -294,18 +311,22 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	// banner conditional on the model completing the file read, observed live
 	// 2026-07-04), then the write-side protocol, then identity (CHARTER), then
 	// the digest, whose own sections put deferrable decision rationale last.
-	// The resume-point anchor rides after the digest because it points INTO it
-	// ("the handoff labeled [...] above").
+	// The resume choice rides after the digest because it points INTO it: the
+	// positions it counts are the digest's `## handoffs` lines.
+	preamble := groundTruthPreamble
+	if proj.NewerSchema > 0 {
+		preamble = newerSchemaLead(proj.NewerSchema) + groundTruthDeliveryCheck
+	}
 	assemble := func(digest string) string {
 		var b strings.Builder
-		b.WriteString(groundTruthPreamble)
+		b.WriteString(preamble)
 		b.WriteString("\n\n")
 		if managed {
 			b.WriteString(banner)
 			b.WriteString("\n")
 			// The concurrency note rides high (right after the banner) because it
-			// changes how the model must read everything below it — the resume
-			// point and this checkout's uncommitted state may be a sibling's.
+			// changes how the model must read the working tree under everything
+			// below it — uncommitted changes there may be a sibling's.
 			if concurrent != "" {
 				b.WriteString(concurrent)
 				b.WriteString("\n")
@@ -321,18 +342,9 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// Ground-Truth frame — in the normal (under-budget) case, byte-for-byte
 		// the render output.
 		b.WriteString(digest)
-		if managed {
-			// Resume before nudge: within the tail, survival order still applies —
-			// the resume anchor is session-critical while the close-out nudge is
-			// advisory and grows a line per gone sibling.
-			if resume != "" {
-				b.WriteString("\n")
-				b.WriteString(resume)
-			}
-			if nudge != "" {
-				b.WriteString("\n")
-				b.WriteString(nudge)
-			}
+		if managed && resume != "" {
+			b.WriteString("\n")
+			b.WriteString(resume)
 		}
 		return b.String()
 	}
@@ -351,11 +363,12 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// and its full text is one `director show` away.
 		full := utf16Units(ctx)
 		anchor := ""
-		// The OLDEST surviving position anchors the band: with parallel
-		// sessions the stack holds several un-consolidated positions, and the
-		// decisions unseen by THIS session are the ones after the earliest of
-		// them — anchoring on the newest would elide what the author of an
-		// older position never saw.
+		// The oldest live position of the checkout default's workstream anchors
+		// the band. It is a size heuristic, not ownership: the digest cannot know
+		// which position is the reader's own, and the resume choice names none.
+		// Anchoring on the oldest keeps the widest band of decisions made after a
+		// position the session may be continuing, instead of eliding what the
+		// author of an older live position never saw.
 		if stack := proj.ResumeHandoffs[workstreamID]; len(stack) > 0 {
 			anchor = stack[0].ID
 		}
@@ -403,11 +416,11 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			// Still over after every rung: never drop the actionable sections —
 			// inject as-is and make the overflow visible. The split is reported,
 			// not guessed, and it picks the remedy: the digest (an ungroomed
-			// open-set, or a deep resume stack of un-consolidated parallel
-			// positions) overflows as readily as the fixed blocks (an oversized
-			// CHARTER), and misattributing it sends the human to the wrong place.
+			// open-set, or many live positions) overflows as readily as the fixed
+			// blocks (an oversized CHARTER), and misattributing it sends the
+			// human to the wrong place.
 			digestUnits := utf16Units(current)
-			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume point, nudge) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
+			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume choice) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
 		} else {
 			detail += fmt.Sprintf("; groom the log (%s)", groom)
 		}
@@ -447,7 +460,7 @@ func isCodexTranscript(path string) bool {
 const hookAgentEnv = "DIRECTOR_HOOK_AGENT"
 
 // agentFlavor resolves which agent this hook is running under — the namespace
-// for the injected protocol/nudge blocks AND the output dialect. Priority: an
+// for the injected protocol block AND the output dialect. Priority: an
 // adapter that fabricates its own payloads (the OpenCode plugin) names itself in
 // the `agent` field; then the DIRECTOR_HOOK_AGENT env channel the install writes
 // into the command string; then Codex, detected from the transcript path; and
@@ -472,8 +485,8 @@ func agentFlavor(in Input) string {
 // ($director-complete — the boundary commands install as agent skills on both
 // Codex and Copilot, which share the same ~/.agents/skills dir and list them
 // under those names) or OpenCode's flat custom commands (/director-complete).
-// Applied ONLY to the protocol and nudge blocks Director authors — never to the
-// digest, which must stay byte-for-byte the render output.
+// Applied ONLY to the protocol block Director authors — never to the digest,
+// which must stay byte-for-byte the render output.
 func commandNamesFor(s, flavor string) string {
 	switch flavor {
 	case "codex", "copilot":
@@ -483,56 +496,6 @@ func commandNamesFor(s, flavor string) string {
 	default:
 		return s
 	}
-}
-
-// closeOutNudge surfaces dead SIBLING workstreams of this repo — branch gone,
-// open-items still attached — as a pre-computed /director:complete suggestion.
-// This is the "later session" surface for the branch-gone signal: a session's
-// own branch ref survives while its worktree lives (git refuses to delete a
-// checked-out branch), so gone always identifies a sibling, never the current
-// workstream. Gating, all required: state gone, same repo (another project's
-// corpses are noise here), not the current workstream, and ≥1 open item owned
-// by it (a zero-loop gone row keeps its status remedy but earns no model nudge
-// — nudge signal-to-noise is the scarce resource). No once-marker: the
-// condition self-clears when /director:complete archives the rows. proj is the
-// repo fold the caller already performed — counting from it avoids a second
-// log read.
-func closeOutNudge(hub, repoKey, currentWS string, proj render.Projection, now time.Time) (string, error) {
-	// The branch check spawns a git subprocess per row; short-circuit it for
-	// other repos' rows (the RepoKey gate below discards them regardless of
-	// derived state) so SessionStart latency scales with THIS repo's rows, not
-	// the whole fleet's.
-	branchAlive := func(r fleet.Row) bool {
-		if r.RepoKey != repoKey {
-			return true
-		}
-		return fleet.BranchAlive(r)
-	}
-	live, _, err := fleet.List(hub, now, render.IdleAfter, render.DormantAfter, branchAlive)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	for _, l := range live {
-		if l.State != fleet.StateGone || l.RepoKey != repoKey || l.Workstream == currentWS {
-			continue
-		}
-		open := 0
-		for _, o := range proj.OpenItems {
-			if o.Workstream == l.Workstream {
-				open++
-			}
-		}
-		if open == 0 {
-			continue
-		}
-		if b.Len() == 0 {
-			b.WriteString("## Close-out pending\n")
-		}
-		fmt.Fprintf(&b, "Sibling workstream %s looks complete — its branch is gone and it still owns %d open item(s). Suggest `/director:complete %s` to the human; do not resolve its items outside that flow.\n",
-			l.Workstream, open, l.Workstream)
-	}
-	return b.String(), nil
 }
 
 // startupBanner tells the model to surface a one-line Director acknowledgment as
@@ -554,7 +517,9 @@ func startupBanner(workstreamID string, proj render.Projection, siblings int) st
 			needYou++
 		}
 	}
-	banner := fmt.Sprintf("▸ Director: %s · %d open-item(s), %d need-you", workstreamID, len(proj.OpenItems), needYou)
+	// workstreamID is the checkout default, read from a hand-editable file that is
+	// only trimmed: a line break in it must not forge a line of the injection.
+	banner := fmt.Sprintf("▸ Director: %s · %d open-item(s), %d need-you", render.NoControl(workstreamID), len(proj.OpenItems), needYou)
 	// "other" is load-bearing: the banner counts SIBLINGS (self excluded), while
 	// the cockpit's ×N counts every fresh row — the same collision reads "1
 	// other" here and "×2" there, and the wording must make both frames legible.
@@ -565,37 +530,58 @@ func startupBanner(workstreamID string, proj render.Projection, siblings int) st
 }
 
 // concurrencyNote is the model-facing counterpart of the banner's ⚠ marker: it
-// spells out what sharing a checkout with a live sibling session means for how
-// the rest of the injected block must be read. Awareness only — Director nudges
-// toward the worktree convention, it never gates (§ non-goals: not a methodology).
-func concurrencyNote(siblings int, workstreamID string) string {
-	return fmt.Sprintf("## Concurrent sessions on this checkout\n"+
-		"%d other live session(s) are working this same checkout right now, under the same workstream id [%s]. "+
-		"Their handoffs interleave with yours — the resume point below may be a sibling's position, not yours — and uncommitted changes in this tree may be theirs; verify before building on either. "+
-		"If the parallel work is more than a quick exchange, suggest a separate worktree to the human.\n", siblings, workstreamID)
+// says what sharing a checkout with a live sibling session means for the working
+// tree, the one thing a mid-turn sibling shares with this session for certain. It
+// makes no claim about whose handoff is whose. Awareness only — Director never
+// gates (§ non-goals: not a methodology).
+func concurrencyNote(siblings int) string {
+	return fmt.Sprintf("## Other sessions\n"+
+		"%d other session(s) were active in this checkout in the last 4 hours (mid-turn, or a subagent of theirs): uncommitted changes here may be theirs.\n", siblings)
 }
 
-// resumePoint names THIS workstream's own surviving handoff(s) as the resume
-// anchor. Several workstreams can share one repo log, so the digest's handoffs
-// section lists each one's positions — without this, the model must guess which
-// are its continuation. Kept separate from startupBanner (which rides the
-// payload head) because it references the digest above it and so must follow it.
+// resumeChoice is the routing block under the digest. It counts the project's
+// live positions on EVERY workstream (not only the checkout default's) and names
+// none of them as the reader's own: whether a session continues a position or
+// starts new work is the session's call, made from its request, and the choice
+// is only where to look and what to pass. It points INTO the digest (the
+// positions are its `## handoffs` lines), so it must follow it, and it is empty
+// when no workstream has a live position. D, the checkout default, appears only
+// as the name that needs no --workstream flag.
 //
-// A stack deeper than one means parallel sessions of this workstream handed off
-// without seeing each other (§16): neither position supersedes the other, so the
-// resuming session is told to take their UNION and to consolidate them with an
-// explicit --refs on its own next handoff — otherwise a ref-less handoff would
-// retire a position it never read. Other workstreams' positions keep the
-// single-survivor wording's "for awareness only" framing.
-func resumePoint(workstreamID string, proj render.Projection) string {
-	stack := proj.ResumeHandoffs[workstreamID]
-	if len(stack) == 0 {
+// With one live position the block names it and the exact flags that continue
+// it (--workstream only when its workstream is not D). With several it names the
+// rule instead, since which one the reader continues cannot be told from here.
+func resumeChoice(defaultWS string, proj render.Projection) string {
+	positions, workstreams := 0, 0
+	var onlyWS, onlyID string
+	for ws, stack := range proj.ResumeHandoffs {
+		if len(stack) == 0 {
+			continue
+		}
+		workstreams++
+		positions += len(stack)
+		onlyWS, onlyID = ws, stack[0].ID
+	}
+	switch positions {
+	case 0:
 		return ""
+	case 1:
+		// The names come from the log (a schema-1 name is unchecked) and from a
+		// hand-editable file: a line break in either must not forge a line of the
+		// injection (render.NoControl). The raw names are compared, and only what is
+		// printed is flattened, so a stored name equal to the default is still
+		// recognized as it.
+		flag := ""
+		if onlyWS != defaultWS {
+			flag = " `--workstream " + render.NoControl(onlyWS) + "`"
+		}
+		// The id comes from the log too, and is printed three times.
+		id := render.NoControl(onlyID)
+		return fmt.Sprintf("## Resume choice\nOne live position: [%s] %s. To continue it, read it in full (`director show %s`) and pass `--refs %s`%s. Other work starts its own workstream (`--workstream <name>` on every emit; default [%s]); a handoff retires only what `--refs` names, so this position stays live.\n",
+			render.NoControl(onlyWS), id, id, id, flag, render.NoControl(defaultWS))
 	}
-	if len(stack) > 1 {
-		return fmt.Sprintf("## Resume point\nYOUR workstream [%s] has %d un-consolidated positions in the digest above — parallel sessions ended without seeing each other. Read ALL of them, treat their union as your last position, and consolidate: your next handoff must pass --refs naming each of their ULIDs. The other handoffs in the digest are sibling workstreams' positions, for awareness only.\n", workstreamID, len(stack))
-	}
-	return "## Resume point\nThe handoff labeled [" + workstreamID + "] in the digest above is YOUR last position — resume from it; the other handoffs are sibling workstreams' positions, for awareness only.\n"
+	return fmt.Sprintf("## Resume choice\n%d live positions on %d workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [%s]. Several under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continue; if one looks covered by a later one, tell the human. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n",
+		positions, workstreams, render.NoControl(defaultWS))
 }
 
 // charterExists reports whether the repo has been adopted — a non-empty CHARTER.md
@@ -623,17 +609,16 @@ func charterText(hub, repoKey string) string {
 	return text + "\n"
 }
 
-// isThrowawaySession is a best-effort filter for subagent / throwaway sessions
-// so they don't register fleet rows for work that isn't a real workstream.
-//
-// v1 limitation (documented, per §5.4): CC's hook payload exposes no first-class
-// "is subagent" flag at SessionStart, so the signal here is APPROXIMATE. We treat
-// a missing session_id as throwaway (a real interactive session always carries
-// one). The verdict keeps such a session out of fleet/ (register and heartbeat)
-// and skips the handoff nudge (posttooluse.go); it does NOT stop the SessionStart
-// injection or the Stop guard. The explicit, complete opt-out is DIRECTOR_DISABLE,
-// which Dispatch honors before any handler runs. As CC surfaces a firmer signal,
-// this is the one place to tighten: the rest of the handler is signal-agnostic.
+// isThrowawaySession reports a session with no session_id (a real interactive
+// session always carries one), so it doesn't register a fleet row for work that
+// isn't a real workstream. The verdict keeps such a session out of fleet/
+// (register and heartbeat) and skips the handoff nudge (posttooluse.go); it does
+// NOT stop the SessionStart injection or the Stop guard. It is not the subagent
+// test: a subagent is recognised by its agent_id and muted whole in Dispatch
+// (muteReason), before any handler runs, so none reaches a handler. The one
+// thing a subagent's PostToolUse does is the fleet-row refresh Dispatch runs for
+// it (subagentRefreshesRow), which applies this check too. The complete opt-outs
+// are those mutes and DIRECTOR_DISABLE.
 func isThrowawaySession(in Input) bool {
 	return strings.TrimSpace(in.SessionID) == ""
 }

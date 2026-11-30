@@ -19,12 +19,14 @@ package install
 import (
 	"bytes"
 	"embed"
-	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/colinsurprenant/director/internal/event"
 )
 
 // opencodeFS embeds the Director OpenCode plugin, the same self-contained
@@ -189,19 +191,69 @@ func opencodeInstallPresent() bool {
 	if err != nil {
 		return false
 	}
-	return OpenCodePluginPresent(pluginPath)
+	return opencodePluginManaged(pluginPath)
 }
 
-// OpenCodePluginPresent reports whether path holds a Director-managed plugin
-// file (exists AND carries the managed marker) — the shared probe behind
-// opencodeInstallPresent and `director doctor`.
-func OpenCodePluginPresent(path string) bool {
+// opencodePluginManaged is the probe behind the uninstall gates: it reads the
+// whole file, and anything that stops that (a missing file, a dangling symlink, a
+// directory, a file that cannot be read) reads as "no OpenCode install". It is
+// deliberately NOT bounded: a gate that
+// answered "absent" for a managed plugin whose marker lies past a bound would let
+// another target's uninstall remove the fallback binary that plugin still uses.
+// Doctor, which reports on the install, uses the bounded OpenCodePluginPresent
+// and ReadOpenCodePlugin instead.
+func opencodePluginManaged(path string) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	return bytes.Contains(data, []byte(opencodeManagedMarker))
 }
+
+// OpenCodePluginPresent reports whether path holds a Director-managed plugin
+// file (exists AND carries the managed marker), for `director doctor`. See
+// ReadOpenCodePlugin for what is read and what is an error. Install and
+// uninstall do not use it (opencodePluginManaged).
+func OpenCodePluginPresent(path string) (bool, error) {
+	_, managed, err := ReadOpenCodePlugin(path)
+	return managed, err
+}
+
+// ReadOpenCodePlugin reads the plugin candidate at path for doctor: its text (the
+// first maxPluginBytes of it) and whether that text carries the managed marker. A
+// path with nothing at it is (nil, false, nil), by the store's rule for absence
+// (event.PathTrulyAbsent): a symlink at the path or above it whose target is
+// gone, or an ancestor that is a file, is not absence. A file that exists but
+// cannot be read, or is not a regular file, is an error naming it: it is checked
+// before it is opened, so a FIFO cannot hang the read, and a caller that reports
+// on the install must not let it vanish. The bound is far more than the plugin's
+// real size.
+func ReadOpenCodePlugin(path string) (text []byte, managed bool, err error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		if event.PathTrulyAbsent(path, err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%s is not a regular file (%s)", path, fi.Mode())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxPluginBytes))
+	if err != nil {
+		return nil, false, err
+	}
+	return data, bytes.Contains(data, []byte(opencodeManagedMarker)), nil
+}
+
+// maxPluginBytes bounds how much of a plugin file ReadOpenCodePlugin reads: the
+// embedded plugin is about 45 KB, and its marker sits near the top.
+const maxPluginBytes = 1 << 20
 
 // writeOpenCodePlugin materializes the embedded plugin at pluginPath with the
 // fallback-binary placeholder templated to this install's symlink path. The
@@ -213,20 +265,14 @@ func OpenCodePluginPresent(path string) bool {
 // the generated file. The write is atomic (temp + rename) and idempotent:
 // re-install reproduces the same bytes for the same hooks root.
 func writeOpenCodePlugin(pluginPath, hooksDir string) error {
-	data, err := opencodeFS.ReadFile("opencode/director.js")
+	f, err := OpenCodePluginFile(pluginPath, hooksDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded opencode plugin: %w", err)
+		return err
 	}
-	binPath := filepath.Join(binDirFor(hooksDir), "director")
-	literal, err := json.Marshal(binPath)
-	if err != nil {
-		return fmt.Errorf("install: encode fallback bin path: %w", err)
-	}
-	data = bytes.ReplaceAll(data, []byte(opencodeBinPlaceholder), literal)
 	if err := os.MkdirAll(filepath.Dir(pluginPath), 0o755); err != nil {
 		return fmt.Errorf("install: create plugin dir %s: %w", filepath.Dir(pluginPath), err)
 	}
-	return writeFileAtomic(pluginPath, data, 0o644)
+	return writeFileAtomic(pluginPath, f.Data, 0o644)
 }
 
 // writeOpenCodeCommands materializes the embedded boundary commands as OpenCode
@@ -240,20 +286,12 @@ func writeOpenCodeCommands(commandsDir string) error {
 	if err := os.MkdirAll(commandsDir, 0o755); err != nil {
 		return fmt.Errorf("install: create commands dir %s: %w", commandsDir, err)
 	}
-	entries, err := fs.ReadDir(commandsFS, "commands")
+	files, err := OpenCodeCommandFiles(commandsDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded commands: %w", err)
+		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		data, err := commandsFS.ReadFile("commands/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("install: read embedded command %s: %w", e.Name(), err)
-		}
-		data = bytes.ReplaceAll(data, []byte("/director:"), []byte("/director-"))
-		if err := writeFileAtomic(filepath.Join(commandsDir, opencodeCommandFilename(e.Name())), data, 0o644); err != nil {
+	for _, f := range files {
+		if err := writeFileAtomic(f.Path, f.Data, 0o644); err != nil {
 			return err
 		}
 	}

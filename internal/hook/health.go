@@ -10,9 +10,13 @@ import (
 
 // health.go is the §9 self-observability surface for the hook layer. Once the
 // human trusts the hub instead of being the message bus, a silently-failing hook
-// is catastrophic — silence reads as healthy. Every Dispatch outcome (success OR
-// failure) is appended here so a broken hook is loud and diffable rather than
-// invisible (§5.4: "success/failure is logged loudly to health/").
+// is catastrophic — silence reads as healthy. Every Dispatch outcome that runs a
+// handler (success OR failure) is appended here so a broken hook is loud and
+// diffable rather than invisible (§5.4: "success/failure is logged loudly to
+// health/"). A muted hook is the one silence by design: it logs nothing, except
+// that a muted SessionStart logs its one MutedPrefix line. The one writer that
+// is not a hook is `director emit`, which records each line of its handoff
+// report under the event name `emit` (LogHealthQuietly).
 //
 // The log is a plain append-only NDJSON-ish line file rather than the event
 // store: hook health is operational telemetry, not coordination state, and must
@@ -22,6 +26,34 @@ import (
 // (not per-event) keeps the failure timeline readable in order.
 func hookLogPath(hub string) string {
 	return filepath.Join(hub, "health", "hook.log")
+}
+
+// HealthLogPath is where the hook health log of a hub lives. Exported so
+// `director doctor` reads the file the hooks write, not a second spelling of it.
+func HealthLogPath(hub string) string { return hookLogPath(hub) }
+
+// MutedPrefix starts the detail of the health line a muted SessionStart writes:
+// MutedPrefix followed by the reason (`muted: subagent`). It is the one
+// spelling both ends use: Dispatch writes the line, and `director doctor`
+// counts the lines that start this way, by reason. A hook mute leaves no other
+// trace, so the line is how a human finds one that should not have happened.
+const MutedPrefix = "muted: "
+
+// ParseHealthLine splits one record of the health log, in the form logHealth
+// writes it, into its time, hook event and detail. ok is false for a line that
+// is not such a record (too few fields, or a time that is not RFC3339). The
+// log is plain telemetry that may hold lines from older binaries, so a reader
+// skips what it cannot parse.
+func ParseHealthLine(line string) (ts time.Time, event, detail string, ok bool) {
+	fields := strings.SplitN(strings.TrimRight(line, "\r\n"), "\t", 5)
+	if len(fields) != 5 {
+		return time.Time{}, "", "", false
+	}
+	ts, err := time.Parse(time.RFC3339Nano, fields[0])
+	if err != nil {
+		return time.Time{}, "", "", false
+	}
+	return ts, fields[1], fields[4], true
 }
 
 // healthLine is one record in the hook health log. The shape is intentionally
@@ -90,4 +122,16 @@ func logFailure(hub, event, session, detail string) {
 // collapse to a single space.
 func oneField(s string) string {
 	return strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(s)
+}
+
+// LogHealthQuietly appends one ok=true record for event to the hook health log
+// and says nothing when it cannot. It is the helper for the CLI verbs: a hook's
+// stderr lands in the harness's own debug log, so logSuccess and logFailure print
+// a failed health write there as the last resort, but a verb's stderr is what the
+// session reads, and a health line that could not be written is not something it
+// can act on. Doctor reads only the SessionStart lines of the file (muted
+// starts), and ParseHealthLine reads any record in the form logHealth writes, so a
+// record under another event name is ignored by one and parsed by the other.
+func LogHealthQuietly(hub, event, detail string) {
+	_ = logHealth(hub, healthLine{Event: event, OK: true, Detail: detail}, time.Now())
 }

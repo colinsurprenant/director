@@ -1,12 +1,15 @@
 package render
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/id"
 )
 
 // seedProject appends events into the project's real store under hub.
@@ -75,7 +78,7 @@ func TestBriefCharterAbsentStable(t *testing.T) {
 	}
 }
 
-// TestBriefFleetDeterministicOrdering confirms the fleet-altitude brief iterates
+// TestBriefFleetDeterministicOrdering confirms the all-projects brief iterates
 // projects in a fixed (sorted) order and is byte-identical across calls.
 func TestBriefFleetDeterministicOrdering(t *testing.T) {
 	hub := t.TempDir()
@@ -91,10 +94,10 @@ func TestBriefFleetDeterministicOrdering(t *testing.T) {
 	ai := strings.Index(out, "project: alpha")
 	zi := strings.Index(out, "project: zebra")
 	if ai < 0 || zi < 0 {
-		t.Fatalf("fleet brief missing a project section:\n%s", out)
+		t.Fatalf("all-projects brief missing a project section:\n%s", out)
 	}
 	if ai > zi {
-		t.Errorf("fleet brief not in sorted order (alpha after zebra):\n%s", out)
+		t.Errorf("all-projects brief not in sorted order (alpha after zebra):\n%s", out)
 	}
 
 	again, err := BriefFleet(hub)
@@ -102,7 +105,7 @@ func TestBriefFleetDeterministicOrdering(t *testing.T) {
 		t.Fatalf("BriefFleet again: %v", err)
 	}
 	if out != again {
-		t.Errorf("fleet brief not byte-identical across calls")
+		t.Errorf("all-projects brief not byte-identical across calls")
 	}
 }
 
@@ -114,7 +117,7 @@ func TestBriefFleetEmpty(t *testing.T) {
 		t.Fatalf("BriefFleet: %v", err)
 	}
 	if !strings.Contains(out, "no projects yet") {
-		t.Errorf("empty fleet brief missing the no-projects line:\n%s", out)
+		t.Errorf("empty all-projects brief missing the no-projects line:\n%s", out)
 	}
 }
 
@@ -140,9 +143,9 @@ func TestBriefFleetProjectsPathAsFileErrors(t *testing.T) {
 func TestBriefDates(t *testing.T) {
 	hub := t.TempDir()
 	seedProject(t, hub, "widget", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "dated position", TS: "2026-07-15T01:02:03Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "dated position", TS: "2026-07-15T01:02:03Z"},
 	})
 
 	out, err := BriefProject(hub, "widget")
@@ -160,11 +163,10 @@ func TestBriefDates(t *testing.T) {
 	}
 }
 
-// TestBriefUnconsolidatedPositions: where-we-are renders EVERY surviving
-// position of a workstream (oldest first), and a stack deeper than one carries
-// the marker line telling the human these are parallel sessions' un-merged
-// positions rather than a duplicated render.
-func TestBriefUnconsolidatedPositions(t *testing.T) {
+// TestBriefParallelPositions: where-we-are renders EVERY surviving position of a
+// workstream (oldest first), and a stack deeper than one carries the marker line
+// telling the human these are parallel positions rather than a duplicated render.
+func TestBriefParallelPositions(t *testing.T) {
 	hub := t.TempDir()
 	shared, hA, hB, hSolo := mint(t), mint(t), mint(t), mint(t)
 	seedProject(t, hub, "widget", []event.Event{
@@ -180,21 +182,25 @@ func TestBriefUnconsolidatedPositions(t *testing.T) {
 	}
 	atA, atB := strings.Index(out, "[ws1] session A position"), strings.Index(out, "[ws1] session B position")
 	if atA < 0 || atB < 0 {
-		t.Fatalf("both un-consolidated positions must render:\n%s", out)
+		t.Fatalf("both parallel positions must render:\n%s", out)
 	}
 	if atA > atB {
 		t.Errorf("positions must render oldest→newest:\n%s", out)
 	}
-	// Identical wording to the digest's marker (see TestDigestParallelPositionsStack):
-	// one state, one sentence, whichever surface the reader is on.
-	marker := "(2 un-consolidated positions — parallel sessions; the next session's handoff consolidates them)"
+	// Same sentence as the digest's marker (see TestDigestParallelPositionsStack,
+	// which indents it): one state, one sentence, whichever surface the reader is
+	// on. It reports the state and prescribes nothing.
+	marker := "\n(2 parallel positions on this workstream)\n"
 	if at := strings.Index(out, marker); at < atB {
 		t.Errorf("the marker line must follow the workstream's stack:\n%s", out)
 	}
 	// A workstream with one position gets no marker — the line is a signal, not
 	// decoration.
-	if strings.Count(out, "un-consolidated positions") != 1 {
+	if strings.Count(out, "parallel positions on this workstream") != 1 {
 		t.Errorf("only the stacked workstream earns the marker:\n%s", out)
+	}
+	if strings.Contains(out, "un-consolidated") || strings.Contains(out, "consolidates") {
+		t.Errorf("the retired marker wording must be gone:\n%s", out)
 	}
 	if strings.Contains(out, "position both sessions read") {
 		t.Errorf("the superseded position must leave the brief:\n%s", out)
@@ -210,4 +216,167 @@ func writeCharter(t *testing.T, hub, repoKey, body string) {
 	if err := os.WriteFile(filepath.Join(dir, "CHARTER.md"), []byte(body), 0o644); err != nil {
 		t.Fatalf("write charter: %v", err)
 	}
+}
+
+// seedRawLog writes events as log lines without validating them, so a fixture
+// can hold an id that does not parse (reads never validate ids).
+func seedRawLog(t *testing.T, hub, repoKey string, events []event.Event) {
+	t.Helper()
+	path := event.NewStore(hub, repoKey).Path()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, ev := range events {
+		line, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(line)
+		b.WriteString("\n")
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBriefAllProjectsHeader pins the hub-wide brief's first line.
+func TestBriefAllProjectsHeader(t *testing.T) {
+	hub := t.TempDir()
+	seedProject(t, hub, "widget", []event.Event{handoffEvent(mint(t), "ws1", "a position")})
+	out, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "# director brief — all projects\n\n# project: widget\n") {
+		t.Errorf("hub-wide brief header:\n%s", out)
+	}
+	empty, err := BriefFleet(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty != "# director brief — all projects\n\n(no projects yet)\n" {
+		t.Errorf("empty hub brief = %q", empty)
+	}
+}
+
+const ageLineTail = " have not moved for 30+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n"
+
+// TestBriefAgeLine: positions 30 or more days behind the project's newest event
+// are named after the project's positions, workstreams once each in ascending
+// byte order, K counting positions; with none stale there is no line. The
+// boundary is inclusive (exactly 30 days counts, a millisecond short does not).
+func TestBriefAgeLine(t *testing.T) {
+	at := func(d time.Duration) string {
+		s, err := id.NewAt(closeoutBase.Add(d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	const day = 24 * time.Hour
+	newest := 100 * day
+	t.Run("names the stale workstreams once each, ascending", func(t *testing.T) {
+		hub := t.TempDir()
+		seedProject(t, hub, "widget", []event.Event{
+			handoffEvent(at(1*day), "zeta", "old zeta"),
+			v2Handoff(at(2*day), "alpha"),
+			v2Handoff(at(3*day), "alpha"),                          // schema-2 roots: both stay live, both stale
+			handoffEvent(at(newest-30*day), "edge", "exactly 30d"), // counts
+			handoffEvent(at(newest-30*day+time.Millisecond), "near", "a millisecond short"),
+			handoffEvent(at(newest-1*day), "fresh", "fresh"),
+			{ID: at(newest), SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "fresh", Body: "the newest event"},
+		})
+		out, err := BriefProject(hub, "widget")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "(4 position(s) on [alpha], [edge], [zeta]" + ageLineTail
+		if !strings.Contains(out, want) {
+			t.Fatalf("age line missing or wrong, want %q in:\n%s", want, out)
+		}
+		// It closes the where-we-are section: after the last position line,
+		// before the next section.
+		if at, next := strings.Index(out, want), strings.Index(out, "\n## carried forward"); at < strings.Index(out, "fresh") || at > next {
+			t.Errorf("the age line must follow the project's positions and precede the next section:\n%s", out)
+		}
+		if strings.Count(out, "position(s) on") != 1 {
+			t.Errorf("one age line per project:\n%s", out)
+		}
+	})
+	t.Run("absent when nothing is stale", func(t *testing.T) {
+		hub := t.TempDir()
+		seedProject(t, hub, "widget", []event.Event{
+			handoffEvent(at(71*day), "a", "recent enough"),
+			handoffEvent(at(newest), "b", "newest"),
+		})
+		out, err := BriefProject(hub, "widget")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "position(s) on") || strings.Contains(out, "30+ days") {
+			t.Errorf("no stale position, no age line:\n%s", out)
+		}
+	})
+	t.Run("the hub-wide brief carries each project's own line", func(t *testing.T) {
+		hub := t.TempDir()
+		seedProject(t, hub, "aaa", []event.Event{handoffEvent(at(1*day), "old", "stale"), handoffEvent(at(newest), "new", "newest")})
+		seedProject(t, hub, "bbb", []event.Event{handoffEvent(at(newest), "only", "alone")})
+		out, err := BriefFleet(hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(out, "position(s) on") != 1 || !strings.Contains(out, "(1 position(s) on [old]"+ageLineTail) {
+			t.Errorf("only aaa has a stale position:\n%s", out)
+		}
+	})
+}
+
+// TestBriefAgeLineSkipsUnparseableIds is C30: a position whose id does not parse
+// is skipped without a warning, and when the newest id itself does not parse
+// there is no age line at all.
+func TestBriefAgeLineSkipsUnparseableIds(t *testing.T) {
+	const day = 24 * time.Hour
+	at := func(d time.Duration) string {
+		s, err := id.NewAt(closeoutBase.Add(d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	t.Run("a position that does not parse is skipped", func(t *testing.T) {
+		hub := t.TempDir()
+		seedRawLog(t, hub, "widget", []event.Event{
+			{ID: "!bad-position-id", SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "garbled", Body: "unparseable"},
+			handoffEvent(at(1*day), "old", "stale"),
+			handoffEvent(at(100*day), "new", "newest"),
+		})
+		out, err := BriefProject(hub, "widget")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "(1 position(s) on [old]"+ageLineTail) {
+			t.Errorf("the parseable stale position must still be named, and the garbled one skipped:\n%s", out)
+		}
+		if strings.Contains(out, "[garbled]\n") || strings.Contains(strings.ToLower(out), "warn") {
+			t.Errorf("the skip is silent:\n%s", out)
+		}
+	})
+	t.Run("a newest id that does not parse removes the line", func(t *testing.T) {
+		hub := t.TempDir()
+		// "~" sorts above every ULID character, so this id is the newest by the
+		// fold's own string order.
+		seedRawLog(t, hub, "widget", []event.Event{
+			handoffEvent(at(1*day), "old", "stale"),
+			handoffEvent(at(100*day), "new", "fresh"),
+			{ID: "~not-a-ulid", SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "new", Body: "newest, unparseable"},
+		})
+		out, err := BriefProject(hub, "widget")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "position(s) on") {
+			t.Errorf("no age line when the newest id does not parse:\n%s", out)
+		}
+	})
 }

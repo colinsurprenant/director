@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/colinsurprenant/director/internal/fleet"
 	"github.com/colinsurprenant/director/internal/identity"
 	"github.com/colinsurprenant/director/internal/install"
 )
@@ -37,18 +36,4 @@ func resolveContext() (hub string, ws identity.Workstream, err error) {
 		return "", identity.Workstream{}, err
 	}
 	return hub, ws, nil
-}
-
-// sessionUUID is the volatile per-start session id the fleet row keys on alongside
-// the workstream (§15.4). It reads CLAUDE_CODE_SESSION_ID — the SAME value CC puts
-// in the hook stdin payload as session_id — so the CLI and hook surfaces resolve a
-// workstream's rows identically (internal/hook.sessionUUID is the mirror); a manual
-// invocation with no session env falls back to a single fleet.ManualUUID row,
-// the same one internal/hook falls back to, so a hand-run verb and a hook key
-// the same row.
-func sessionUUID() string {
-	if u := os.Getenv("CLAUDE_CODE_SESSION_ID"); u != "" {
-		return u
-	}
-	return fleet.ManualUUID
 }

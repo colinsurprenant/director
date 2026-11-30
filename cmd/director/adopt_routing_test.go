@@ -58,10 +58,10 @@ func projectLogEventCount(t *testing.T, hub string) int {
 }
 
 // TestRunAdoptRegistersOnly locks adopt's deterministic floor: `adopt` registers
-// (identity + CHARTER + fleet row) and imports NOTHING into the log — the import
-// path is the model-orchestrated /director:adopt command, not the CLI. The
-// removed keyword-scan flags must fail loudly as unknown, not be silently
-// accepted.
+// (identity + CHARTER) and imports NOTHING into the log — the import path is the
+// model-orchestrated /director:adopt command, not the CLI. It writes no fleet
+// row either: nothing but projects/ lands in the hub. The removed keyword-scan
+// flags must fail loudly as unknown, not be silently accepted.
 func TestRunAdoptRegistersOnly(t *testing.T) {
 	hub := t.TempDir()
 	t.Setenv("DIRECTOR_HUB", hub)
@@ -73,6 +73,17 @@ func TestRunAdoptRegistersOnly(t *testing.T) {
 	}
 	if n := projectLogEventCount(t, hub); n != 0 {
 		t.Fatalf("adopt imported %d event(s); the CLI must register only", n)
+	}
+	entries, err := os.ReadDir(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "projects" {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("hub holds %v after adopt, want only projects/ (no fleet row)", names)
 	}
 
 	for _, removed := range []string{"--scan", "--import-all"} {

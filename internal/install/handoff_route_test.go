@@ -1,105 +1,163 @@
 package install
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// handoff_route_test.go locks the /director:handoff self-route: handoff is the
-// one boundary verb, and in a linked worktree whose PR is already merged (clean
-// tree, HEAD at the merged head) it runs the complete close-out instead of
-// writing a resume point. The step is prose a model follows, so the only thing
-// a test can pin is that its load-bearing phrases survive into what each
-// harness actually installs, spelled in that harness's command namespace.
+// handoff_route_test.go pins the /director:handoff ceremony in what each
+// harness actually installs. /director:handoff never routes to the close-out
+// (a merged PR is evidence a workstream finished, never a requirement, so the
+// ceremony does not read `gh pr view` to decide): a finished workstream takes
+// /director:complete <workstream>, named by the human or the session. The
+// ceremony is prose a model follows, so the only thing a test can pin is that
+// its load-bearing phrases are in every harness's copy, spelled in that
+// harness's command namespace, and that no copy tells a session to look at a PR.
 
-// TestHandoffSelfRouteSurvivesEveryHarness: for Claude Code, Codex, OpenCode and
-// Copilot CLI, the installed handoff command carries the route step ahead of the
-// flush step, with all four checks, the no-handoff instruction, the harness's own
-// spelling of the complete command, and the silent fall-through.
-func TestHandoffSelfRouteSurvivesEveryHarness(t *testing.T) {
-	cases := []struct {
+// handoffHarnesses lists, for each harness, how to install it, where it puts
+// the three commands, and how it spells a reference to /director:complete.
+func handoffHarnesses() []struct {
+	name     string
+	install  func() error
+	path     func(command string) string // installed path of "handoff", "complete" or "adopt"
+	complete string                      // this harness's spelling of the complete command
+	noCC     bool                        // no CC-namespaced /director: reference may remain
+} {
+	skill := func(command string) string {
+		return filepath.Join(os.Getenv(codexSkillsDirEnv), "director-"+command, "SKILL.md")
+	}
+	return []struct {
 		name     string
-		install  func(settingsPath string) error
-		handoff  func() string // path of the installed handoff command
-		complete string        // this harness's spelling of the complete command
-		noCC     bool          // no CC-namespaced /director: reference may remain
+		install  func() error
+		path     func(command string) string
+		complete string
+		noCC     bool
 	}{
 		{
 			name:     "claude",
-			install:  Install,
-			handoff:  func() string { return filepath.Join(os.Getenv(commandsDirEnv), "handoff.md") },
+			install:  func() error { return Install(os.Getenv(settingsPathEnv)) },
+			path:     func(command string) string { return filepath.Join(os.Getenv(commandsDirEnv), command+".md") },
 			complete: "/director:complete",
 		},
 		{
 			name:     "codex",
-			install:  func(string) error { return InstallCodex(os.Getenv(codexHooksPathEnv)) },
-			handoff:  func() string { return filepath.Join(os.Getenv(codexSkillsDirEnv), "director-handoff", "SKILL.md") },
+			install:  func() error { return InstallCodex(os.Getenv(codexHooksPathEnv)) },
+			path:     skill,
 			complete: "$director-complete",
 			noCC:     true,
 		},
 		{
-			name:     "opencode",
-			install:  func(string) error { return InstallOpenCode(os.Getenv(opencodePluginPathEnv)) },
-			handoff:  func() string { return filepath.Join(os.Getenv(opencodeCommandsDirEnv), "director-handoff.md") },
+			name:    "opencode",
+			install: func() error { return InstallOpenCode(os.Getenv(opencodePluginPathEnv)) },
+			path: func(command string) string {
+				return filepath.Join(os.Getenv(opencodeCommandsDirEnv), "director-"+command+".md")
+			},
 			complete: "/director-complete",
 			noCC:     true,
 		},
 		{
 			name:     "copilot",
-			install:  func(string) error { return InstallCopilot(os.Getenv(copilotHooksPathEnv)) },
-			handoff:  func() string { return filepath.Join(os.Getenv(codexSkillsDirEnv), "director-handoff", "SKILL.md") },
+			install:  func() error { return InstallCopilot(os.Getenv(copilotHooksPathEnv)) },
+			path:     skill,
 			complete: "$director-complete",
 			noCC:     true,
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			settings, _ := writeFixture(t, "")
-			if err := tc.install(settings); err != nil {
+}
+
+// TestNoInstalledCommandNamesGhPrView: no copy of any Director command, in the
+// embedded source or in what any harness installs, tells a session to look at a
+// PR. The handoff's merged-worktree route is gone, and nothing replaced it.
+func TestNoInstalledCommandNamesGhPrView(t *testing.T) {
+	retired := []string{"gh pr view", "Route first"}
+	commands := []string{"handoff", "complete", "adopt"}
+
+	for _, command := range commands {
+		src, err := commandsFS.ReadFile("commands/" + command + ".md")
+		if err != nil {
+			t.Fatalf("read embedded %s.md: %v", command, err)
+		}
+		for _, bad := range retired {
+			if strings.Contains(string(src), bad) {
+				t.Errorf("embedded %s.md still contains %q", command, bad)
+			}
+		}
+	}
+	for _, h := range handoffHarnesses() {
+		t.Run(h.name, func(t *testing.T) {
+			writeFixture(t, "")
+			if err := h.install(); err != nil {
 				t.Fatalf("install: %v", err)
 			}
-			b, err := os.ReadFile(tc.handoff())
+			for _, command := range commands {
+				b, err := os.ReadFile(h.path(command))
+				if err != nil {
+					t.Fatalf("installed %s command missing: %v", command, err)
+				}
+				for _, bad := range retired {
+					if strings.Contains(string(b), bad) {
+						t.Errorf("installed %s command still contains %q:\n%s", command, bad, b)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestHandoffCeremonySurvivesEveryHarness: for Claude Code, Codex, OpenCode and
+// Copilot CLI, the installed handoff command names the line before it emits
+// anything, flags every emit with --workstream when the line is not the
+// checkout default, has the handoff retire only the positions its --refs names,
+// and says a root retires nothing; its finished-workstream pointer and its
+// description use the harness's own spelling of the complete command.
+func TestHandoffCeremonySurvivesEveryHarness(t *testing.T) {
+	for _, h := range handoffHarnesses() {
+		t.Run(h.name, func(t *testing.T) {
+			writeFixture(t, "")
+			if err := h.install(); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			b, err := os.ReadFile(h.path("handoff"))
 			if err != nil {
 				t.Fatalf("installed handoff command missing: %v", err)
 			}
 			got := string(b)
 
 			for rule, want := range map[string]string{
-				"linked-worktree check":             "`git rev-parse --path-format=absolute --git-dir --git-common-dir` prints two different paths",
-				"clean-tree check":                  "`git status --porcelain --untracked-files=all` prints nothing except entries under `.director/`",
-				"merged-PR check":                   "`gh pr view --json state,headRefOid,number` reports state `MERGED`",
-				"HEAD-equals-merged-head check":     "`git rev-parse HEAD` equals that `headRefOid`",
-				"no handoff on the routed path":     "write NO handoff",
-				"flush still runs when routed":      "do step 2 first",
-				"found positions read in full":      "Read EVERY position you will name in `--refs` in full with `director show <ulid>`",
-				"failed re-read stops emit":         "if it is missing or render prints an error, the re-read failed, so STOP",
-				"emit race warning surfaced":        "positions you did not consolidate just left the digest",
-				"unreadable position stops emit":    "if you cannot read one in full, STOP and tell me before emitting anything",
-				"re-read live positions first":      "a parallel session may have handed off since",
-				"omit refs only when nothing found": "If NEITHER the ground truth NOR your re-read shows any resume point",
-				"complete close-out runs":           fmt.Sprintf("run the `%s` close-out for this workstream now", tc.complete),
-				"harness-agnostic invocation":       "if your harness cannot invoke it, ask me to run it",
-				"complete confirms with the human":  "Complete confirms with me before it resolves anything",
-				"failed checks fall through":        "carry on with steps 2–4 silently",
-				"no extra question or nudge":        "no extra question, no triage nudge",
-				"main checkout never routes":        "The main checkout's workstream never dies",
+				"line named before any emit":         "**Name the line first.** Before you emit anything",
+				"every emit carries the name":        "goes on EVERY emit below as `--workstream <name>`",
+				"items land on the default":          "An item emitted without it lands on the checkout default",
+				"handoff template names its flags":   "director emit --type handoff --area <area> [--workstream <name>] [--refs <position-ulid[,...]>] -",
+				"refs name exactly what is replaced": "`--refs` names exactly the position(s) this handoff replaces",
+				"a root retires nothing":             "A root retires nothing: every other session's position stays live.",
+				"a started-from position is cited":   "A position you only started from but do not replace is cited by ULID in the body, never in `--refs`.",
+				"another line's handoff is left":     "A handoff you emitted for a different line of work is not this checkpoint's to replace: leave it out.",
+				"positions are re-read first":        "a parallel session may have handed off since",
+				"found positions read in full":       "Read every position you name in full with `director show <ulid>`",
+				"failed re-read stops emit":          "if it is missing or render prints an error, the re-read failed, so STOP",
+				"unreadable position stops emit":     "if you cannot read one in full, STOP and tell me",
+				"old binary is told apart":           "If that second line is missing, an older `director` binary wrote this handoff",
+				"root line is a fact":                "`root; N other live position(s) … stay live` is a fact, not an error.",
+				"emit refusal has a remedy order":    "**If the emit refuses**",
+				"finished work goes to complete":     "stop and suggest `" + h.complete + " <workstream>` instead",
 			} {
 				if !strings.Contains(got, want) {
 					t.Errorf("installed handoff lost the %q rule; missing %q:\n%s", rule, want, got)
 				}
 			}
 
-			// The route runs "before anything else": the flush step must come after it.
-			route, flush := strings.Index(got, "Route first"), strings.Index(got, "Flush this session's durable items")
-			if route < 0 || flush < 0 || route > flush {
-				t.Errorf("route step must precede the flush step (route@%d, flush@%d):\n%s", route, flush, got)
+			// The line is named first, then its items are flushed, then the handoff.
+			name := strings.Index(got, "Name the line first")
+			flush := strings.Index(got, "Flush this session's durable items")
+			emit := strings.Index(got, "Emit a SELF-SUFFICIENT handoff")
+			if name < 0 || flush < 0 || emit < 0 || name > flush || flush > emit {
+				t.Errorf("steps out of order: name@%d, flush@%d, handoff@%d:\n%s", name, flush, emit, got)
 			}
 
-			// The frontmatter description must advertise the route, in this
-			// harness's spelling, since it is what the command picker shows.
+			// The description is what the command picker shows: it must point a
+			// finished workstream at complete, in this harness's spelling.
 			var desc string
 			for _, line := range strings.Split(got, "\n") {
 				if strings.HasPrefix(line, "description:") {
@@ -107,10 +165,10 @@ func TestHandoffSelfRouteSurvivesEveryHarness(t *testing.T) {
 					break
 				}
 			}
-			if !strings.Contains(desc, tc.complete) {
-				t.Errorf("handoff description must name %s as the merged-worktree route; got %q", tc.complete, desc)
+			if !strings.Contains(desc, h.complete+" instead") {
+				t.Errorf("handoff description must send a finished workstream to %s; got %q", h.complete, desc)
 			}
-			if tc.noCC && strings.Contains(got, "/director:") {
+			if h.noCC && strings.Contains(got, "/director:") {
 				t.Errorf("installed handoff still carries a CC-namespaced /director: reference:\n%s", got)
 			}
 		})

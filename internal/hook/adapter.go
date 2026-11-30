@@ -44,11 +44,12 @@ const (
 // adopt.maxFileBytes).
 const maxHookStdinBytes = 8 << 20 // 8 MiB
 
-// sessionUUID resolves the fleet-row session id for a hook invocation. CC supplies
-// it in the stdin payload (in.SessionID); if that's absent we fall back to the
-// CLAUDE_CODE_SESSION_ID env var — the SAME value the CLI's sessionUUID reads — so
-// a hook and a hand-run CLI verb resolve the same row; only then to fleet.ManualUUID.
-// This is the single uuid-resolution rule shared by every handler.
+// sessionUUID resolves the fleet-row session id for a hook invocation. The
+// harness supplies it in the stdin payload (in.SessionID); if that's absent we
+// fall back to the CLAUDE_CODE_SESSION_ID env var, and only then to
+// fleet.ManualUUID. This is the single uuid-resolution rule shared by every
+// handler; the CLI resolves no session id of its own (its register, heartbeat
+// and done verbs are retired).
 func sessionUUID(in Input) string {
 	if in.SessionID != "" {
 		return in.SessionID
@@ -101,6 +102,22 @@ type Input struct {
 	// detection doesn't depend on heuristics. CC and the Codex shims never set
 	// it; absent means "detect from the payload" (see agentFlavor).
 	Agent string `json:"agent"`
+
+	// AgentID is set on every hook payload a subagent sends and on none of the
+	// top-level session's (observed on Claude Code, Codex and Copilot, spec §5.1:
+	// O-CC6, O-CX9, O-CP1; snake_case on all three); it is the one signal
+	// subagent() reads. Lenient: a wrong-shaped value must not
+	// fail the whole parse and turn every hook into a no-op. `agent_type` is
+	// deliberately unmodeled: a top-level session started with --agent carries it
+	// on every payload and is no subagent.
+	AgentID lenientString `json:"agent_id"`
+}
+
+// subagent reports whether this hook fired inside a subagent: its payload
+// carries a non-empty agent_id. The check is exact, with no trim, as the
+// harnesses deliver the id.
+func (in Input) subagent() bool {
+	return in.AgentID != ""
 }
 
 // lenientString decodes a JSON string and reads any other JSON value (null, an
@@ -261,7 +278,11 @@ type handler func(in Input, out io.Writer, hub string) error
 // logged loudly to health/, and yields exit 0 with NO blocking output. The only
 // path that blocks is the Stop emit-guard, which writes its block from inside the
 // handler before returning nil. When DIRECTOR_DISABLE is truthy it does none of
-// that: it returns 0 at once and writes nothing anywhere.
+// that: it returns 0 at once and writes nothing anywhere. A muted event (see
+// muteReason) returns 0 before its handler runs; only a muted SessionStart
+// leaves a health line. The one thing a muted event still does is a subagent's
+// PostToolUse refreshing its parent's fleet row (subagentRefreshesRow), with no
+// output, no nudge, no counter and no health line.
 //
 // It always returns 0 in v1: §13 t5 requires that a broken hook never blocks a
 // session, and the only "control" Director exerts (SessionStart injection, the
@@ -308,11 +329,106 @@ func Dispatch(event string, in io.Reader, out io.Writer, hub string) (code int) 
 		return 0
 	}
 
+	// The mutes run once, here, before any handler: a muted event reaches no
+	// counter, nudge marker or guard, and no fleet row except in the one case
+	// below. Only a SessionStart leaves a trace, so a mute that should not have
+	// happened can be found.
+	if reason := muteReason(parsed); reason != "" {
+		switch {
+		case event == EventSessionStart:
+			logSuccess(hub, event, parsed.SessionID, MutedPrefix+reason)
+		case event == EventPostToolUse && reason == muteSubagent && subagentRefreshesRow(parsed):
+			// A subagent's tool call refreshes a row under its parent's session id on
+			// the workstream of the subagent's own cwd. In the parent's checkout that is
+			// the parent's row, which every Stop archives and this call may be the first
+			// heartbeat after. In another checkout it is a row on that checkout's
+			// workstream, which the parent's Stop (it archives the row for its own cwd)
+			// does not archive. Only the refresh; its error is dropped, so a failing one
+			// leaves no health line.
+			_, _, _ = refreshFleetRow(parsed, hub)
+		}
+		return 0
+	}
+
 	if err := h(parsed, out, hub); err != nil {
 		logFailure(hub, event, parsed.SessionID, fmt.Sprintf("handler error: %v", err))
 		return 0
 	}
 	return 0
+}
+
+// The fixed reasons a hook is muted, as the health line names them and as
+// `director doctor` groups them.
+const (
+	muteSubagent    = "subagent"
+	muteClaudePrint = "claude print mode"
+)
+
+// The two variables Claude Code sets in a print-mode run (`claude -p`). Neither
+// is documented; both were observed together only there, and the interactive
+// CLI, the desktop app and the VS Code extension each report attendance 1
+// (spec §5.4: O-CC3, O-CC16).
+const (
+	envClaudeAttended   = "CLAUDE_CODE_SESSION_ATTENDED"
+	envClaudeEntrypoint = "CLAUDE_CODE_ENTRYPOINT"
+)
+
+// muteReason says why Director stays out of this hook invocation, "" when it
+// does not. Two positive signals, in this order:
+//  1. a subagent (agent_id), on every harness;
+//  2. on Claude Code, this process's own environment holding BOTH
+//     CLAUDE_CODE_SESSION_ATTENDED exactly "0" and CLAUDE_CODE_ENTRYPOINT
+//     exactly "sdk-cli".
+//
+// Nothing is stored: each hook decides from its own payload and environment, so
+// one session id shared by an attended session and a `claude -p --resume` of it
+// is decided per process. The pair fails open: either variable absent, empty or
+// different (no trim, no case fold, unlike DisabledBy) leaves the hook unmuted,
+// so a surface that reports only one of them, or another value, is never muted.
+func muteReason(in Input) string {
+	if in.subagent() {
+		return muteSubagent
+	}
+	if inClaudePrintEnv() && agentFlavor(in) == "claude" {
+		return muteClaudePrint
+	}
+	return ""
+}
+
+// inClaudePrintEnv reports whether this process's environment holds the
+// print-mode pair (both variables, exactly).
+func inClaudePrintEnv() bool {
+	return os.Getenv(envClaudeAttended) == "0" && os.Getenv(envClaudeEntrypoint) == "sdk-cli"
+}
+
+// subagentRefreshesRow reports whether a PostToolUse muted as a subagent still
+// refreshes the fleet row of the session it carries. On Claude Code and Codex a
+// subagent's payload holds its parent's session_id beside its own agent_id, and
+// every Stop archives the parent's row, so without this the row would be missing
+// while a subagent edits the tree (a turn that begins by dispatching one, a
+// background one that outlives its parent's turn) and a session opening the same
+// checkout would get no "Other sessions" note. All three must hold:
+//  1. the flavor is claude or codex, the two harnesses that carry the parent's
+//     id (an OpenCode child never reaches a hook; Copilot's does not);
+//  2. session_id differs from agent_id: a Copilot child carries one value in
+//     both, and its row would be a phantom;
+//  3. the print-mode pair is not exported: muteReason answers subagent before it
+//     checks the pair, so it is checked here, and a subagent inside a
+//     `claude -p` run keeps no row.
+//
+// Known and accepted: identity.Resolve writes .director/ into the subagent's
+// checkout, as an attended call does; and a row counts as live for
+// render.IdleAfter (4 hours) after its last heartbeat, so a subagent's last call
+// can keep the parent counted that long unless the parent's next Stop or
+// SessionEnd archives it.
+func subagentRefreshesRow(in Input) bool {
+	if f := agentFlavor(in); f != "claude" && f != "codex" {
+		return false
+	}
+	if in.SessionID == string(in.AgentID) {
+		return false
+	}
+	return !inClaudePrintEnv()
 }
 
 // route maps a hook event name to its handler. Unknown events return ok=false so

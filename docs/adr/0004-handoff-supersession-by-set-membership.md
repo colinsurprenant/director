@@ -1,6 +1,6 @@
 # 0004. Handoff supersession retires by set membership, not by a high-water mark
 
-- **Status:** Accepted
+- **Status:** Superseded by 0005 for events written from v1.24.0 on; schema-1 events still fold by this record
 - **Date:** 2026-08-26
 
 ## Context

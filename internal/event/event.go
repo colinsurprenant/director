@@ -7,13 +7,27 @@ package event
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"unicode"
 
 	"github.com/colinsurprenant/director/internal/id"
 )
 
-// SchemaVersion is stamped on every event from event #1 so a future migration
-// can branch on it without a flag day (§15.6).
-const SchemaVersion = 1
+// The event schema versions. An event carries one so a migration can branch on
+// it without a flag day (§15.6). Version 1 is the original retirement rules
+// (an unqualified handoff sweeps, a conclusion is a high-water mark); version 2
+// retires exactly what an event names. Era maps a stamped version to the rules
+// the fold applies, and Validate accepts both.
+const (
+	SchemaV1 = 1
+	SchemaV2 = 2
+)
+
+// SchemaVersion is the version the writer stamps on every event it appends: 2,
+// so a handoff retires exactly the positions its refs name and a conclusion
+// exactly the handoffs it names. Events already stored as version 1 keep folding
+// by the version-1 rules (Era); only what is appended from here on is stamped 2.
+const SchemaVersion = SchemaV2
 
 // MaxBodyBytes caps the model-authored body so a single event's marshaled NDJSON
 // line can never exceed the read path's scanner limit (store.maxLineBytes, 1 MiB).
@@ -81,12 +95,74 @@ type Event struct {
 	Body          string   `json:"body,omitempty"`
 }
 
+// EraNewer is what Era reports for an event stamped with a schema version this
+// build does not know (3 or more).
+const EraNewer = 3
+
+// Era reports which retirement rules govern e, as a pure function of the one
+// event: 1 when schema_version is at most 1 (an absent field decodes to 0),
+// 2 when it is exactly 2, and EraNewer for 3 or more. Newer events fold by the
+// era-2 rules and are counted, so a log written by a future binary degrades to
+// the nearest rules this one knows instead of being misread as schema 1. That
+// holds only for a line that still parses: a later schema may add fields but
+// must never change the type of an existing one, and schema_version stays a JSON
+// integer. Any value but a JSON integer or null fails the read of the whole log
+// (scan in store.go) and is not skipped; a null reads as an absent field does
+// (Go's decoder leaves the field untouched), as schema 1. See "Additive-only
+// schema" in docs/architecture/08-crosscutting-concepts.md.
+func Era(e Event) int {
+	switch {
+	case e.SchemaVersion <= SchemaV1:
+		return 1
+	case e.SchemaVersion == SchemaV2:
+		return 2
+	default:
+		return EraNewer
+	}
+}
+
+// NewerCount is how many of events carry a schema version this build does not
+// know (era "newer"). The write path refuses what would replace, conclude,
+// supersede, resolve or promote on a log that holds any, because this build
+// cannot fold those events by their own rules.
+func NewerCount(events []Event) int {
+	n := 0
+	for _, e := range events {
+		if Era(e) == EraNewer {
+			n++
+		}
+	}
+	return n
+}
+
+// workstreamName is the charset a schema-2 workstream must use. v1 workstreams
+// are not checked: they are whatever the old writer derived.
+var workstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// ValidWorkstreamName reports whether name is a workstream name the schema-2
+// rules accept: one token of letters, digits, '.', '_' and '-', and not "." or
+// "..". There is no length bound, because derived names are unbounded. The CLI
+// checks a name with it before the write, so a bad one is refused with a message
+// that names the cause instead of surfacing as a Validate error.
+func ValidWorkstreamName(name string) bool {
+	return workstreamName.MatchString(name) && name != "." && name != ".."
+}
+
+// IsControlRune reports whether r is a control or line-breaking character: any
+// rune unicode.IsControl accepts (tab, the C0 and C1 ranges, DEL) plus the
+// Unicode line and paragraph separators U+2028 and U+2029. Validate refuses an
+// area holding one; the renderers turn one into a space, by the same definition.
+func IsControlRune(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+}
+
 // Validate enforces the structural invariants of an event. It rejects unknown
 // kinds, tags applied to the wrong kind, and malformed ULIDs — the contract the
-// only-sanctioned writer (§4.1) upholds before any line reaches the log.
+// only-sanctioned writer (§4.1) upholds before any line reaches the log. Only
+// Append validates; reads never do, so a log may hold versions Validate refuses.
 func (e Event) Validate() error {
-	if e.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("event: unsupported schema_version %d (want %d)", e.SchemaVersion, SchemaVersion)
+	if e.SchemaVersion != SchemaV1 && e.SchemaVersion != SchemaV2 {
+		return fmt.Errorf("event: unsupported schema_version %d (want %d or %d)", e.SchemaVersion, SchemaV1, SchemaV2)
 	}
 	if _, err := id.Parse(e.ID); err != nil {
 		return fmt.Errorf("event: invalid id %q: %w", e.ID, err)
@@ -94,8 +170,23 @@ func (e Event) Validate() error {
 	if e.Workstream == "" {
 		return fmt.Errorf("event: workstream is required")
 	}
+	// A schema-2 name is one path-safe token. There is no length bound: derived
+	// names are unbounded.
+	if e.SchemaVersion == SchemaV2 {
+		if !ValidWorkstreamName(e.Workstream) {
+			return fmt.Errorf("event: invalid workstream %q (schema 2 allows letters, digits, '.', '_' and '-', and not '.' or '..')", e.Workstream)
+		}
+	}
 	if len(e.Body) > MaxBodyBytes {
 		return fmt.Errorf("event: body is %d bytes, exceeds the %d-byte cap", len(e.Body), MaxBodyBytes)
+	}
+	// The area is printed in brackets on the digest's decision lines, which every
+	// later session is handed; a line break or control character would let it
+	// forge whole lines there.
+	for _, r := range e.Area {
+		if IsControlRune(r) {
+			return fmt.Errorf("event: area contains control or line-break characters")
+		}
 	}
 
 	switch e.Type {

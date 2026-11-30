@@ -1,7 +1,6 @@
 // Package adopt brings an existing repo under Director with near-zero ceremony
-// (§6). The CLI floor is deterministic: derive the stable identity, scaffold a
-// CHARTER stub, and register the workstream in the fleet, so a brownfield repo
-// is registered in seconds. The analysis pass — CHARTER proposal + triaged
+// (§6). The CLI floor is deterministic: derive the stable identity and scaffold
+// a CHARTER stub, so a brownfield repo is registered in seconds. The analysis pass — CHARTER proposal + triaged
 // open-loop import — is the model-orchestrated /director:adopt command
 // (docs/specs/2026-07-03-informed-adoption-design.md); it drives this floor via
 // the CLI and deliberately never lives inside the binary.
@@ -14,9 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
-	"github.com/colinsurprenant/director/internal/fleet"
 	"github.com/colinsurprenant/director/internal/identity"
 )
 
@@ -50,14 +47,14 @@ type Result struct {
 //
 // It (1) derives the stable identity via identity.Resolve — which already handles
 // worktrees, remotes, and forks and is derive-once, so a re-adopt resolves the
-// SAME workstream; (2) creates projects/<repoKey>/ and scaffolds a CHARTER stub
-// there *only if absent*, so a human-edited CHARTER is never clobbered; and (3)
-// registers the workstream in the fleet.
+// SAME workstream; and (2) creates projects/<repoKey>/ and scaffolds a CHARTER
+// stub there *only if absent*, so a human-edited CHARTER is never clobbered.
+// Nothing else is written: a session's presence is recorded by its hooks, not by
+// adoption.
 //
-// Adopt is idempotent: re-running it on the same repo re-derives the same identity,
-// leaves an existing CHARTER intact (Result.CharterScaffolded reports which path
-// was taken), and refreshes the single adoption fleet row rather than duplicating
-// it.
+// Adopt is idempotent: re-running it on the same repo re-derives the same identity
+// and leaves an existing CHARTER intact (Result.CharterScaffolded reports which
+// path was taken).
 func Adopt(hub, dir string) (Result, error) {
 	// Fail fast on non-git dirs with a typed error: adoption is structurally
 	// git-dependent (identity, liveness, branch-gone — see the informed-adoption
@@ -85,16 +82,6 @@ func Adopt(hub, dir string) (Result, error) {
 	scaffolded, err := scaffoldCharter(charterPath, ws.RepoKey)
 	if err != nil {
 		return Result{}, err
-	}
-
-	row := fleet.Row{
-		Workstream: ws.ID,
-		UUID:       fleet.AdoptUUID,
-		RepoKey:    ws.RepoKey,
-		Handle:     ws.ID,
-	}
-	if err := fleet.Register(hub, row, time.Now()); err != nil {
-		return Result{}, fmt.Errorf("adopt: register fleet row: %w", err)
 	}
 
 	return Result{

@@ -39,7 +39,7 @@ func generateLog(t *testing.T, store *event.Store, seed int64, n int) []event.Ev
 	var events []event.Event
 	for i := 0; i < n; i++ {
 		ev := event.Event{
-			ID: mintID(t), SchemaVersion: event.SchemaVersion, Workstream: workstreams[r.Intn(len(workstreams))],
+			ID: mintID(t), SchemaVersion: event.SchemaV1, Workstream: workstreams[r.Intn(len(workstreams))],
 			TS: lifecycleTS, Body: fmt.Sprintf("generated event %d", i),
 		}
 		op := r.Intn(12)

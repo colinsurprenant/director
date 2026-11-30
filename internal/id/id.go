@@ -7,6 +7,7 @@ package id
 import (
 	cryptorand "crypto/rand"
 	"sync"
+	"time"
 
 	"github.com/oklog/ulid/v2"
 )
@@ -33,6 +34,22 @@ func New() (string, error) {
 	return u.String(), nil
 }
 
+// NewAt mints a ULID whose timestamp is t, for a caller that needs an id of a
+// chosen age: a fixture, or a test of an age rule. The entropy is the same
+// monotonic source New draws from, so ids minted for one instant still sort in
+// minting order. A t before 1970 or beyond the ULID range (year 10889) is an
+// error. Production code mints with New; nothing in the binary has a reason to
+// back-date an id.
+func NewAt(t time.Time) (string, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	u, err := ulid.New(ulid.Timestamp(t), entropy)
+	if err != nil {
+		return "", err
+	}
+	return u.String(), nil
+}
+
 // Parse validates s as a ULID and returns its canonical string form. It is
 // strict on purpose: the lenient ulid.Parse silently accepts invalid Crockford
 // characters and decodes garbage, which would let a typo'd or invented ref pass
@@ -45,4 +62,16 @@ func Parse(s string) (string, error) {
 		return "", err
 	}
 	return u.String(), nil
+}
+
+// Time returns the instant a ULID was minted, from its 48-bit millisecond
+// prefix, in UTC. It is strict like Parse and returns an error for a string that is not
+// a ULID. Reads never validate ids, so a caller states what it does with the
+// error: the ones that show an age or pick a window start skip the id.
+func Time(s string) (time.Time, error) {
+	u, err := ulid.ParseStrict(s)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return ulid.Time(u.Time()).UTC(), nil
 }

@@ -10,11 +10,11 @@ Director records four kinds of event: `decision`, `open-item`, `handoff` and `no
 
 - `Event.Validate` (`internal/event/event.go`) rejects any other `type`.
 - The only code paths that append to a log are the three write commands, `director emit`, `director resolve` and `director promote`, and all of them go through `Store.Append` (`internal/event/store.go`). Hooks never write coordination events. They write fleet rows and health lines, which are operational telemetry and not part of the log.
-- A lifecycle step is a new appended marker, never an edit. A close-marker is an `open-item` with status `closed`; a promote-marker is a `decision` with status `promoted`. Both reuse the existing kinds, so neither is a new kind. (A `blocker` is an `open-item` tagged `risk: escalate`; `done` is fleet liveness and never an event.)
+- A lifecycle step is a new appended marker, never an edit. A close-marker is an `open-item` with status `closed`; a promote-marker is a `decision` with status `promoted`. Both reuse the existing kinds, so neither is a new kind. (A `blocker` is an `open-item` tagged `risk: escalate`. Session liveness is the hooks' fleet rows, and never an event.)
 
 On top of that freeze sits a scope policy borrowed from CQRS (command-query responsibility segregation: one small, validated write path, and read models derived from what it wrote):
 
-- All future growth is read models: views, digests, filters and ceremonies over the existing log. They are cheap, safe and deterministic, because each one is recomputed from recorded state with no clock: `render` from the log alone, `brief` from the log plus the CHARTER file (`director status` is the exception: it also reads fleet rows and the clock, and sits outside the determinism check; see "The event model" in [section 8](08-crosscutting-concepts.md#the-event-model)).
+- All future growth is read models: views, digests, filters and ceremonies over the existing log. They are cheap, safe and deterministic, because each one is recomputed from recorded state with no clock: `render` from the log alone, `brief` from the log plus the CHARTER file. Neither reads the fleet rows or the clock, and `director status` is a deprecated alias of `brief`, not a third view (see "The event model" in [section 8](08-crosscutting-concepts.md#the-event-model)).
 - A feature that needs a new event kind is presumptively out of scope. It has to make the case for changing the product, not for adding a field.
 
 The rest of the surface is frozen with it: four event kinds, the boundary commands (`/director:adopt`, `/director:handoff` and `/director:complete`), and no new subsystems.

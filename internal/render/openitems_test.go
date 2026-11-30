@@ -13,9 +13,9 @@ import (
 func TestOpenItemsForScopesToWorkstream(t *testing.T) {
 	a, b, c := mint(t), mint(t), mint(t)
 	proj := Fold([]event.Event{
-		{ID: a, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "finish the parser"},
-		{ID: b, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusOpen, Body: "unrelated peer loop"},
-		{ID: c, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "need a decision"},
+		{ID: a, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "finish the parser"},
+		{ID: b, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws2", Status: event.StatusOpen, Body: "unrelated peer loop"},
+		{ID: c, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "need a decision"},
 	})
 
 	out := OpenItemsFor(proj, "ws1")
@@ -36,8 +36,8 @@ func TestOpenItemsForScopesToWorkstream(t *testing.T) {
 func TestOpenItemsForExcludesResolved(t *testing.T) {
 	open, marker := mint(t), mint(t)
 	proj := Fold([]event.Event{
-		{ID: open, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "already handled"},
-		{ID: marker, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusClosed, Refs: []string{open}},
+		{ID: open, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "already handled"},
+		{ID: marker, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusClosed, Refs: []string{open}},
 	})
 	if got := OpenItemsFor(proj, "ws1"); got != "(none)\n" {
 		t.Errorf("resolved item should not list; got %q", got)

@@ -5,48 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/colinsurprenant/director/internal/fleet"
 	"github.com/colinsurprenant/director/internal/identity"
 )
 
 // closeout_routing_test.go locks the CLI surface of cross-workstream close-out
-// targeting: `done --workstream` and `open-items --workstream` — the affordances
-// /director:complete uses on a dead sibling.
-
-// TestDoneWorkstreamRouting: with --workstream, done archives every live row of
-// the named workstream from anywhere (no repo cwd needed), and a target with no
-// live rows is a user error (exit 2) — a typo'd id must never report success.
-func TestDoneWorkstreamRouting(t *testing.T) {
-	hub := t.TempDir()
-	t.Setenv("DIRECTOR_HUB", hub)
-
-	if got := run([]string{"done", "--workstream", "nope"}); got != 2 {
-		t.Fatalf("done --workstream with no rows = %d, want 2", got)
-	}
-
-	for _, uuid := range []string{"uuid-A", "uuid-B"} {
-		if err := fleet.Register(hub, fleet.Row{Workstream: "dead-sibling", UUID: uuid}, time.Now()); err != nil {
-			t.Fatalf("Register: %v", err)
-		}
-	}
-	if got := run([]string{"done", "--workstream", "dead-sibling"}); got != 0 {
-		t.Fatalf("done --workstream = %d, want 0", got)
-	}
-	live, _, err := fleet.List(hub, time.Now().UTC(), time.Hour, 2*time.Hour, func(fleet.Row) bool { return true })
-	if err != nil {
-		t.Fatalf("fleet.List: %v", err)
-	}
-	if len(live) != 0 {
-		t.Errorf("expected no live rows after targeted done, got %+v", live)
-	}
-
-	// Idempotence check stays loud: a second run finds nothing live.
-	if got := run([]string{"done", "--workstream", "dead-sibling"}); got != 2 {
-		t.Errorf("second done --workstream = %d, want 2 (already archived)", got)
-	}
-}
+// targeting: `open-items --workstream` and `open-items --closeout`, the
+// affordances /director:complete uses on a dead sibling.
 
 // TestOpenItemsWorkstreamTargetsSibling: --workstream retargets the open-items
 // filter to a sibling workstream of the same repo — the read affordance the
@@ -84,6 +49,27 @@ func TestOpenItemsWorkstreamTargetsSibling(t *testing.T) {
 	out := captureStdout(t, func() { run([]string{"open-items", "--workstream", sibling.ID}) })
 	if !strings.Contains(out, "loose end from the sibling") {
 		t.Errorf("open-items --workstream should list the sibling's item, got:\n%s", out)
+	}
+
+	// --closeout names the same sibling from the same place and prints its own
+	// section first, with the resolved name in the header; --all lists it under
+	// its tag whichever checkout asks; and --closeout . resolves to THIS
+	// checkout's default, which holds nothing.
+	out = captureStdout(t, func() { run([]string{"open-items", "--closeout", sibling.ID}) })
+	if !strings.HasPrefix(out, "## open items on ["+sibling.ID+"]\n") || !strings.Contains(out, "loose end from the sibling") {
+		t.Errorf("open-items --closeout <sibling> should open with the sibling's own section, got:\n%s", out)
+	}
+	out = captureStdout(t, func() { run([]string{"open-items", "--all"}) })
+	if !strings.Contains(out, " ["+sibling.ID+"] loose end from the sibling") {
+		t.Errorf("open-items --all should list the sibling's item under its tag, got:\n%s", out)
+	}
+	main, err := identity.Resolve(repo)
+	if err != nil {
+		t.Fatalf("identity.Resolve: %v", err)
+	}
+	out = captureStdout(t, func() { run([]string{"open-items", "--closeout", "."}) })
+	if !strings.HasPrefix(out, "## open items on ["+main.ID+"]\n(none)\n") {
+		t.Errorf("open-items --closeout . should resolve to this checkout's default %s and find it empty, got:\n%s", main.ID, out)
 	}
 }
 

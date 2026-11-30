@@ -35,7 +35,7 @@ import (
 //   - open-set, each line date-tagged, with risk:escalate marked (ULID order)
 //   - the resume stack per workstream, each line date-tagged (sorted by
 //     workstream key, then ULID within a workstream — normally one line per
-//     workstream, more when parallel sessions left un-consolidated positions)
+//     workstream, more when parallel sessions left several positions live)
 //   - active decisions (ULID order)
 //
 // Empty sections still print their header with a "(none)" line so the absence of
@@ -46,15 +46,15 @@ func Digest(proj Projection, repoKey string) string {
 
 // DigestCompact is the hook's FIRST deterministic degradation rung: identical
 // to Digest except only the NEWEST decisions survive individually — those whose
-// id is above sinceID (this workstream's resume point — its OLDEST surviving
-// position when parallel sessions left several: anything decided after the
-// session's last recorded position is by definition unseen by it), capped
+// id is above sinceID (the hook passes the oldest live position of the checkout
+// default's workstream: a size heuristic for what a resuming session is likeliest
+// to be missing, not a claim that the position is the reader's own), capped
 // at recentDecisionsKept — while the older tail collapses to a count-plus-pointer
 // line. The newest decisions are precisely the ones a rehydrating session is
 // most likely to be missing (a sibling's course correction landed the splash
 // deferral reversal in exactly this band, and the all-or-nothing collapse hid
 // it — incident note 01KWW146C7), so they are the last decision content to go.
-// sinceID == "" (a workstream with no handoff yet) keeps the newest
+// sinceID == "" (no live position on that workstream) keeps the newest
 // recentDecisionsKept outright. Decisions are ULID-ascending, so "above sinceID"
 // is always a trailing suffix and the kept set is always "the newest N". With
 // nothing unseen (KeptDecisions == 0) every decision collapses to the
@@ -116,13 +116,22 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# director render — %s\n", repoKey)
+	// A log written by a newer director folds by the nearest rules this build
+	// knows, so the view may be missing a rule only that binary has. That holds
+	// for a line that still parses; one that does not fails the read before it
+	// gets here (docs/architecture/08-crosscutting-concepts.md, "Additive-only
+	// schema"). Said right under the heading, and only when there is something
+	// to say: a log with no such event gets no such line.
+	if proj.NewerSchema > 0 {
+		fmt.Fprintf(&b, "⚠ %d event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n", proj.NewerSchema)
+	}
 
 	b.WriteString("\n## open-items\n")
 	if len(proj.OpenItems) == 0 {
 		b.WriteString("(none)\n")
 	} else {
 		for _, o := range proj.OpenItems {
-			fmt.Fprintf(&b, "- %s %s%s%s\n", o.ID, dateTag(o.TS), escalateTag(o.Risk), headline(o.Body, openRunes))
+			fmt.Fprintf(&b, "- %s %s%s%s\n", NoControl(o.ID), dateTag(o.TS), escalateTag(o.Risk), headline(o.Body, openRunes))
 		}
 	}
 
@@ -132,20 +141,22 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 	} else {
 		// One line per SURVIVING position: workstreams sorted, then the
 		// workstream's stack ULID-ascending. Parallel sessions leave more than
-		// one line under the same [ws] tag — the resume-point block below the
-		// digest is what tells the reading session to take their union.
+		// one line under the same [ws] tag; each is live until an event names it,
+		// and the Resume choice block below the digest tells the reading session
+		// to continue the one its request belongs to and replace only that.
 		for _, ws := range sortedKeys(proj.ResumeHandoffs) {
 			stack := proj.ResumeHandoffs[ws]
 			for _, h := range stack {
-				fmt.Fprintf(&b, "- %s %s[%s] %s\n", h.ID, dateTag(h.TS), ws, headline(h.Body, handoffBodyRunes))
+				fmt.Fprintf(&b, "- %s %s[%s] %s\n", NoControl(h.ID), dateTag(h.TS), NoControl(ws), headline(h.Body, handoffBodyRunes))
 			}
-			// Named only in the >1 state, so a legacy log's digest is
-			// byte-identical: repeated [ws] lines otherwise read as a duplicate
-			// render rather than as un-merged parallel positions. Same wording
-			// as the brief's marker (see writeProjectBrief) — one state, one
-			// sentence, whichever surface the reader is on.
+			// Named only in the >1 state, so a one-position digest is unchanged:
+			// repeated [ws] lines otherwise read as a duplicate render rather
+			// than as parallel positions, each live until something names it.
+			// The marker only reports the state; it prescribes nothing. Same
+			// wording as the brief's marker (see writeProjectBrief) — one state,
+			// one sentence, whichever surface the reader is on.
 			if len(stack) > 1 {
-				fmt.Fprintf(&b, "  (%d un-consolidated positions — parallel sessions; the next session's handoff consolidates them)\n", len(stack))
+				fmt.Fprintf(&b, "  (%d parallel positions on this workstream)\n", len(stack))
 			}
 		}
 	}
@@ -166,7 +177,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 			fmt.Fprintf(&b, "(%d older decision(s) elided for size — the newest %d follow; run `director render` for the full index, `director show <ulid>` for a full body)\n", elided, keepDecisions)
 		}
 		for _, d := range proj.Decisions[len(proj.Decisions)-keepDecisions:] {
-			fmt.Fprintf(&b, "- %s %s%s\n", d.ID, areaTag(d.Area), headline(d.Body, decisionHeadlineRunes))
+			fmt.Fprintf(&b, "- %s %s%s\n", NoControl(d.ID), areaTag(d.Area), headline(d.Body, decisionHeadlineRunes))
 		}
 	}
 
@@ -318,8 +329,9 @@ func oneLine(s string) string {
 //     never DROPPED on any rung: the headline shortens and the full text
 //     stays one `director show` away
 //   - the handoff is the resume point; cutting it defeats its purpose — and
-//     that holds for EVERY line of a multi-position stack, since the resuming
-//     session must take their union. No rung touches this cap
+//     that holds for EVERY line of a multi-position stack, since each is a
+//     live position the resuming session may be continuing. No rung touches
+//     this cap
 const (
 	decisionHeadlineRunes = 160
 	openItemBodyRunes     = 300
@@ -361,5 +373,23 @@ func areaTag(area string) string {
 	if area == "" {
 		return ""
 	}
-	return "[" + area + "] "
+	return "[" + NoControl(area) + "] "
+}
+
+// NoControl turns each control or line-breaking rune of s (event.IsControlRune)
+// into a single space and changes nothing else: no trimming, no collapsing. It
+// is what a tag taken from a stored event goes through before it is printed, so
+// an area or a schema-1 workstream name written by another tool cannot forge a
+// line of the digest. Unlike oneLine it leaves surrounding whitespace alone,
+// because emit stores --area untrimmed and a rendered line must not change.
+func NoControl(s string) string {
+	if strings.IndexFunc(s, event.IsControlRune) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if event.IsControlRune(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }

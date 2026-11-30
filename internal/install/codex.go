@@ -219,26 +219,16 @@ func codexSkillName(filename string) string {
 // command's advice to run its sibling resolves on the agent it's installed
 // into, and the file lands as SKILL.md inside the skill's own directory.
 func writeCodexSkills(skillsDir string) error {
-	entries, err := fs.ReadDir(commandsFS, "commands")
+	files, err := CodexSkillFiles(skillsDir)
 	if err != nil {
-		return fmt.Errorf("install: read embedded commands: %w", err)
+		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		data, err := commandsFS.ReadFile("commands/" + e.Name())
-		if err != nil {
-			return fmt.Errorf("install: read embedded command %s: %w", e.Name(), err)
-		}
-		name := codexSkillName(e.Name())
-		data = bytes.ReplaceAll(data, []byte("/director:"), []byte("$director-"))
-		data = withSkillName(data, name)
-		dir := filepath.Join(skillsDir, name)
+	for _, f := range files {
+		dir := filepath.Dir(f.Path)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("install: create skill dir %s: %w", dir, err)
 		}
-		if err := writeFileAtomic(filepath.Join(dir, "SKILL.md"), data, 0o644); err != nil {
+		if err := writeFileAtomic(f.Path, f.Data, 0o644); err != nil {
 			return err
 		}
 	}

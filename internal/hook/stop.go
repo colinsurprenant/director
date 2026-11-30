@@ -98,14 +98,15 @@ var emitInvocationSignals = []string{
 // It names the missing action, the handoff's refs contract, and the explicit
 // wrap-up escape (§4.4). The refs sentence is load-bearing: this fires at stop
 // time, exactly when an ad-hoc handoff is likeliest, and a bare `--type handoff`
-// template would teach the implicit shape that retires every older position of
-// the workstream — contradicting the protocol and the ceremony.
+// template says nothing of what --refs means: it names exactly the position(s)
+// the handoff replaces, each read in full first, and only the first handoff of
+// new work omits it. The protocol and the ceremony say the same.
 //
 // The lag sentence is load-bearing too: the transcript is written
 // asynchronously, so a `director emit` this turn can be missing from it at Stop
 // (about 0.2% of emit turns, measured). Without that sentence the block invites
 // a second copy of the event into the append-only log.
-const emitGuardReason = "Director emit-guard: this turn looks like it produced a decision, open loop, or handoff, but no `director emit` shows in the transcript. If you already ran `director emit` or `director resolve` this turn, the transcript can lag behind: do not emit the same event again, just say so and stop. Otherwise emit what is missing via `director emit --type <decision|open-item|handoff|note> ...` so the next session inherits it. A handoff needs `--refs <your-resume-point-ulid[,...]>` (from your injected ground truth; omit only if it showed none for your workstream). If you intentionally have nothing to record, say \"wrap up\" to skip this check."
+const emitGuardReason = "Director emit-guard: this turn looks like it produced a decision, open loop, or handoff, but no `director emit` shows in the transcript. If you already ran `director emit` or `director resolve` this turn, the transcript can lag behind: do not emit the same event again, just say so and stop. Otherwise emit what is missing via `director emit --type <decision|open-item|handoff|note> ...` so the next session inherits it. A handoff's `--refs` names exactly the position(s) it replaces, each read in full first; only the first handoff of new work omits it, and new work may name its workstream with `--workstream <name>`. If you intentionally have nothing to record, say \"wrap up\" to skip this check."
 
 // handleStop runs the emit-guard and, ONLY when the stop is actually allowed,
 // marks the fleet row done (bookkeeping). Archival is bound to the allow paths
@@ -189,7 +190,7 @@ func markFleetDone(in Input, event, hub string) {
 	if err := fleet.Done(hub, ws.ID, sessionUUID(in), time.Now()); err != nil {
 		// An already-gone row (archived by a previous Stop with no tool call
 		// since, or never registered) is the steady state for repeated stops and
-		// for the SessionEnd that follows a one-shot run — log it as quiet success
+		// for the SessionEnd that follows an allowed Stop — log it as quiet success
 		// so ok=false lines in health/ stay meaningful.
 		if errors.Is(err, fleet.ErrRowNotFound) {
 			logSuccess(hub, event, in.SessionID, "fleet done: no live row (already archived or never registered)")

@@ -44,7 +44,7 @@ func runInstall(args []string) int {
 			fmt.Fprintln(os.Stderr, "install: native Windows is not supported yet — the hook shims are bash scripts, which Claude Code on Windows cannot execute.")
 		}
 		fmt.Fprintln(os.Stderr, "  Use WSL with the Linux binary for the full ambient layer (hooks included).")
-		fmt.Fprintln(os.Stderr, "  The manual CLI verbs (emit, render, status, brief, show, resolve) all work natively without install.")
+		fmt.Fprintln(os.Stderr, "  The manual CLI verbs (emit, render, brief, show, resolve) all work natively without install.")
 		fmt.Fprintln(os.Stderr, "  Details: https://github.com/colinsurprenant/director/blob/main/docs/getting-started.md")
 		return 1
 	}
@@ -251,6 +251,12 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	fs.BoolVar(&copilot, "copilot", false, "target GitHub Copilot CLI (managed hooks file + $director-* agent skills)")
 	fs.BoolVar(&all, "all", false, "target all four agents (target flags combine: --codex --opencode targets exactly those two)")
 	if err := fs.Parse(args); err != nil {
+		return nil, 2
+	}
+	// `--settings "$S" --codex` with S empty and unquoted would otherwise take
+	// "--codex" as the file name and write the settings into ./--codex.
+	if err := flagAsValue(fs, args); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		return nil, 2
 	}
 	if all {

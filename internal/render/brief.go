@@ -6,9 +6,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/id"
 )
+
+// StaleAfter is how far behind its project's newest event a position must sit
+// before the brief says it has not moved. The age is read off the ULIDs, not the
+// clock, so the brief stays a pure function of the log.
+const StaleAfter = 30 * 24 * time.Hour
 
 // Brief is the human re-orientation view (§16): the moving project-level
 // narrative between the stable CHARTER (destination) and the per-session handoff
@@ -16,7 +23,9 @@ import (
 // never stores a STATE.md — by composing, per project:
 //
 //   - CHARTER outlook   — where we're headed (read from disk; graceful if absent)
-//   - resume stack      — where we are + what's next (per workstream, date-tagged)
+//   - resume stack      — where we are + what's next (per workstream, date-tagged),
+//     closed by an age line naming positions the project has moved on from
+//     (StaleAfter or more behind its newest event)
 //   - open-set          — what's stuck / carried forward (date-tagged; risk:escalate = needs-you)
 //   - active decisions  — what changed
 //
@@ -43,7 +52,7 @@ func BriefProject(hub, repoKey string) (string, error) {
 	return b.String(), nil
 }
 
-// BriefFleet composes the fleet-altitude brief: every project under
+// BriefFleet composes the all-projects brief: every project under
 // <hub>/projects/, in sorted (deterministic) order, each rendered as its own
 // section. A hub with no projects yields a stable "(no projects yet)" line.
 func BriefFleet(hub string) (string, error) {
@@ -52,7 +61,7 @@ func BriefFleet(hub string) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString("# director brief — fleet\n")
+	b.WriteString("# director brief — all projects\n")
 	if len(keys) == 0 {
 		b.WriteString("\n(no projects yet)\n")
 		return b.String(), nil
@@ -78,7 +87,7 @@ func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
 	store := event.NewStore(hub, repoKey)
 	events, err := store.ReadAll()
 	if err != nil {
-		return fmt.Errorf("brief: read log for %s: %w", repoKey, err)
+		return fmt.Errorf("read log for %s: %w", repoKey, err)
 	}
 	proj := Fold(events)
 
@@ -89,18 +98,20 @@ func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
 		for _, ws := range sortedKeys(proj.ResumeHandoffs) {
 			stack := proj.ResumeHandoffs[ws]
 			for _, h := range stack {
-				fmt.Fprintf(b, "- %s[%s] %s\n", dateTag(h.TS), ws, oneLine(h.Body))
+				fmt.Fprintf(b, "- %s[%s] %s\n", dateTag(h.TS), NoControl(ws), oneLine(h.Body))
 			}
-			// A stack deeper than one means parallel sessions of this
-			// workstream ended without seeing each other; the human reading
-			// the brief should know the positions are un-merged, not a
-			// duplicate render. The marker states what WILL happen rather than
-			// asking the human for an action they cannot take — consolidation
-			// is the next session's handoff. Identical wording to the digest's
-			// marker (see render.go's handoffs section).
+			// A stack deeper than one means several positions of this
+			// workstream are live at once; the human reading the brief should
+			// know they are parallel positions, not a duplicate render. The
+			// marker reports the state and prescribes nothing. Identical
+			// wording to the digest's marker (see render.go's handoffs
+			// section).
 			if len(stack) > 1 {
-				fmt.Fprintf(b, "(%d un-consolidated positions — parallel sessions; the next session's handoff consolidates them)\n", len(stack))
+				fmt.Fprintf(b, "(%d parallel positions on this workstream)\n", len(stack))
 			}
+		}
+		if line := staleLine(proj, events); line != "" {
+			b.WriteString(line)
 		}
 	}
 
@@ -125,6 +136,42 @@ func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
 	return nil
 }
 
+// staleLine is the age line that closes a project's "where we are" section: the
+// positions of the project that sit StaleAfter or more behind its newest event,
+// named by workstream. It returns "" when no position does, and also when the
+// newest id does not parse (reads never validate ids, and there is then nothing
+// to measure from). A position whose own id does not parse is skipped without a
+// warning. Each workstream is named once, in ascending byte order, whatever the
+// number of its stale positions; K counts positions. A pure function of the
+// log, like the rest of the brief.
+func staleLine(proj Projection, events []event.Event) string {
+	newest, err := id.Time(LastID(events))
+	if err != nil {
+		return ""
+	}
+	k := 0
+	var names []string
+	for _, ws := range sortedKeys(proj.ResumeHandoffs) {
+		stale := false
+		for _, h := range proj.ResumeHandoffs[ws] {
+			t, err := id.Time(h.ID)
+			if err != nil || newest.Sub(t) < StaleAfter {
+				continue
+			}
+			k++
+			stale = true
+		}
+		if stale {
+			names = append(names, "["+NoControl(ws)+"]")
+		}
+	}
+	if k == 0 {
+		return ""
+	}
+	return fmt.Sprintf("(%d position(s) on %s have not moved for %d+ days while this project kept working; if finished, close each with the director close-out command, naming the workstream; the command's spelling depends on the harness)\n",
+		k, strings.Join(names, ", "), int(StaleAfter/(24*time.Hour)))
+}
+
 // charterOutlook returns the project's CHARTER.md verbatim (trimmed) so the human
 // reads the destination as written, or a stable "no charter yet" line when it is
 // absent — `director adopt` writes a CHARTER stub, so absence is the pre-adoption
@@ -145,7 +192,7 @@ func charterOutlook(hub, repoKey string) string {
 }
 
 // projectKeys lists the project directories under <hub>/projects/, sorted, for
-// deterministic fleet-altitude ordering. A missing projects dir is an empty list,
+// deterministic all-projects ordering. A missing projects dir is an empty list,
 // not an error — a fresh hub simply has no projects yet.
 func projectKeys(hub string) ([]string, error) {
 	dir := filepath.Join(hub, "projects")
@@ -161,7 +208,7 @@ func projectKeys(hub string) ([]string, error) {
 				return nil, nil
 			}
 		}
-		return nil, fmt.Errorf("brief: read projects dir: %w", err)
+		return nil, fmt.Errorf("read projects dir: %w", err)
 	}
 	var keys []string
 	for _, e := range entries {

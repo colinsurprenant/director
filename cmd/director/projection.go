@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/colinsurprenant/director/internal/event"
 	"github.com/colinsurprenant/director/internal/render"
@@ -25,6 +24,10 @@ func runRender(args []string) int {
 	fs.BoolVar(&verify, "verify", false, "re-fold and assert the output (digest, or the JSON with --json) is byte-identical (§13 t4)")
 	fs.BoolVar(&jsonOutput, "json", false, "print the versioned machine-readable projection")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := flagAsValue(fs, args); err != nil {
+		fmt.Fprintf(os.Stderr, "render: %v\n", err)
 		return 2
 	}
 	if project != "" {
@@ -105,35 +108,18 @@ func runRender(args []string) int {
 	return 0
 }
 
-// runStatus prints the fleet cockpit: one line per live workstream with its
-// blocked-on (escalate) open-items (§5.3, §15.6).
-func runStatus(args []string) int {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	hub, err := hubRoot()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "status: %v\n", err)
-		return 1
-	}
-	out, err := render.Status(hub, time.Now().UTC())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "status: %v\n", err)
-		return 1
-	}
-	fmt.Print(out)
-	return 0
-}
-
 // runBrief prints the human re-orientation view (§16). With --project it renders
-// that project; without it, fleet altitude across every project. Deterministic —
-// --synthesize (model prose) is deferred (§11).
+// that project; without it, every project. Deterministic — --synthesize (model
+// prose) is deferred (§11).
 func runBrief(args []string) int {
 	fs := flag.NewFlagSet("brief", flag.ContinueOnError)
 	var project string
-	fs.StringVar(&project, "project", "", "repo-key to brief (default: whole fleet)")
+	fs.StringVar(&project, "project", "", "repo-key to brief (default: every project)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := flagAsValue(fs, args); err != nil {
+		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
 		return 2
 	}
 	if project != "" {
@@ -141,6 +127,12 @@ func runBrief(args []string) int {
 			fmt.Fprintf(os.Stderr, "brief: %v\n", err)
 			return 2
 		}
+	}
+	// Go's flag package stops at the first positional, so `brief my-repo-key` or
+	// `brief x --project k` would print the whole-hub brief and exit 0.
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: director brief [--project <repo-key>]")
+		return 2
 	}
 
 	hub, err := hubRoot()
@@ -163,27 +155,72 @@ func runBrief(args []string) int {
 	return 0
 }
 
-// runOpenItems lists a workstream's OPEN open-items (`<ULID> <body>` per line),
-// the read affordance `/complete` consumes to present, recommend, and resolve them.
-// The default scope is the CURRENT workstream because the repo log is shared across
-// every branch on the repo (§5.3); --workstream retargets the filter to a sibling —
-// the close-out path for a dead workstream whose session is gone. Either way the
-// log read is cwd-derived, so run it from inside the repo (any checkout of it).
+// runOpenItems lists open-items in one of three shapes, chosen by at most one of
+// three flags (§4.4):
+//
+//   - no flag, or --workstream <ws>: that workstream's OPEN open-items
+//     (`<ULID> <body>` per line), the read affordance `/complete` consumes to
+//     present, recommend, and resolve them. The default scope is the CURRENT
+//     workstream because the repo log is shared across every branch on the repo
+//     (§5.3); --workstream retargets the filter to a sibling, and its value is a
+//     literal name.
+//   - --all: every open item of the project, whatever its workstream.
+//   - --closeout <ws>: the close-out view of <ws> (`.` is this checkout's
+//     default): its own items, then possibly related items of other workstreams.
+//
+// In every shape the log read is cwd-derived, so run it from inside the repo
+// (any checkout of it).
 func runOpenItems(args []string) int {
 	fs := flag.NewFlagSet("open-items", flag.ContinueOnError)
-	var workstream string
-	fs.StringVar(&workstream, "workstream", "", "list this workstream id's open-items instead of the current workstream's")
+	var workstream, closeout string
+	var all bool
+	fs.StringVar(&workstream, "workstream", "", "list this workstream's open-items instead of the current workstream's (a literal name)")
+	fs.BoolVar(&all, "all", false, "list every open item in the project, whatever its workstream")
+	fs.StringVar(&closeout, "closeout", "", "close-out view of this workstream: its open items, then possibly related ones (\".\" = this checkout's default)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if err := flagAsValue(fs, args); err != nil {
+		fmt.Fprintf(os.Stderr, "open-items: %v\n", err)
+		return 2
+	}
+	// Go's flag package stops at the first positional, so a flag after one
+	// (`open-items x --all`) would be silently ignored, and with it the
+	// exclusivity rule below.
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: director open-items [--workstream <ws> | --all | --closeout <ws>]")
+		return 2
+	}
+	// What was supplied is told apart from what was left out by visiting the flags
+	// that were set, not by their values: an unset shell variable
+	// (`--closeout "$WS"`) must not silently fall back to a different scope, and
+	// any two flags in one command line, `--all=false` included, are a conflict.
+	// (`--all=false` on its own is just the default scope.)
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	modes := 0
+	for _, name := range []string{"workstream", "all", "closeout"} {
+		if given[name] {
+			modes++
+		}
+	}
+	if modes > 1 {
+		fmt.Fprintln(os.Stderr, "open-items: --workstream, --all and --closeout cannot be combined")
+		return 2
+	}
+	if given["closeout"] && closeout == "" {
+		fmt.Fprintln(os.Stderr, "open-items: --closeout needs a workstream name (\".\" means this checkout's default)")
+		return 2
+	}
+	if given["workstream"] && workstream == "" {
+		fmt.Fprintln(os.Stderr, "open-items: --workstream needs a name")
+		return 2
+	}
+
 	hub, ws, err := resolveContext()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open-items: %v\n", err)
 		return 1
-	}
-	target := ws.ID
-	if workstream != "" {
-		target = workstream
 	}
 	store := event.NewStore(hub, ws.RepoKey)
 	events, err := store.ReadAll()
@@ -191,7 +228,23 @@ func runOpenItems(args []string) int {
 		fmt.Fprintf(os.Stderr, "open-items: %v\n", err)
 		return 1
 	}
-	fmt.Print(render.OpenItemsFor(render.Fold(events), target))
+	proj := render.Fold(events)
+	switch {
+	case all:
+		fmt.Print(render.OpenItemsAll(proj))
+	case given["closeout"]:
+		target := closeout
+		if target == "." {
+			target = ws.ID
+		}
+		fmt.Print(render.OpenItemsCloseout(events, proj, target, ws.ID))
+	default:
+		target := ws.ID
+		if given["workstream"] {
+			target = workstream
+		}
+		fmt.Print(render.OpenItemsFor(proj, target))
+	}
 	return 0
 }
 

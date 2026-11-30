@@ -28,9 +28,19 @@ func runResolve(args []string) int {
 		failf("resolve: %v\n", err)
 		return 1
 	}
+	// The marker carries the checkout default, so a default that is not a valid
+	// name stops the write here, before the log is read, with the remedy.
+	if !event.ValidWorkstreamName(ws.ID) {
+		failf("resolve: %s\n", invalidDefaultMessage("resolve", ws.ID))
+		return 1
+	}
 	store := event.NewStore(hub, ws.RepoKey)
 	marker, err := event.Resolve(store, ws.ID, target)
 	if err != nil {
+		if n, ok := newerSchemaN(err); ok {
+			failf("resolve: %s\n", newerSchemaRefusal(n))
+			return 1
+		}
 		failf("resolve: %v\n", err)
 		// A rejected target is the user's mistake (exit 2), not a system fault.
 		if errors.Is(err, event.ErrTargetNotFound) || errors.Is(err, event.ErrAlreadyResolved) {

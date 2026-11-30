@@ -120,18 +120,6 @@ func TestSuppressedStderrFailureReachesStdout(t *testing.T) {
 	if !strings.Contains(stdout, "promote") {
 		t.Errorf("suppressed-stderr promote failure left stdout silent, got %q", stdout)
 	}
-
-	// And on done's — model-driven via /director:complete, where a typo'd
-	// --workstream is the incident shape one verb over.
-	stdout = captureStdoutNullStderr(t, func() {
-		code = runDone([]string{"--workstream", "no-such-workstream"})
-	})
-	if code == 0 {
-		t.Fatal("done for unknown workstream accepted")
-	}
-	if !strings.Contains(stdout, "done:") {
-		t.Errorf("suppressed-stderr done failure left stdout silent, got %q", stdout)
-	}
 }
 
 // TestSuppressedStderrSuccessKeepsBareULID locks the guard's boundary: on a

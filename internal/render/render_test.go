@@ -158,7 +158,7 @@ func lastIDOf(events []event.Event) string {
 func TestDigestLineCaps(t *testing.T) {
 	long := strings.Repeat("décision — ", 60) // multibyte, ~660 runes
 	proj := Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: long},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: long},
 	})
 	d := Digest(proj, "widget")
 
@@ -184,7 +184,7 @@ func TestDigestLineCaps(t *testing.T) {
 
 	// Under-cap bodies pass through unmarked.
 	short := Digest(Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "small decision"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "small decision"},
 	}), "widget")
 	if !strings.Contains(short, "- ") || strings.Contains(short, "…") {
 		t.Errorf("under-cap body must render whole, without a cut marker:\n%s", short)
@@ -194,8 +194,8 @@ func TestDigestLineCaps(t *testing.T) {
 	// handoffs capped at the open-item bound) must fail here, not pass silently.
 	filler := strings.Repeat("x", 1200) // over every cap; space-free so the cut is never trimmed shorter
 	capped := Digest(Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: filler},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: filler},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: filler},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: filler},
 	}), "widget")
 	for _, l := range strings.Split(capped, "\n") {
 		if !strings.HasPrefix(l, "- ") {
@@ -264,11 +264,11 @@ func TestDigestCollapsedShort(t *testing.T) {
 	handoffBody := strings.Repeat("handoff ", 50) // 400 chars: between the compact cap and handoffBodyRunes
 	longID, shortID, escID := mint(t), mint(t), mint(t)
 	proj := Fold([]event.Event{
-		{ID: longID, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, TS: "2026-09-30T12:00:00Z", Body: longOpen},
-		{ID: shortID, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, TS: "2026-10-01T12:00:00Z", Body: "short loop"},
-		{ID: escID, SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, TS: "2026-10-02T12:00:00Z", Body: longOpen},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: handoffBody},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: "decision body"},
+		{ID: longID, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, TS: "2026-09-30T12:00:00Z", Body: longOpen},
+		{ID: shortID, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, TS: "2026-10-01T12:00:00Z", Body: "short loop"},
+		{ID: escID, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, TS: "2026-10-02T12:00:00Z", Body: longOpen},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: handoffBody},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: "decision body"},
 	})
 	collapsed := allCollapsed(proj, "widget")
 	short := DigestCollapsedShort(proj, "widget")
@@ -323,7 +323,7 @@ func TestDigestCollapsedShort(t *testing.T) {
 	// Exact cut: space-free filler measures the cap precisely.
 	filler := strings.Repeat("x", 1200)
 	capped := DigestCollapsedShort(Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: filler},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: filler},
 	}), "widget")
 	for _, l := range strings.Split(capped, "\n") {
 		if !strings.HasPrefix(l, "- ") {
@@ -350,10 +350,10 @@ func TestDigestCompactShort(t *testing.T) {
 	longOpen := strings.Repeat("open loop ", 29) // 290 chars: over openItemCompactRunes
 	oldID, anchor, newID := mint(t), mint(t), mint(t)
 	events := []event.Event{
-		{ID: oldID, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: "decision before the anchor"},
-		{ID: anchor, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "ws1 position"},
-		{ID: newID, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: "decision after the anchor"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, TS: "2026-09-30T12:00:00Z", Body: longOpen},
+		{ID: oldID, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: "decision before the anchor"},
+		{ID: anchor, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "ws1 position"},
+		{ID: newID, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Area: "hooks", Body: "decision after the anchor"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, TS: "2026-09-30T12:00:00Z", Body: longOpen},
 	}
 	proj := Fold(events)
 	compact := DigestCompact(proj, "widget", anchor)
@@ -379,8 +379,8 @@ func TestDigestCompactShort(t *testing.T) {
 
 	// Nothing over the cap → the rung changes nothing.
 	shortOnly := Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "short loop"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "a decision"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "short loop"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "a decision"},
 	})
 	if DigestCompactShort(shortOnly, "widget", "") != DigestCompact(shortOnly, "widget", "") {
 		t.Errorf("with every open-item under the cap the rung must be byte-identical to DigestCompact")
@@ -400,7 +400,7 @@ func TestDigestCompactShort(t *testing.T) {
 func TestUnderBudgetRungsKeepFullOpenItemHeadlines(t *testing.T) {
 	body := strings.Repeat("open loop ", 29) // 290 chars
 	proj := Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: body},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: body},
 	})
 	for name, d := range map[string]string{
 		"Digest":                     Digest(proj, "widget"),
@@ -486,7 +486,7 @@ func TestDigestCompactCapsKeptBand(t *testing.T) {
 	for i := 0; i < n; i++ {
 		lastBody = fmt.Sprintf("decision number %d", i)
 		events = append(events, event.Event{
-			ID: mint(t), SchemaVersion: event.SchemaVersion,
+			ID: mint(t), SchemaVersion: event.SchemaV1,
 			Type: event.KindDecision, Workstream: "ws1", Body: lastBody,
 		})
 	}
@@ -524,9 +524,9 @@ func TestDigestPromotion(t *testing.T) {
 	m := mint(t)
 	longDoc := "https://github.com/colinsurprenant/director/issues/4242"
 	events := []event.Event{
-		{ID: d1, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "aged rationale ONE"},
-		{ID: d2, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "current decision TWO"},
-		{ID: m, SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1",
+		{ID: d1, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "aged rationale ONE"},
+		{ID: d2, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "current decision TWO"},
+		{ID: m, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1",
 			Status: event.StatusPromoted, PromotedTo: longDoc, Refs: []string{d1},
 			Body: "promoted → " + longDoc + " (1 decision)"},
 	}
@@ -550,13 +550,13 @@ func TestDigestPromotion(t *testing.T) {
 // a wrong one.
 func TestDigestDates(t *testing.T) {
 	events := []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "dated loop", TS: "2026-07-07T20:59:33Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "mangled loop", TS: "07-15 nonsense"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "impossible loop", TS: "2026-99-99T12:00:00Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws1", Body: "dated handoff", TS: "2026-07-15T01:02:03Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindDecision, Workstream: "ws1", Body: "dated decision", TS: "2026-07-15T01:02:03Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "dated loop", TS: "2026-07-07T20:59:33Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "mangled loop", TS: "07-15 nonsense"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "impossible loop", TS: "2026-99-99T12:00:00Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "dated handoff", TS: "2026-07-15T01:02:03Z"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Body: "dated decision", TS: "2026-07-15T01:02:03Z"},
 	}
 	d := Digest(Fold(events), "widget")
 
@@ -591,8 +591,8 @@ func TestDigestDates(t *testing.T) {
 	// verbatim — the prefix is validated for calendar existence, never
 	// normalized (no offset-to-UTC conversion; the bytes pass through as-is).
 	dOnly := Digest(Fold([]event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "date-only ts", TS: "2026-07-15"},
-		{ID: mint(t), SchemaVersion: event.SchemaVersion, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "offset ts", TS: "2026-07-15T23:59:00+02:00"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "date-only ts", TS: "2026-07-15"},
+		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "offset ts", TS: "2026-07-15T23:59:00+02:00"},
 	}), "widget")
 	if !strings.Contains(dOnly, "(2026-07-15) date-only ts") {
 		t.Errorf("date-only ts (exactly 10 chars) must tag:\n%s", dOnly)
@@ -619,9 +619,9 @@ func TestDigestConcludedHandoffs(t *testing.T) {
 	hLive := mint(t)
 	note := mint(t)
 	events := []event.Event{
-		{ID: hDead, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws-dead", Body: "READY FOR MERGE, awaiting user go"},
-		{ID: hLive, SchemaVersion: event.SchemaVersion, Type: event.KindHandoff, Workstream: "ws-live", Body: "mid-task position"},
-		{ID: note, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: "ws-dead", Refs: []string{hDead}, Body: "ws-dead complete — PR merged"},
+		{ID: hDead, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws-dead", Body: "READY FOR MERGE, awaiting user go"},
+		{ID: hLive, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws-live", Body: "mid-task position"},
+		{ID: note, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "ws-dead", Refs: []string{hDead}, Body: "ws-dead complete — PR merged"},
 	}
 	proj := Fold(events)
 	d := Digest(proj, "widget")
@@ -654,7 +654,7 @@ func TestDigestConcludedHandoffs(t *testing.T) {
 }
 
 // TestDigestParallelPositionsStack pins the multi-survivor digest shape (the
-// fold rule itself is locked in fold_test.go): two un-consolidated positions of
+// fold rule itself is locked in fold_test.go): two parallel positions of
 // ONE workstream render as two lines under the same [ws] tag, ULID-ascending,
 // in the same line grammar as a single position — a reading session must see
 // both, since neither superseded the other. The consumed position is gone from
@@ -674,7 +674,7 @@ func TestDigestParallelPositionsStack(t *testing.T) {
 	lineB := "- " + hB + " [ws1] session B position\n"
 	atA, atB := strings.Index(d, lineA), strings.Index(d, lineB)
 	if atA < 0 || atB < 0 {
-		t.Fatalf("both un-consolidated positions must render, in the single-position line grammar:\n%s", d)
+		t.Fatalf("both parallel positions must render, in the single-position line grammar:\n%s", d)
 	}
 	if atA > atB {
 		t.Errorf("a workstream's positions must render ULID-ascending (oldest first):\n%s", d)
@@ -688,16 +688,20 @@ func TestDigestParallelPositionsStack(t *testing.T) {
 		t.Errorf("the explicitly superseded position must leave the digest:\n%s", d)
 	}
 
-	// The stack marker: same sentence the brief uses (TestBriefUnconsolidatedPositions),
+	// The stack marker: same sentence the brief uses (TestBriefParallelPositions),
 	// indented under the workstream's lines so the digest's one-line-per-entry
 	// grammar still reads, and emitted ONLY in the >1 state — repeated [ws1]
-	// lines otherwise look like a duplicated render.
-	marker := "  (2 un-consolidated positions — parallel sessions; the next session's handoff consolidates them)\n"
+	// lines otherwise look like a duplicated render. It reports the state and
+	// prescribes nothing.
+	marker := "  (2 parallel positions on this workstream)\n"
 	if at := strings.Index(d, marker); at < atB {
 		t.Errorf("the marker line must follow the workstream's whole stack:\n%s", d)
 	}
-	if strings.Count(d, "un-consolidated positions") != 1 {
+	if strings.Count(d, "parallel positions on this workstream") != 1 {
 		t.Errorf("only the stacked workstream earns the marker (ws2 has one position):\n%s", d)
+	}
+	if strings.Contains(d, "un-consolidated") || strings.Contains(d, "consolidates") {
+		t.Errorf("the retired marker wording must be gone:\n%s", d)
 	}
 
 	m := BuildManifest(proj, "widget", "/some/log.ndjson", events)
@@ -716,5 +720,43 @@ func TestDigestParallelPositionsStack(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"superseded_handoffs":[]`) {
 		t.Errorf("empty manifest must marshal superseded_handoffs as [], got:\n%s", data)
+	}
+}
+
+// TestDigestNewerSchemaLine is C17(b) for the digest: a projection that counted
+// events from a newer director says so on the line right after the heading, in
+// every degradation rung, and says nothing otherwise (the digest of a log this
+// build fully understands is byte-identical to what it was).
+func TestDigestNewerSchemaLine(t *testing.T) {
+	a, b := mint(t), mint(t)
+	events := []event.Event{
+		handoffEvent(a, "ws1", "an ordinary position"),
+		{ID: b, SchemaVersion: 3, Type: event.KindDecision, Workstream: "ws1", Body: "from a newer binary"},
+	}
+	proj := Fold(events)
+	if proj.NewerSchema != 1 {
+		t.Fatalf("setup: NewerSchema = %d, want 1", proj.NewerSchema)
+	}
+	const line = "⚠ 1 event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n"
+	for name, d := range map[string]string{
+		"Digest":             Digest(proj, "widget"),
+		"DigestCompact":      DigestCompact(proj, "widget", ""),
+		"DigestCompactShort": DigestCompactShort(proj, "widget", ""),
+		"DigestCollapsed":    DigestCollapsedShort(proj, "widget"),
+	} {
+		if !strings.HasPrefix(d, "# director render — widget\n"+line+"\n## open-items\n") {
+			t.Errorf("%s: the newer-schema line must follow the heading directly:\n%s", name, d)
+		}
+	}
+
+	// N = 0: the digest carries no line at all.
+	clean := Digest(Fold(events[:1]), "widget")
+	if strings.Contains(clean, "newer director") || !strings.HasPrefix(clean, "# director render — widget\n\n## open-items\n") {
+		t.Errorf("a digest with no newer-schema event must be unchanged:\n%s", clean)
+	}
+	// The count in the line is the projection's.
+	more := Fold(append(events, event.Event{ID: mint(t), SchemaVersion: 9, Type: event.KindNote, Workstream: "ws1", Body: "n"}))
+	if !strings.Contains(Digest(more, "widget"), "⚠ 2 event(s) from a newer director (schema ≥3)") {
+		t.Errorf("the line must carry the projection's count:\n%s", Digest(more, "widget"))
 	}
 }

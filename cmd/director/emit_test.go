@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,7 +21,9 @@ import (
 // breaks on a heredoc body with an odd apostrophe count — while stderr carries
 // the routing echo naming the project and
 // workstream the event landed in, the line that makes a cwd-drift misroute
-// visible in the emitting session's transcript.
+// visible in the emitting session's transcript. A handoff, and a note that
+// concludes one, add a second line of their own after it (TestEmitEchoShapes
+// pins every shape of it).
 func TestRunEmitRoutingEcho(t *testing.T) {
 	hub := t.TempDir()
 	t.Setenv("DIRECTOR_HUB", hub)
@@ -52,6 +55,29 @@ func TestRunEmitRoutingEcho(t *testing.T) {
 		t.Fatalf("stderr = %q, want exactly %q", stderr, want)
 	}
 
+	// A handoff keeps the one-ULID stdout and adds its second line to the route.
+	stdout, stderr = captureStreams(t, func() {
+		code = runEmit([]string{"--type", "handoff", "--area", "x", "a position"})
+	})
+	handoffID := strings.TrimSuffix(stdout, "\n")
+	if code != 0 || strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("handoff exit = %d, stdout = %q, want 0 and exactly one ULID line\nstderr: %s", code, stdout, stderr)
+	}
+	if want := "→ " + ws.RepoKey + " · " + ws.ID + "\nhandoff " + handoffID + ": root\n"; stderr != want {
+		t.Fatalf("handoff stderr = %q, want exactly %q", stderr, want)
+	}
+
+	// A concluding note says what it concluded, after the route.
+	stdout, stderr = captureStreams(t, func() {
+		code = runEmit([]string{"--type", "note", "--area", "x", "--conclude", handoffID, "done"})
+	})
+	if code != 0 || strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("concluding note exit = %d, stdout = %q\nstderr: %s", code, stdout, stderr)
+	}
+	if want := "→ " + ws.RepoKey + " · " + ws.ID + "\nconcludes " + handoffID + "\n"; stderr != want {
+		t.Fatalf("concluding note stderr = %q, want exactly %q", stderr, want)
+	}
+
 	// A rejected emit wrote nothing, so it echoes no route — only its error.
 	stdout, stderr = captureStreams(t, func() {
 		code = runEmit([]string{"--type", "note", "--refs", "not-a-ulid", "rejected"})
@@ -67,55 +93,44 @@ func TestRunEmitRoutingEcho(t *testing.T) {
 	}
 }
 
-// TestRunEmitImplicitHandoffWarns locks the write-side counterpart of the fold's
-// supersession rule. emit reads the log after appending a handoff and warns when
-// the fold will classify it IMPLICIT — the shape that retires every older
-// position of the workstream, including a parallel session's the emitter never
-// saw. Two shapes reach that: no refs at all, and refs naming nothing this
-// workstream ever handed off (a ULID mis-copied off a sibling's digest line).
-// A workstream's genuinely FIRST handoff has no position to name and is NOT
-// warned: warning the one correct ref-less emit is how a nudge becomes wallpaper.
-func TestRunEmitImplicitHandoffWarns(t *testing.T) {
+// TestRunEmitRefslessHandoffIsARoot: a handoff without --refs is a root. It
+// retires nothing, whatever is live under it, so it has nothing to warn about
+// and prints no warning: the cases the old sweep made dangerous (a ref-less
+// handoff over a live position, over parallel positions a session never saw) are
+// the safe path now, and the echo states the fact (TestEmitEchoShapes pins the
+// line). A handoff that names positions retires exactly those. What stays refused,
+// before the append, is a ref that names nothing this workstream ever handed off.
+func TestRunEmitRefslessHandoffIsARoot(t *testing.T) {
 	repo := emitRepo(t)
 
-	// The workstream's FIRST handoff: ref-less is the correct shape here, so no
-	// warning. This is the classification the flags alone could never make.
+	// The workstream's first handoff: ref-less is the one correct shape.
 	first, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "first position of this workstream")
 	if strings.Contains(stderr, "⚠") {
-		t.Errorf("a workstream's first handoff has nothing to ref and must not warn, got %q", stderr)
+		t.Errorf("a workstream's first handoff must not warn, got %q", stderr)
 	}
 
-	// Ref-less with a position already on the log: this is the loss the warning
-	// exists for.
+	// Ref-less over a live position: a root beside it, nothing lost, no warning.
 	prior, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "ref-less second position")
-	if !strings.Contains(stderr, noRefsWarning) {
-		t.Errorf("a ref-less handoff over an existing position must warn, got %q", stderr)
+	if strings.Contains(stderr, "⚠") || strings.Contains(stderr, "supersedes ALL") || strings.Contains(stderr, "Retired by this handoff") {
+		t.Errorf("a ref-less handoff retires nothing and must carry no warning, got %q", stderr)
 	}
-	if !strings.Contains(stderr, "pass --refs <resume-point-ulid>") {
-		t.Errorf("the warning must name the next-time remedy, got %q", stderr)
-	}
-	// The recovery names the loss and the handoff the corrected one must ref.
-	if !strings.Contains(stderr, "Retired by this handoff: "+first+" ") {
-		t.Errorf("the warning must list the retired position %s, got %q", first, stderr)
-	}
-	if !strings.Contains(stderr, "emit it with --refs "+prior+" (this handoff)") {
-		t.Errorf("the warning must name this handoff %s as the ref of the corrected one, got %q", prior, stderr)
-	}
-	// A concurrent handoff at or above this one keeps stacking, so the corrected
-	// handoff is promised as a live position, not as the only one.
-	if !strings.Contains(stderr, "puts a live resume point in its place") {
-		t.Errorf("the warning must promise a live resume point, got %q", stderr)
+	if got := resumeStack(t); !reflect.DeepEqual(got, []string{first, prior}) {
+		t.Errorf("stack = %v, want both positions live [%s %s]", got, first, prior)
 	}
 
-	// A handoff naming a position of its own workstream is EXPLICIT: silent.
-	_, stderr = emitCapture(t, "--type", "handoff", "--area", "x", "--refs", prior+","+first, "consolidating both")
+	// A handoff naming positions of its own workstream retires exactly those.
+	merged, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", prior+","+first, "consolidating both")
 	if strings.Contains(stderr, "⚠") {
 		t.Errorf("a handoff naming its own workstream's positions must not warn, got %q", stderr)
 	}
+	if got := resumeStack(t); !reflect.DeepEqual(got, []string{merged}) {
+		t.Errorf("stack = %v, want only the consolidating handoff [%s]", got, merged)
+	}
 
 	// Refs that name a NOTE, an id no event carries, or a SIBLING workstream's
-	// handoff all leave the handoff implicit — the fold treats them exactly like
-	// no refs at all, so the write path must say so.
+	// handoff used to leave the handoff implicit (the fold treated them exactly like
+	// no refs at all), which retired positions the emitter never meant to touch.
+	// emit refuses each with exit 2 and writes nothing.
 	noteID, _ := emitCapture(t, "--type", "note", "--area", "x", "an ordinary note")
 	unknown, err := id.New()
 	if err != nil {
@@ -132,22 +147,22 @@ func TestRunEmitImplicitHandoffWarns(t *testing.T) {
 	if strings.Contains(stderr, "⚠") {
 		t.Errorf("the sibling's own first handoff must not warn either, got %q", stderr)
 	}
+	_, siblingWS := foldStacks(t)
 	t.Chdir(repo)
+	_, mainWS := foldStacks(t)
 
-	for name, ref := range map[string]string{
-		"a note of this workstream":      noteID,
-		"an id no event carries":         unknown,
-		"a sibling workstream's handoff": siblingHandoff,
+	for name, tc := range map[string]struct{ ref, want string }{
+		"a note of this workstream": {noteID, "--refs names no handoff in this project's log (" + noteID + ")"},
+		"an id no event carries":    {unknown, "--refs names no handoff in this project's log (" + unknown + ")"},
+		"a sibling workstream's handoff": {siblingHandoff,
+			"--refs names position(s) of [" + siblingWS + "] (" + siblingHandoff + "), not this checkout's default [" + mainWS + "]"},
 	} {
-		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", ref, "refs "+name)
-		if !strings.Contains(stderr, wrongRefsWarning) {
-			t.Errorf("--refs naming %s must warn (the fold reads it as ref-less), got %q", name, stderr)
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", tc.ref, "refs "+name)
+		if code != 2 {
+			t.Errorf("--refs naming %s: exit = %d, want 2", name, code)
 		}
-		if !strings.Contains(stderr, "emit it with --refs "+self+" (this handoff)") {
-			t.Errorf("--refs naming %s: the warning must name this handoff %s for the corrected one, got %q", name, self, stderr)
-		}
-		if strings.Contains(stderr, noRefsWarning) {
-			t.Errorf("--refs naming %s must take the wrong-refs warning, not the no-refs one: %q", name, stderr)
+		if !strings.Contains(stderr, "emit: refused, nothing written: "+tc.want) {
+			t.Errorf("--refs naming %s: stderr lacks %q:\n%s", name, tc.want, stderr)
 		}
 	}
 
@@ -159,12 +174,6 @@ func TestRunEmitImplicitHandoffWarns(t *testing.T) {
 		}
 	}
 }
-
-// The two warning prefixes every handoff-classification assertion keys on.
-const (
-	noRefsWarning    = "⚠ handoff without --refs"
-	wrongRefsWarning = "⚠ handoff --refs names no handoff of this workstream"
-)
 
 // emitRepo gives a test its own hub and git repo — its own workstream over its
 // own log — and chdirs into it, so each scenario classifies against exactly the
@@ -275,24 +284,25 @@ func TestRunEmitBodyFromStdin(t *testing.T) {
 	}
 }
 
-// TestRunEmitHandoffWarningNeedsALivePosition is the warning's calibration: an
-// implicit handoff is warned only when the fold actually had something live to
-// lose. The classification is the fold's own answer over the log as it stood
-// BEFORE the append — not a count of prior handoffs — so a workstream whose
-// every position is already concluded or superseded is silent, while one with a
-// surviving position is not. Both implicit shapes share the exemption: a
-// mis-copied ref over a dead stack loses no more than a ref-less handoff does.
-func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
+// TestRunEmitHandoffRootLineCounts is the root line's calibration: the count of
+// "other live positions" is the fold's own answer after the append, so a
+// workstream whose every position is already concluded or replaced says a bare
+// root, while one with a surviving position counts it. A handoff whose refs name
+// no handoff at all is refused, over a dead stack or a live one alike, and one
+// whose refs mix a real position with an unknown id appends with the unresolved
+// line.
+func TestRunEmitHandoffRootLineCounts(t *testing.T) {
 	t.Run("concluded position leaves nothing live", func(t *testing.T) {
 		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
 		first, _ := emitCapture(t, "--type", "handoff", "--area", "x", "first position")
 		// A completion note concluding a handoff retires it — the workstream's
 		// resume stack is empty from here on.
 		emitCapture(t, "--type", "note", "--area", "x", "--conclude", first, "workstream complete — PR merged")
 
-		_, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "work reopened, ref-less")
-		if strings.Contains(stderr, "⚠") {
-			t.Errorf("a ref-less handoff over a concluded workstream retires nothing live and must not warn, got %q", stderr)
+		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "work reopened, ref-less")
+		if want := "→ " + key + " · " + d + "\nhandoff " + self + ": root\n"; stderr != want {
+			t.Errorf("stderr = %q, want the bare root line %q", stderr, want)
 		}
 	})
 
@@ -300,9 +310,12 @@ func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
 		emitRepo(t)
 		note, _ := emitCapture(t, "--type", "note", "--area", "x", "context the handoff cross-links")
 
-		_, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", note, "first position, cross-linking a note")
-		if strings.Contains(stderr, "⚠") {
-			t.Errorf("a first handoff has no position to lose whatever its refs name, got %q", stderr)
+		// A first handoff has no position to lose, but a ref that names no handoff
+		// replaces nothing either, so the write is refused: the cross-link belongs
+		// in the body.
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", note, "first position, cross-linking a note")
+		if code != 2 || !strings.Contains(stderr, "--refs names no handoff in this project's log ("+note+")") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the names-no-handoff refusal naming %s", code, stderr, note)
 		}
 	})
 
@@ -314,31 +327,41 @@ func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
 			t.Fatalf("mint id: %v", err)
 		}
 
-		// One resolvable same-workstream position is enough to classify EXPLICIT —
-		// the fold retires exactly what it recognizes and ignores the rest.
-		_, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", first+","+unknown, "consolidating, one ref stale")
+		// One real position is enough: the handoff replaces it, and the id nothing
+		// holds is an unresolved cross-link, which a line says retires nothing.
+		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", first+","+unknown, "consolidating, one ref stale")
 		if strings.Contains(stderr, "⚠") {
-			t.Errorf("refs naming at least one real position of this workstream must not warn, got %q", stderr)
+			t.Errorf("a stale cross-link must not warn, got %q", stderr)
+		}
+		if want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read."; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks the unresolved line %q:\n%s", want, stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{self}) {
+			t.Errorf("stack = %v, want [%s]", got, self)
 		}
 	})
 
-	t.Run("superseded position leaves a live successor", func(t *testing.T) {
+	t.Run("replaced position leaves a live successor", func(t *testing.T) {
 		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
 		first, _ := emitCapture(t, "--type", "handoff", "--area", "x", "first position")
-		// Explicit: this retires `first` and becomes the live position itself.
-		emitCapture(t, "--type", "handoff", "--area", "x", "--refs", first, "second position")
+		// This replaces `first` and becomes the live position itself.
+		second, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", first, "second position")
 
-		_, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "ref-less third position")
-		if !strings.Contains(stderr, noRefsWarning) {
-			t.Errorf("the surviving second position IS the loss — a ref-less handoff over it must warn, got %q", stderr)
+		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "ref-less third position")
+		want := "→ " + key + " · " + d + "\nhandoff " + self + ": root; 1 other live position(s) on [" + d + "] stay live\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{second, self}) {
+			t.Errorf("stack = %v, want the successor and the root both live [%s %s]", got, second, self)
 		}
 	})
 
-	// The degraded path: with the log unreadable there is no classification to
-	// make, so emit falls back to the flags-only rule and warns the one shape the
-	// flags alone reveal — even for a first handoff it would otherwise exempt.
-	// Over-warning beats going silent on a real loss.
-	t.Run("unreadable log falls back to flags only", func(t *testing.T) {
+	// The degraded path: with the log unreadable nothing can be counted, so the
+	// echo falls back to the bare root line and the one notice says it was appended
+	// without checks.
+	t.Run("unreadable log falls back to the bare root", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("chmod permission bits do not gate reads on Windows")
 		}
@@ -346,6 +369,7 @@ func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
 			t.Skip("root bypasses the permission bits this case needs")
 		}
 		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
 		// One event first, so the log FILE exists to be made unreadable (an
 		// absent log is an empty read, not an error).
 		emitCapture(t, "--type", "note", "--area", "x", "seed the log file")
@@ -363,20 +387,13 @@ func TestRunEmitHandoffWarningNeedsALivePosition(t *testing.T) {
 		t.Cleanup(func() { os.Chmod(logPath, 0o644) })
 
 		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "first position, log unreadable")
-		if !strings.Contains(stderr, noRefsWarning) {
-			t.Errorf("an unreadable log must degrade to the flags-only no-refs warning, got %q", stderr)
-		}
-		// It cannot list the retired positions, so it must not claim any, and the
-		// session-start ground truth is no substitute (a snapshot that never shows a
-		// mid-session position), but the recovery still hangs off this handoff's own id.
-		if strings.Contains(stderr, "Retired by this handoff") || !strings.Contains(stderr, "The log could not be read, so the positions it retired cannot be listed here") {
-			t.Errorf("an unreadable log must say the retired positions cannot be listed, got %q", stderr)
-		}
-		if strings.Contains(stderr, "ground truth") || !strings.Contains(stderr, "`director show <earlier handoff ULID>` prints a `lifecycle:` line") {
-			t.Errorf("an unreadable log must point at director show's lifecycle line, not the ground truth, got %q", stderr)
-		}
-		if !strings.Contains(stderr, "emit it with --refs "+self+" (this handoff)") {
-			t.Errorf("the degraded warning must still name this handoff %s, got %q", self, stderr)
+		lines := stderrLines(stderr)
+		if len(lines) != 3 ||
+			!strings.HasPrefix(lines[0], "ℹ this project's log could not be read (") ||
+			!strings.HasSuffix(lines[0], "); the handoff was appended without checks.") ||
+			lines[1] != "→ "+key+" · "+d ||
+			lines[2] != "handoff "+self+": root" {
+			t.Errorf("stderr = %q, want the notice, the route and the bare root line only", stderr)
 		}
 	})
 }
@@ -409,15 +426,11 @@ func resumeStack(t *testing.T) []string {
 	return stacks[current]
 }
 
-// TestRunEmitImplicitHandoffRecovery proves the recovery the warnings spell out,
-// end to end through the fold. Two parallel sessions leave live positions; a
-// third emits an implicit handoff that retires both. Naming the retired
-// positions in a new handoff is the advice that does NOT work (the implicit mark
-// sits at the implicit handoff and keeps everything older retired, and the
-// implicit handoff itself stays live beside the new one). Naming the IMPLICIT
-// handoff does: it is explicit, retires exactly that handoff, and is newer than
-// the mark, so it is the one resume position.
-func TestRunEmitImplicitHandoffRecovery(t *testing.T) {
+// TestRunEmitRefslessHandoffRetiresNothing proves, end to end through the fold,
+// what the root line states: a ref-less handoff leaves every position live, and
+// the correction path the ceremony gives (a handoff naming the position that was
+// meant to be continued and the new root) retires exactly those two.
+func TestRunEmitRefslessHandoffRetiresNothing(t *testing.T) {
 	// parallelPositions leaves two live positions in a fresh workstream: both
 	// consolidate the same starting handoff, so neither retires the other.
 	parallelPositions := func(t *testing.T) (a, b string) {
@@ -432,111 +445,109 @@ func TestRunEmitImplicitHandoffRecovery(t *testing.T) {
 		return a, b
 	}
 
-	shapes := map[string]func(t *testing.T) (self, stderr string){
-		"ref-less": func(t *testing.T) (string, string) {
-			return emitCapture(t, "--type", "handoff", "--area", "x", "ref-less position")
-		},
-		"refs naming no handoff": func(t *testing.T) (string, string) {
-			note, _ := emitCapture(t, "--type", "note", "--area", "x", "a note, mis-copied as a ref")
-			return emitCapture(t, "--type", "handoff", "--area", "x", "--refs", note, "position with a mis-copied ref")
-		},
-	}
-	for name, implicit := range shapes {
-		t.Run(name+"/recovery names the implicit handoff", func(t *testing.T) {
-			a, b := parallelPositions(t)
-			self, stderr := implicit(t)
+	t.Run("a root leaves both parallel positions live", func(t *testing.T) {
+		a, b := parallelPositions(t)
+		d, key := currentWS(t), currentKey(t)
+		self, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "ref-less position")
 
-			if !strings.Contains(stderr, "Retired by this handoff: "+a+", "+b+" ") {
-				t.Fatalf("the warning must list both retired positions %s, %s, got %q", a, b, stderr)
+		want := "→ " + key + " · " + d + "\nhandoff " + self + ": root; 2 other live position(s) on [" + d + "] stay live\n"
+		if stderr != want {
+			t.Errorf("stderr = %q, want %q", stderr, want)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{a, b, self}) {
+			t.Fatalf("after the root the stack = %v, want all three live [%s %s %s]", got, a, b, self)
+		}
+		// show agrees: nothing retired A or B, so neither has a lifecycle line.
+		for _, kept := range []string{a, b} {
+			shown, _ := captureStreams(t, func() { runShow([]string{kept}) })
+			if strings.Contains(shown, "lifecycle: ") {
+				t.Errorf("show %s = %q, want no lifecycle line for a position still live", kept, shown)
 			}
-			if got := resumeStack(t); !reflect.DeepEqual(got, []string{self}) {
-				t.Fatalf("after the implicit handoff the stack = %v, want only [%s]", got, self)
-			}
-			// The unreadable-log wording leans on this: once the log reads again,
-			// show names the handoff that retired each position.
-			for _, retired := range []string{a, b} {
-				shown, _ := captureStreams(t, func() { runShow([]string{retired}) })
-				if !strings.Contains(shown, "lifecycle: superseded by "+self+"\n") {
-					t.Errorf("show %s = %q, want a lifecycle line naming %s", retired, shown, self)
-				}
-			}
+		}
+	})
 
-			// The recovery the warning gives: a corrected handoff that refs the
-			// implicit one, which retires it and stands alone.
-			corrected, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", self, "corrected handoff folding A and B")
-			if strings.Contains(stderr, "⚠") {
-				t.Errorf("the corrected handoff names a real position and must not warn, got %q", stderr)
-			}
-			if got := resumeStack(t); !reflect.DeepEqual(got, []string{corrected}) {
-				t.Errorf("after the corrected handoff: stack = %v, want exactly [%s]", got, corrected)
-			}
-		})
+	t.Run("the correction path: a handoff naming the position and the root", func(t *testing.T) {
+		a, b := parallelPositions(t)
+		self, _ := emitCapture(t, "--type", "handoff", "--area", "x", "ref-less position that should have continued A")
 
-		// What the old text said to do: re-emit naming the retired positions. It
-		// does not recover: they stay retired, and the implicit handoff is still
-		// live beside the new one.
-		t.Run(name+"/naming the retired positions does not recover", func(t *testing.T) {
-			a, b := parallelPositions(t)
-			self, _ := implicit(t)
-
-			wrong, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", a+","+b, "re-emit naming the retired positions")
-			if got := resumeStack(t); !reflect.DeepEqual(got, []string{self, wrong}) {
-				t.Errorf("stack = %v, want [%s %s]: the retired positions must not come back and the implicit handoff must stay live", got, self, wrong)
+		corrected, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", a+","+self, "corrected: A's whole content, carried over")
+		if strings.Contains(stderr, "⚠") {
+			t.Errorf("the corrected handoff names real positions and must not warn, got %q", stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{b, corrected}) {
+			t.Errorf("after the corrected handoff: stack = %v, want B's untouched position and the corrected one [%s %s]", got, b, corrected)
+		}
+		for _, retired := range []string{a, self} {
+			shown, _ := captureStreams(t, func() { runShow([]string{retired}) })
+			if !strings.Contains(shown, "lifecycle: superseded by "+corrected+"\n") {
+				t.Errorf("show %s = %q, want a lifecycle line naming %s", retired, shown, corrected)
 			}
-		})
-	}
+		}
+	})
+
+	// The shape that used to be a second way to land implicit: refs naming a note
+	// (a mis-copied ULID). It is refused with exit 2 and the two parallel
+	// positions stay exactly as they were.
+	t.Run("refs naming no handoff is refused and both positions survive", func(t *testing.T) {
+		a, b := parallelPositions(t)
+		note, _ := emitCapture(t, "--type", "note", "--area", "x", "a note, mis-copied as a ref")
+
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", note, "position with a mis-copied ref")
+		if code != 2 || !strings.Contains(stderr, "--refs names no handoff in this project's log ("+note+")") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the names-no-handoff refusal naming %s", code, stderr, note)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{a, b}) {
+			t.Errorf("stack = %v, want [%s %s] untouched", got, a, b)
+		}
+	})
 }
 
-// concludedLines picks the note-conclusion confirmations out of emit's stderr
-// (the routing echo and anything else are not its business).
-func concludedLines(stderr string) []string {
+// concludesLines picks the `concludes ...` lines of a concluding note out of
+// emit's stderr (the routing echo is not its business).
+func concludesLines(stderr string) []string {
 	var out []string
 	for _, l := range strings.Split(stderr, "\n") {
-		if strings.HasPrefix(l, "→ note concluded resume point(s) of ") {
+		if strings.HasPrefix(l, "concludes ") {
 			out = append(out, l)
 		}
 	}
 	return out
 }
 
-// TestRunEmitNoteConclusionConfirms locks the write-side confirmation for a note
-// that --conclude's a handoff. The fold concludes such a handoff and every older
-// position of its workstream (a high-water mark), which can reach a sibling
-// session's position the author never saw; emit says which positions the note
-// retired, using the fold's own before/after answer. Notes that conclude
-// nothing stay silent.
-func TestRunEmitNoteConclusionConfirms(t *testing.T) {
-	t.Run("a concluding note names the live position it retired", func(t *testing.T) {
+// TestRunEmitNoteConclusionIsExact locks what --conclude does and says: a note
+// concludes exactly the handoffs it names, so a sibling session's position is
+// never reached by a conclusion it did not name (C7), and the note's second echo
+// line names what it concluded. Notes that conclude nothing print no such line.
+func TestRunEmitNoteConclusionIsExact(t *testing.T) {
+	t.Run("a concluding note names the position it concluded", func(t *testing.T) {
 		emitRepo(t)
+		d, key := currentWS(t), currentKey(t)
 		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
-		_, ws := foldStacks(t)
 
 		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", h, "a note that was not a close-out")
-		want := "→ note concluded resume point(s) of " + ws + ": " + h +
-			"; they no longer surface as resumable. /director:complete does this on purpose; if this note was not a close-out, restore each position with its own handoff" +
-			": --refs naming only that one ULID, its body re-emitted verbatim from director show <ULID>; never one handoff naming several, which would merge separate positions."
-		got := concludedLines(stderr)
-		if len(got) != 1 || got[0] != want {
-			t.Errorf("confirmation lines = %q, want exactly [%q]", got, want)
+		if want := "→ " + key + " · " + d + "\nconcludes " + h + "\n"; stderr != want {
+			t.Errorf("stderr = %q, want exactly %q", stderr, want)
+		}
+		if got := resumeStack(t); len(got) != 0 {
+			t.Errorf("stack = %v, want the position concluded", got)
 		}
 	})
 
-	t.Run("the high-water mark lists every position it retired", func(t *testing.T) {
+	t.Run("concluding the newer of two parallel positions leaves the older live", func(t *testing.T) {
 		emitRepo(t)
 		start, _ := emitCapture(t, "--type", "handoff", "--area", "x", "starting position")
 		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session A position")
 		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session B position")
-		_, ws := foldStacks(t)
 
-		// Naming only the newer one still concludes the older parallel position
-		// (the mark is monotonic), so both are listed even though only b was named.
-		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", b, "concludes the whole stack")
-		got := concludedLines(stderr)
-		if len(got) != 1 || !strings.Contains(got[0], "of "+ws+": "+a+", "+b+";") {
-			t.Fatalf("confirmation lines = %q, want one line listing %s and %s", got, a, b)
+		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", b, "concludes B only")
+		got := concludesLines(stderr)
+		if len(got) != 1 || got[0] != "concludes "+b {
+			t.Fatalf("concludes lines = %q, want exactly [concludes %s]", got, b)
 		}
-		if strings.Contains(got[0], start) {
-			t.Errorf("start %s was already superseded, it must not be listed: %q", start, got)
+		// The old high-water mark retired A as well; a conclusion names what it
+		// retires and nothing else.
+		if stack := resumeStack(t); !reflect.DeepEqual(stack, []string{a}) {
+			t.Errorf("stack = %v, want A's position still live [%s]", stack, a)
 		}
 	})
 
@@ -547,19 +558,21 @@ func TestRunEmitNoteConclusionConfirms(t *testing.T) {
 		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session B position")
 
 		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", a, "concludes A only")
-		got := concludedLines(stderr)
-		if len(got) != 1 || !strings.Contains(got[0], ": "+a+";") || strings.Contains(got[0], b) {
-			t.Errorf("confirmation lines = %q, want one line naming only %s", got, a)
+		if got := concludesLines(stderr); len(got) != 1 || got[0] != "concludes "+a {
+			t.Errorf("concludes lines = %q, want exactly [concludes %s]", got, a)
+		}
+		if stack := resumeStack(t); !reflect.DeepEqual(stack, []string{b}) {
+			t.Errorf("stack = %v, want B's position still live [%s]", stack, b)
 		}
 	})
 
-	t.Run("refs that are not handoffs stay silent", func(t *testing.T) {
+	t.Run("refs that are not handoffs print no concludes line", func(t *testing.T) {
 		emitRepo(t)
 		item, _ := emitCapture(t, "--type", "open-item", "--area", "x", "--risk", "low", "a loose end")
 		dec, _ := emitCapture(t, "--type", "decision", "--area", "x", "--risk", "low", "a decision")
 		note, _ := emitCapture(t, "--type", "note", "--area", "x", "an earlier note")
 		old, _ := emitCapture(t, "--type", "handoff", "--area", "x", "older position")
-		live, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", old, "newer position, supersedes the older")
+		live, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", old, "newer position, replaces the older")
 
 		for name, refs := range map[string]string{
 			"an open-item":         item,
@@ -568,8 +581,8 @@ func TestRunEmitNoteConclusionConfirms(t *testing.T) {
 			"several non-handoffs": item + "," + dec + "," + note,
 		} {
 			_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--refs", refs, "note naming "+name)
-			if got := concludedLines(stderr); len(got) != 0 {
-				t.Errorf("a note naming %s concludes nothing and must be silent, got %q", name, got)
+			if got := concludesLines(stderr); len(got) != 0 {
+				t.Errorf("a note naming %s concludes nothing and must print no concludes line, got %q", name, got)
 			}
 		}
 		// The live position must have survived all of that (silence was not a
@@ -580,49 +593,48 @@ func TestRunEmitNoteConclusionConfirms(t *testing.T) {
 
 		// Concluding it for real prints.
 		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", live, "close-out")
-		if got := concludedLines(stderr); len(got) != 1 {
+		if got := concludesLines(stderr); len(got) != 1 {
 			t.Errorf("concluding the live position must print once, got %q", got)
 		}
 	})
 
-	// The fold sets the conclusion mark on ANY referenced handoff, retired or not,
-	// and the mark retires every older live position: a note naming the retired B
-	// would conclude the live A, a position the author never named. --conclude
-	// must name a LIVE resume point, so emit refuses it before writing.
-	t.Run("a note naming a retired handoff is refused and the older live position survives", func(t *testing.T) {
+	// A conclusion retires exactly the handoff it names, so naming one that is no
+	// longer live retires nothing: it means the listing the author worked from is
+	// stale. --conclude must name a LIVE position, so emit refuses before writing.
+	t.Run("a note naming a retired handoff is refused and the live positions survive", func(t *testing.T) {
 		emitRepo(t)
 		r, _ := emitCapture(t, "--type", "handoff", "--area", "x", "R, the shared starting position")
 		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", r, "A, session A position")
 		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", r, "B, session B position")
-		c, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", b, "C, consolidates B")
+		c, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", b, "C, replaces B")
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{a, c}) {
-			t.Fatalf("setup: stack = %v, want [%s %s] (A and C live, B retired)", got, a, c)
+			t.Fatalf("setup: stack = %v, want [%s %s] (A and C live, B replaced)", got, a, c)
 		}
 
-		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--conclude", b, "names B, which C already retired")
-		if code != 2 || !strings.Contains(stderr, "--conclude id "+b+" is not a live resume point") {
-			t.Errorf("exit = %d, stderr = %q; want 2 and the not-a-live-resume-point refusal naming %s", code, stderr, b)
+		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--conclude", b, "names B, which C already replaced")
+		if code != 2 || !strings.Contains(stderr, "--conclude id "+b+" is not a live position") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the not-a-live-position refusal naming %s", code, stderr, b)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{a, c}) {
 			t.Errorf("after the refused note the stack = %v, want [%s %s] untouched", got, a, c)
 		}
 	})
 
-	t.Run("a refless note and non-note kinds never print", func(t *testing.T) {
+	t.Run("a ref-less note and non-note kinds never print concludes", func(t *testing.T) {
 		emitRepo(t)
 		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "position")
 		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "no refs at all")
-		if got := concludedLines(stderr); len(got) != 0 {
-			t.Errorf("a ref-less note must be silent, got %q", got)
+		if got := concludesLines(stderr); len(got) != 0 {
+			t.Errorf("a ref-less note must print no concludes line, got %q", got)
 		}
 		// An open-item naming a handoff is ordinary cross-linking: only notes conclude.
 		_, stderr = emitCapture(t, "--type", "open-item", "--area", "x", "--risk", "low", "--refs", h, "follow-up about the position")
-		if got := concludedLines(stderr); len(got) != 0 {
-			t.Errorf("an open-item naming a handoff must be silent, got %q", got)
+		if got := concludesLines(stderr); len(got) != 0 {
+			t.Errorf("an open-item naming a handoff must print no concludes line, got %q", got)
 		}
 	})
 
-	t.Run("a note concluding a sibling workstream's position names that workstream", func(t *testing.T) {
+	t.Run("a note concluding a sibling workstream's position leaves this one's alone", func(t *testing.T) {
 		repo := emitRepo(t)
 		mine, _ := emitCapture(t, "--type", "handoff", "--area", "x", "this workstream's position")
 		_, thisWS := foldStacks(t)
@@ -638,23 +650,20 @@ func TestRunEmitNoteConclusionConfirms(t *testing.T) {
 		}
 
 		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", theirs, "concludes the sibling's position from here")
-		got := concludedLines(stderr)
-		if len(got) != 1 || !strings.Contains(got[0], "of "+siblingWS+": "+theirs+";") {
-			t.Fatalf("confirmation lines = %q, want one line naming workstream %s and %s", got, siblingWS, theirs)
+		if got := concludesLines(stderr); len(got) != 1 || got[0] != "concludes "+theirs {
+			t.Fatalf("concludes lines = %q, want exactly [concludes %s]", got, theirs)
 		}
-		if strings.Contains(got[0], thisWS) || strings.Contains(got[0], mine) {
-			t.Errorf("the line must be about the sibling only: %q", got[0])
-		}
-		if !strings.Contains(got[0], "emitted from that workstream's own worktree") {
-			t.Errorf("a sibling's position cannot be restored from here, the line must say so: %q", got[0])
+		stacks, _ := foldStacks(t)
+		if len(stacks[siblingWS]) != 0 {
+			t.Errorf("the sibling's stack = %v, want it concluded", stacks[siblingWS])
 		}
 		// This workstream's own position was not touched.
-		if stacks, _ := foldStacks(t); !reflect.DeepEqual(stacks[thisWS], []string{mine}) {
+		if !reflect.DeepEqual(stacks[thisWS], []string{mine}) {
 			t.Errorf("this workstream's stack = %v, want [%s]", stacks[thisWS], mine)
 		}
 	})
 
-	t.Run("one line per affected workstream", func(t *testing.T) {
+	t.Run("one concludes line lists every position, ascending", func(t *testing.T) {
 		repo := emitRepo(t)
 		mine, _ := emitCapture(t, "--type", "handoff", "--area", "x", "this workstream's position")
 		wtDir := filepath.Join(t.TempDir(), "proj-feature")
@@ -663,32 +672,34 @@ func TestRunEmitNoteConclusionConfirms(t *testing.T) {
 		theirs, _ := emitCapture(t, "--type", "handoff", "--area", "x", "sibling workstream position")
 		t.Chdir(repo)
 
-		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", mine+","+theirs, "concludes both workstreams")
-		if got := concludedLines(stderr); len(got) != 2 {
-			t.Errorf("want one line per affected workstream (2), got %q", got)
+		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", theirs+","+mine, "concludes both workstreams")
+		if got := concludesLines(stderr); len(got) != 1 || got[0] != "concludes "+ulidSorted(mine, theirs) {
+			t.Errorf("concludes lines = %q, want one line listing %s", got, ulidSorted(mine, theirs))
 		}
 	})
 }
 
-// TestRunEmitNoteConclusionRecovery proves the recovery the confirmation line
-// gives, through the fold: a note concludes live positions, and a new handoff
-// whose --refs name a concluded handoff is explicit, newer than the conclusion
-// mark, and so comes back as a live resume point. The advice is one such handoff
-// PER position: one handoff naming several merges separate sessions' positions
-// into one, which is the loss the advice must not walk a session into. For a
-// sibling workstream each handoff has to come from that workstream.
-func TestRunEmitNoteConclusionRecovery(t *testing.T) {
+// TestRunEmitConclusionRestore proves, through the fold, the way back from a
+// stray conclusion: a conclusion retires exactly the positions it names, and a
+// handoff whose --refs name a concluded handoff is newer than the conclusion, so
+// it comes back as a live position. One handoff PER position keeps separate
+// sessions' positions separate. For a sibling workstream each handoff has to come
+// from that workstream.
+func TestRunEmitConclusionRestore(t *testing.T) {
 	t.Run("own workstream, one position", func(t *testing.T) {
 		emitRepo(t)
 		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
-		emitCapture(t, "--type", "note", "--area", "x", "--conclude", h, "stray conclusion")
+		n, _ := emitCapture(t, "--type", "note", "--area", "x", "--conclude", h, "stray conclusion")
 		if got := resumeStack(t); len(got) != 0 {
 			t.Fatalf("setup: the note should have concluded the position, stack = %v", got)
 		}
 
 		restored, stderr := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", h, "restored position")
 		if strings.Contains(stderr, "⚠") {
-			t.Errorf("a handoff naming the concluded position is explicit and must not warn, got %q", stderr)
+			t.Errorf("a handoff naming the concluded position must not warn, got %q", stderr)
+		}
+		if want := "ℹ " + h + " is no longer live (concluded by " + n + "); naming it retires nothing more."; !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{restored}) {
 			t.Errorf("stack after the restoring handoff = %v, want exactly [%s]", got, restored)
@@ -696,52 +707,24 @@ func TestRunEmitNoteConclusionRecovery(t *testing.T) {
 	})
 
 	// Two sessions share a workstream, each with its own live position: hB (older)
-	// and hA. A note concluding hA retires both through the high-water mark.
-	twoPositions := func(t *testing.T) (hB, hA, confirmation string) {
-		t.Helper()
+	// and hA. A note concluding hA retires hA and nothing else.
+	t.Run("two positions: a conclusion keeps the other, and each restores on its own", func(t *testing.T) {
 		emitRepo(t)
 		start, _ := emitCapture(t, "--type", "handoff", "--area", "x", "shared starting position")
-		hB, _ = emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session B position")
-		hA, _ = emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session A position")
+		hB, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session B position")
+		hA, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", start, "session A position")
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{hB, hA}) {
 			t.Fatalf("setup: stack = %v, want [%s %s]", got, hB, hA)
 		}
-		_, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", hA, "concludes A, and B with it")
-		got := concludedLines(stderr)
-		if len(got) != 1 || !strings.Contains(got[0], ": "+hB+", "+hA+";") {
-			t.Fatalf("setup: confirmation = %q, want one line listing %s and %s", got, hB, hA)
-		}
-		if got := resumeStack(t); len(got) != 0 {
-			t.Fatalf("setup: the note should have retired both positions, stack = %v", got)
-		}
-		return hB, hA, got[0]
-	}
-
-	t.Run("two positions: the advice is per-position and following it keeps both", func(t *testing.T) {
-		hB, hA, line := twoPositions(t)
-		if strings.Contains(line, "--refs names") {
-			t.Errorf("the advice must not tell the session to name every ULID in one handoff: %q", line)
-		}
-		for _, want := range []string{"its own handoff", "--refs naming only that one ULID", "director show <ULID>", "never one handoff naming several"} {
-			if !strings.Contains(line, want) {
-				t.Errorf("the advice lost %q: %q", want, line)
-			}
+		emitCapture(t, "--type", "note", "--area", "x", "--conclude", hA, "concludes A only")
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{hB}) {
+			t.Fatalf("the conclusion must retire exactly A, stack = %v, want [%s]", got, hB)
 		}
 
-		// The advice, followed literally: one handoff per position, each --refs
-		// naming only that position.
-		rB, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", hB, "session B position, re-emitted")
+		// One handoff per position, each --refs naming only that position.
 		rA, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", hA, "session A position, re-emitted")
-		if got := resumeStack(t); !reflect.DeepEqual(got, []string{rB, rA}) {
-			t.Errorf("stack after the per-position restore = %v, want two separate positions [%s %s]", got, rB, rA)
-		}
-	})
-
-	t.Run("one handoff naming both merges them, which is what the advice rules out", func(t *testing.T) {
-		hB, hA, _ := twoPositions(t)
-		merged, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", hB+","+hA, "both positions folded into one")
-		if got := resumeStack(t); !reflect.DeepEqual(got, []string{merged}) {
-			t.Errorf("stack after the merging handoff = %v, want the single merged position [%s]", got, merged)
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{hB, rA}) {
+			t.Errorf("stack after restoring A = %v, want two separate positions [%s %s]", got, hB, rA)
 		}
 	})
 
@@ -759,8 +742,13 @@ func TestRunEmitNoteConclusionRecovery(t *testing.T) {
 		}
 
 		// From HERE the handoff belongs to this workstream: it cannot restore the
-		// sibling's position, which is why the line says to emit from there.
-		emitCapture(t, "--type", "handoff", "--area", "x", "--refs", theirs, "emitted from the wrong workstream")
+		// sibling's position, which is why the sibling's own checkout is the place.
+		// emit says so itself, refusing the lone foreign ref before it writes.
+		_, mainWS := foldStacks(t)
+		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", theirs, "emitted from the wrong workstream")
+		if want := "--refs names position(s) of [" + siblingWS + "] (" + theirs + "), not this checkout's default [" + mainWS + "]"; code != 2 || !strings.Contains(stderr, want) {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the foreign-workstream refusal %q", code, stderr, want)
+		}
 		if stacks, _ := foldStacks(t); len(stacks[siblingWS]) != 0 {
 			t.Errorf("a handoff from another workstream must not restore %s, stack = %v", siblingWS, stacks[siblingWS])
 		}
@@ -807,11 +795,10 @@ func emitRefused(t *testing.T, args ...string) (code int, stderr string) {
 }
 
 // TestRunEmitNoteRefsRefuseHandoffs locks the write-site half of the #94 fix: a
-// note's --refs naming a handoff used to CONCLUDE it, and the fold's per-workstream
-// high-water mark then retired every older position of that workstream, a sibling
-// session's included. The shape (a ULID in --refs) was identical to the harmless
-// cross-link, so the write is now refused, nothing appended, and the error points
-// at --conclude.
+// note's --refs naming a handoff CONCLUDES it. The shape (a ULID in --refs) is
+// identical to the harmless cross-link, so the write is refused, nothing
+// appended, and the error leads with the cross-link remedy and then points at
+// --conclude, which retires exactly the positions it names.
 func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 	t.Run("a handoff in a note's refs is refused and the log is untouched", func(t *testing.T) {
 		emitRepo(t)
@@ -822,9 +809,20 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 			if code != 2 {
 				t.Errorf("%s: exit = %d, want 2 (usage)", name, code)
 			}
-			for _, want := range []string{h, "a note's --refs cannot name a handoff", "--conclude", "/director:complete", "cite its ULID in the note's body", "a parallel session's included"} {
+			for _, want := range []string{
+				"a note's --refs cannot name a handoff (" + h + "): on a note, naming a handoff concludes it. ",
+				"To cross-link, drop it from --refs and cite its ULID in the note's body. ",
+				"To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names; conclude only a position you wrote, and ask the human before concluding one another session wrote",
+			} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("%s: stderr lost %q:\n%s", name, want, stderr)
+				}
+			}
+			// The old text called --conclude solely the close-out and said it swept
+			// every older position; the guards prescribe it for a move now.
+			for _, gone := range []string{"solely", "retires every older position", "a parallel session's included"} {
+				if strings.Contains(stderr, gone) {
+					t.Errorf("%s: stderr still carries the old rule %q:\n%s", name, gone, stderr)
 				}
 			}
 			// The harmless remedy must come first: an agent that only wants the
@@ -864,9 +862,8 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		}
 	})
 
-	// Refusal is by KIND, not by whether the position is live: naming a retired
-	// handoff still sets the fold's conclusion mark, which retires every older
-	// live position of its workstream.
+	// Refusal is by KIND, not by whether the position is live: a note naming a
+	// handoff concludes it, live or not, and a stale id is no cross-link.
 	t.Run("a superseded handoff in a note's refs is refused too", func(t *testing.T) {
 		emitRepo(t)
 		old, _ := emitCapture(t, "--type", "handoff", "--area", "x", "older position")
@@ -907,22 +904,17 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		dec, _ := emitCapture(t, "--type", "decision", "--area", "x", "--risk", "low", "a decision")
 		note, _ := emitCapture(t, "--type", "note", "--area", "x", "an earlier note")
 		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
-		unknown, err := id.New()
-		if err != nil {
-			t.Fatalf("id.New: %v", err)
-		}
 
 		for name, ref := range map[string]string{
 			"an open-item":              item,
 			"a decision":                dec,
 			"a note":                    note,
-			"an id the log never saw":   unknown,
-			"several, in one flag":      item + "," + dec + "," + note + "," + unknown,
+			"several, in one flag":      item + "," + dec + "," + note,
 			"a repeated non-handoff id": item + "," + item,
 		} {
 			newID, stderr := emitCapture(t, "--type", "note", "--area", "x", "--refs", ref, "cross-link to "+name)
-			if got := concludedLines(stderr); len(got) != 0 {
-				t.Errorf("a note naming %s concludes nothing and must be silent, got %q", name, got)
+			if got := concludesLines(stderr); len(got) != 0 {
+				t.Errorf("a note naming %s concludes nothing and must print no concludes line, got %q", name, got)
 			}
 			if newID == "" {
 				t.Errorf("a note naming %s must append", name)
@@ -933,7 +925,78 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		}
 	})
 
-	t.Run("an empty log passes: refs name nothing yet", func(t *testing.T) {
+	// C26. An id the log does not hold is refused: a merged log could deliver it
+	// later as a handoff, and the note would then conclude it. The id belongs in
+	// the note's body.
+	t.Run("an id the log never saw is refused and the log is untouched", func(t *testing.T) {
+		emitRepo(t)
+		item, _ := emitCapture(t, "--type", "open-item", "--area", "x", "--risk", "low", "a loose end")
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
+		unknown, err := id.New()
+		if err != nil {
+			t.Fatalf("id.New: %v", err)
+		}
+
+		for name, refs := range map[string]string{
+			"alone":                      unknown,
+			"beside an open-item":        item + "," + unknown,
+			"lowercase, as a typed copy": strings.ToLower(unknown),
+		} {
+			code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", refs, "cites an id, "+name)
+			if code != 2 {
+				t.Errorf("%s: exit = %d, want 2", name, code)
+			}
+			want := "a note's --refs names id(s) this project's log does not hold (" + unknown + "): if such an id later arrives as a handoff (a merged log), this note would conclude it. Cite them in the note's body instead"
+			if !strings.Contains(stderr, want) {
+				t.Errorf("%s: stderr lacks %q:\n%s", name, want, stderr)
+			}
+			if strings.Contains(stderr, item) {
+				t.Errorf("%s: only the unknown id may be named, not the open-item %s:\n%s", name, item, stderr)
+			}
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{h}) {
+			t.Errorf("stack = %v, want [%s] untouched", got, h)
+		}
+	})
+
+	t.Run("several unknown ids are listed ascending", func(t *testing.T) {
+		emitRepo(t)
+		emitCapture(t, "--type", "note", "--area", "x", "seed the log")
+		lo, hi := mintID(t), mintID(t)
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		_, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", hi+","+lo, "cites two ids")
+		if !strings.Contains(stderr, "("+lo+", "+hi+")") {
+			t.Errorf("stderr must list %s then %s:\n%s", lo, hi, stderr)
+		}
+	})
+
+	t.Run("several handoffs are listed ascending, whatever order they were typed in", func(t *testing.T) {
+		emitRepo(t)
+		a, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the first position")
+		b, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the second position")
+		lo, hi := a, b
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		_, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", hi+","+lo, "cites two handoffs")
+		if !strings.Contains(stderr, "a note's --refs cannot name a handoff ("+lo+", "+hi+"): ") {
+			t.Errorf("stderr must list %s then %s:\n%s", lo, hi, stderr)
+		}
+	})
+
+	// The handoff refusal wins when a note names both: it is the destructive one.
+	t.Run("a handoff and an unknown id: the handoff refusal comes first", func(t *testing.T) {
+		emitRepo(t)
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
+		_, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", h+","+mintID(t), "names both")
+		if !strings.Contains(stderr, "a note's --refs cannot name a handoff ("+h+")") || strings.Contains(stderr, "does not hold") {
+			t.Errorf("want the handoff refusal alone, got:\n%s", stderr)
+		}
+	})
+
+	t.Run("an empty log refuses refs: nothing is held yet", func(t *testing.T) {
 		emitRepo(t)
 		unknown, err := id.New()
 		if err != nil {
@@ -942,7 +1005,12 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 		if got := projectLog(t); got != nil {
 			t.Fatalf("setup: the log should not exist yet, got %q", got)
 		}
-		emitCapture(t, "--type", "note", "--area", "x", "--refs", unknown, "first event in the project, citing an id")
+		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", unknown, "first event in the project, citing an id")
+		if code != 2 || !strings.Contains(stderr, "does not hold ("+unknown+")") {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the unknown-id refusal", code, stderr)
+		}
+		// With no refs there is nothing to check, so the first event still lands.
+		emitCapture(t, "--type", "note", "--area", "x", "first event in the project, citing it in the body: "+unknown)
 	})
 
 	t.Run("other kinds are unchanged", func(t *testing.T) {
@@ -956,16 +1024,17 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 	})
 }
 
-// TestRunEmitConclude: --conclude is how a note concludes a handoff. The stored
-// event is the shape --refs <handoff> always stored (no new field, no schema
-// change), so the fold and every old log are untouched.
+// TestRunEmitConclude: --conclude is how a note concludes a handoff, and it
+// concludes exactly the handoffs it names. The stored event is the shape --refs
+// <handoff> always stored (no new field): the fold reads a note's refs naming a
+// handoff as its conclusion.
 func TestRunEmitConclude(t *testing.T) {
-	t.Run("concludes the handoff and stores the legacy refs shape", func(t *testing.T) {
+	t.Run("concludes the handoff and stores the refs shape", func(t *testing.T) {
 		emitRepo(t)
 		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
 		noteID, stderr := emitCapture(t, "--type", "note", "--area", "x", "--conclude", h, "ws complete: PR merged")
-		if got := concludedLines(stderr); len(got) != 1 {
-			t.Errorf("confirmation lines = %q, want one", got)
+		if got := concludesLines(stderr); len(got) != 1 || got[0] != "concludes "+h {
+			t.Errorf("concludes lines = %q, want exactly [concludes %s]", got, h)
 		}
 
 		events, err := func() ([]event.Event, error) {
@@ -984,7 +1053,7 @@ func TestRunEmitConclude(t *testing.T) {
 			Workstream: got.Workstream, Area: "x", Refs: []string{h}, TS: got.TS, Body: "ws complete: PR merged",
 		}
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("stored event = %+v, want the old --refs shape %+v", got, want)
+			t.Errorf("stored event = %+v, want the --refs shape at schema 2 %+v", got, want)
 		}
 		wantLine, err := event.Marshal(want)
 		if err != nil {
@@ -1054,14 +1123,14 @@ func TestRunEmitConclude(t *testing.T) {
 		}
 	})
 
-	// The target must be a handoff the digest still offers as a resume point. A
+	// The target must be a handoff the digest still offers as a position. A
 	// retired one is a stale or mis-copied ULID, or a close-out that already ran,
-	// and the fold's high-water mark would still act on it.
-	t.Run("a target that is not a live resume point is refused", func(t *testing.T) {
+	// and concluding it would record a close-out that closed nothing.
+	t.Run("a target that is not a live position is refused", func(t *testing.T) {
 		emitRepo(t)
 		old, _ := emitCapture(t, "--type", "handoff", "--area", "x", "older position")
-		live, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", old, "newer position, supersedes the older")
-		wantMsg := "is not a live resume point (already concluded or superseded); conclude the NEWEST position from the digest's handoffs, or emit the note without --conclude if this close-out already ran"
+		live, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--refs", old, "newer position, replaces the older")
+		wantMsg := "is not a live position (already concluded or replaced); list live positions with director render, or emit the note without --conclude if this close-out already ran"
 
 		// Superseded.
 		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--conclude", old, "superseded target")
@@ -1126,6 +1195,68 @@ func TestRunEmitConclude(t *testing.T) {
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{h}) {
 			t.Errorf("stack = %v, want the position untouched [%s]", got, h)
+		}
+	})
+}
+
+// TestRunEmitEmptyRefsIsRefused: --refs passed with no id in it (an unset shell
+// variable, `--refs "$POS"`) must fail loudly on every event type, as an empty
+// --conclude and an empty --workstream do. Left alone it stores a root, or a
+// decision that supersedes nothing, and exits 0 with the intent lost. Passing no
+// --refs at all stays valid.
+func TestRunEmitEmptyRefsIsRefused(t *testing.T) {
+	types := map[string][]string{
+		"handoff":   {"--type", "handoff", "--area", "x"},
+		"decision":  {"--type", "decision", "--area", "x", "--risk", "low"},
+		"open-item": {"--type", "open-item", "--area", "x", "--risk", "low"},
+		"note":      {"--type", "note", "--area", "x"},
+	}
+	values := map[string]string{
+		"empty":               "",
+		"a space":             " ",
+		"a comma":             ",",
+		"commas and spaces":   " , ,, ",
+		"a tab and a newline": "\t\n",
+	}
+	for typ, base := range types {
+		for name, value := range values {
+			t.Run(typ+", "+name, func(t *testing.T) {
+				emitRepo(t)
+				emitCapture(t, "--type", "handoff", "--area", "x", "a live position, so the log is not empty")
+				healthBefore := healthLogText(t)
+
+				args := append(append([]string(nil), base...), "--refs", value, "a body")
+				code, stderr := emitRefused(t, args...)
+				if code != 2 {
+					t.Errorf("exit = %d, want 2 (usage)", code)
+				}
+				if want := "emit: --refs needs at least one ULID\n"; stderr != want {
+					t.Errorf("stderr = %q, want %q", stderr, want)
+				}
+				if got := healthLogText(t); got != healthBefore {
+					t.Errorf("a refused emit wrote to the health log:\nbefore: %q\nafter:  %q", healthBefore, got)
+				}
+			})
+		}
+	}
+
+	t.Run("an empty --refs beside a --conclude is refused as well", func(t *testing.T) {
+		emitRepo(t)
+		h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
+		code, stderr := emitRefused(t, "--type", "note", "--area", "x", "--refs", "", "--conclude", h, "ws complete")
+		if code != 2 || stderr != "emit: --refs needs at least one ULID\n" {
+			t.Errorf("exit = %d, stderr = %q; want 2 and the --refs refusal", code, stderr)
+		}
+		if got := resumeStack(t); !reflect.DeepEqual(got, []string{h}) {
+			t.Errorf("stack = %v, want the position untouched [%s]", got, h)
+		}
+	})
+
+	t.Run("no --refs at all is still a root", func(t *testing.T) {
+		emitRepo(t)
+		newID, _ := emitCapture(t, "--type", "handoff", "--area", "x", "new work")
+		if got := storedEvent(t, newID).Refs; len(got) != 0 {
+			t.Errorf("stored refs = %v, want none", got)
 		}
 	})
 }
@@ -1276,7 +1407,7 @@ func TestRunEmitNoteRefsClassifyLikeTheFold(t *testing.T) {
 	store := event.NewStore(hub, ws.RepoKey)
 	// A later NOTE line reusing the handoff's id (a hand-edited log, or one
 	// written before Append's duplicate guard).
-	dup, err := event.Marshal(event.Event{ID: h, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: ws.ID, Area: "x", Body: "reuses the handoff's id"})
+	dup, err := event.Marshal(event.Event{ID: h, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: ws.ID, Area: "x", Body: "reuses the handoff's id"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -1298,7 +1429,7 @@ func TestRunEmitNoteRefsClassifyLikeTheFold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("id.New: %v", err)
 	}
-	folded := render.Fold(append(events, event.Event{ID: probe, SchemaVersion: event.SchemaVersion, Type: event.KindNote, Workstream: ws.ID, Refs: []string{h}, Body: "probe"}))
+	folded := render.Fold(append(events, event.Event{ID: probe, SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: ws.ID, Refs: []string{h}, Body: "probe"}))
 	if r := folded.Retired[h]; r.Verb != render.VerbConcluded {
 		t.Fatalf("premise: fold Retired[%s] = %+v, want concluded", h, r)
 	}
@@ -1312,13 +1443,15 @@ func TestRunEmitNoteRefsClassifyLikeTheFold(t *testing.T) {
 	}
 }
 
-// TestCompleteCommandTemplateIsAcceptedByEmit runs the emit line the embedded
-// /director:complete command tells an agent to run through emit's real flag
-// parsing and gate, with its placeholders filled. If a later edit makes that
-// template something emit refuses (the way a handoff in a note's --refs is),
-// the close-out would break for every harness at once, and only a model would
-// notice. The embedded file is read from its source path: it is the single
-// source the four harness renderings copy.
+// TestCompleteCommandTemplateIsAcceptedByEmit (C22) runs the two note shapes
+// the embedded /director:complete command tells an agent to emit, with and
+// without --conclude, through emit's real flag parsing and gate, with their
+// placeholders filled. If a later edit makes either shape something emit
+// refuses (the way a handoff in a note's --refs is), the close-out would break
+// for every harness at once, and only a model would notice. The embedded file
+// is read from its source path: it is the single source the four harness
+// renderings copy. The without-conclude shape is the first with its
+// --conclude flag taken out ("the same note without --conclude" in the text).
 func TestCompleteCommandTemplateIsAcceptedByEmit(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "internal", "install", "commands", "complete.md"))
 	if err != nil {
@@ -1334,32 +1467,56 @@ func TestCompleteCommandTemplateIsAcceptedByEmit(t *testing.T) {
 	if tmpl == "" {
 		t.Fatal("complete.md has no `director emit --type note ...` template line")
 	}
+	const concludeFlag = " --conclude <those live ULIDs>"
+	if !strings.Contains(tmpl, concludeFlag) || !strings.Contains(tmpl, "--workstream <target>") {
+		t.Fatalf("template %q must name --workstream <target> and%s", tmpl, concludeFlag)
+	}
+	shapes := []struct {
+		name, tmpl string
+		concludes  bool
+	}{
+		{"with --conclude", tmpl, true},
+		{"without --conclude", strings.Replace(tmpl, concludeFlag, "", 1), false},
+	}
 
-	emitRepo(t)
-	h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "the live position")
-	tmpl = strings.NewReplacer("<subsystem>", "x", "<handoff-ulid>", h).Replace(tmpl)
-	fields := strings.Fields(tmpl)
-	if len(fields) < 4 || fields[0] != "director" || fields[1] != "emit" || fields[len(fields)-1] != "-" {
-		t.Fatalf("template %q is not `director emit <flags> -`", tmpl)
-	}
-	if strings.Contains(tmpl, "<") {
-		t.Fatalf("template %q has a placeholder this test does not fill", tmpl)
-	}
+	const target = "closeout-target"
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			emitRepo(t)
+			h, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--workstream", target, "the live position")
+			other, _ := emitCapture(t, "--type", "handoff", "--area", "x", "--workstream", "another-line", "another line's position")
 
-	orig := os.Stdin
-	t.Cleanup(func() { os.Stdin = orig })
-	r, w := mustPipe(t)
-	if _, err := w.WriteString("some-workstream complete: PR #1 merged\n"); err != nil {
-		t.Fatal(err)
-	}
-	w.Close()
-	os.Stdin = r
-	_, stderr := emitCapture(t, fields[2:]...)
-	if got := concludedLines(stderr); len(got) != 1 {
-		t.Errorf("the template must conclude the handoff, confirmation lines = %q", got)
-	}
-	if got := resumeStack(t); len(got) != 0 {
-		t.Errorf("stack = %v, want the position concluded", got)
+			filled := strings.NewReplacer("<subsystem>", "x", "<target>", target, "<those live ULIDs>", h).Replace(sh.tmpl)
+			fields := strings.Fields(filled)
+			if len(fields) < 4 || fields[0] != "director" || fields[1] != "emit" || fields[len(fields)-1] != "-" {
+				t.Fatalf("template %q is not `director emit <flags> -`", filled)
+			}
+			if strings.Contains(filled, "<") {
+				t.Fatalf("template %q has a placeholder this test does not fill", filled)
+			}
+
+			orig := os.Stdin
+			t.Cleanup(func() { os.Stdin = orig })
+			r, w := mustPipe(t)
+			if _, err := w.WriteString(target + " complete: PR #1 merged\n"); err != nil {
+				t.Fatal(err)
+			}
+			w.Close()
+			os.Stdin = r
+			emitCapture(t, fields[2:]...)
+
+			stacks, _ := foldStacks(t)
+			want := []string{h}
+			if sh.concludes {
+				want = nil
+			}
+			if got := stacks[target]; !slices.Equal(got, want) {
+				t.Errorf("[%s] positions after the note = %v, want %v", target, got, want)
+			}
+			if got := stacks["another-line"]; !slices.Equal(got, []string{other}) {
+				t.Errorf("another workstream's position must stay live, got %v", got)
+			}
+		})
 	}
 }
 
