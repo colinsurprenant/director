@@ -340,7 +340,7 @@ The root line and the `replaces nothing live` line state a fact and offer no rec
 **Other text and removals:**
 - **`vetNoteRefs`:**
   - :435 becomes `--conclude id %s is not a live position (already concluded or replaced); list live positions with director render, or emit the note without --conclude if this close-out already ran`.
-  - :449 becomes `a note's --refs cannot name a handoff (%s): on a note, naming a handoff concludes it. To cross-link, drop it from --refs and cite its ULID in the note's body. To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names`. Today's sentence that `--conclude` is "solely the /director:complete close-out" and "retires every older position" goes: the guard texts above prescribe `--conclude` for a move.
+  - :449 becomes `a note's --refs cannot name a handoff (%s): on a note, naming a handoff concludes it. To cross-link, drop it from --refs and cite its ULID in the note's body. To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names; conclude only a position you wrote, and ask the human before concluding one another session wrote`. Today's sentence that `--conclude` is "solely the /director:complete close-out" and "retires every older position" goes: the guard texts above prescribe `--conclude` for a move.
   - **New refusal** (exit 2, log byte-identical), after the handoff check: `a note's --refs names id(s) this project's log does not hold (%s): if such an id later arrives as a handoff (a merged log), this note would conclude it. Cite them in the note's body instead`. Today such a ref passes as an ordinary cross-link (:365-366, :439-444).
   - The comments at :355-374 and :412-417 stop teaching the high-water mark.
 - **Kept:** the `--conclude` merge into refs (:110-115). It is the stored shape of a conclusion.
@@ -752,9 +752,9 @@ Lines not listed stay as they are. Lengths are string measurements of the drafts
   ```
   - `--workstream <name>` puts an event on a named workstream (default: this checkout's). One of several long-running lines in this project? Choose your line's name before your first emit (a short name for what it does) and pass it on every emit: close-out finds a line's items by its name. Continuing another workstream's position repeats that workstream's name.
   ```
-- **:56 → (470 chars):**
+- **:56 → (546 chars):**
   ```
-  `--refs` has side effects. On a decision it supersedes the named decisions, any workstream's. On a handoff it retires exactly the named positions (one workstream's) and nothing else: other sessions' positions stay live, so starting your own workstream beside them is safe. A note's `--refs` may not name a handoff or an id this log does not hold (cite it in the body); `--conclude <ulid,...>` on a note retires exactly those: `/director:complete`, or a deliberate move.
+  `--refs` has side effects. On a decision it supersedes the named decisions, any workstream's. On a handoff it retires exactly the named positions (one workstream's) and nothing else: other sessions' positions stay live, so starting your own workstream beside them is safe. A note's `--refs` may not name a handoff or an id this log does not hold (cite it in the body); `--conclude <ulid,...>` on a note retires exactly those: `/director:complete`, or a deliberate move of a position you wrote (ask the human before concluding another session's).
   ```
 - **:58 → (364 chars):**
   ```
@@ -858,7 +858,7 @@ Replace "Then run `director open-items` (from that directory) and keep the list"
   Three reserved meanings, all load-bearing:
 
   - A `handoff` whose `--refs` names handoff(s) REPLACES exactly those positions and nothing else; all named positions must belong to one workstream, and when that is not this checkout's default the handoff states it with `--workstream <name>` (`emit` refuses otherwise, writing nothing). Name the position(s) you continued plus any handoff you emitted earlier this session on the same line; read each in full first. A position you only started from is cited in the body. Only the first handoff of new work omits `--refs`: a root retires nothing, so other sessions' positions always stay live.
-  - `director emit --type note --conclude <handoff-ulid,...>` CONCLUDES exactly those live positions (they leave the digest, staying in the log): `/director:complete`, or a deliberate move. A note's `--refs` may not name a handoff, or an id the log does not hold: `emit` refuses it and writes nothing, so cite the ULID in the body. Put every flag before the body (or the stdin `-`) and give `--refs`, `--conclude` and `--workstream` once each.
+  - `director emit --type note --conclude <handoff-ulid,...>` CONCLUDES exactly those live positions (they leave the digest, staying in the log): `/director:complete`, or a deliberate move of a position you wrote; ask the human before concluding one another session wrote. A note's `--refs` may not name a handoff, or an id the log does not hold: `emit` refuses it and writes nothing, so cite the ULID in the body. Put every flag before the body (or the stdin `-`) and give `--refs`, `--conclude` and `--workstream` once each.
   ```
   The third bullet, :114-118 (decisions), is unchanged.
 - **New subsection** before "Routing rule" (:126):

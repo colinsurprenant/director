@@ -812,7 +812,7 @@ func TestRunEmitNoteRefsRefuseHandoffs(t *testing.T) {
 			for _, want := range []string{
 				"a note's --refs cannot name a handoff (" + h + "): on a note, naming a handoff concludes it. ",
 				"To cross-link, drop it from --refs and cite its ULID in the note's body. ",
-				"To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names",
+				"To conclude it on purpose (a close-out, or a deliberate move), use --conclude <ULID>: it retires exactly the positions it names; conclude only a position you wrote, and ask the human before concluding one another session wrote",
 			} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("%s: stderr lost %q:\n%s", name, want, stderr)
