@@ -49,7 +49,9 @@ const groundTruthDeliveryCheck = "DELIVERY CHECK (overrides the line above when 
 // newerSchemaLead replaces groundTruthLead when the projection counts n > 0
 // events written by a newer director (schema ≥3): the state below was folded by
 // the nearest rules this build knows, so it is told plainly that it is not
-// authoritative and the human is to upgrade.
+// authoritative and the human is to upgrade. Only a line that still parses is
+// folded; one that does not fails the read before this is reached
+// (docs/architecture/08-crosscutting-concepts.md, "Additive-only schema").
 func newerSchemaLead(n int) string {
 	return fmt.Sprintf("⚠ This log holds %d event(s) written by a newer director (schema ≥3): the state below is an approximation, not authoritative; tell the human to upgrade director.\n", n)
 }
@@ -562,6 +564,9 @@ func resumeChoice(defaultWS string, proj render.Projection) string {
 	case 0:
 		return ""
 	case 1:
+		// The name comes from the log, and a schema-1 name is unchecked: a line
+		// break in it must not forge a line of the injection (render.NoControl).
+		onlyWS = render.NoControl(onlyWS)
 		flag := ""
 		if onlyWS != defaultWS {
 			flag = " `--workstream " + onlyWS + "`"

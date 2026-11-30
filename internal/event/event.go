@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"unicode"
 
 	"github.com/colinsurprenant/director/internal/id"
 )
@@ -102,7 +103,12 @@ const EraNewer = 3
 // event: 1 when schema_version is at most 1 (an absent field decodes to 0),
 // 2 when it is exactly 2, and EraNewer for 3 or more. Newer events fold by the
 // era-2 rules and are counted, so a log written by a future binary degrades to
-// the nearest rules this one knows instead of being misread as schema 1.
+// the nearest rules this one knows instead of being misread as schema 1. That
+// holds only for a line that still parses: a later schema may add fields but
+// must never change the type of an existing one, and schema_version stays a JSON
+// integer. A line that breaks this fails the read of the whole log (scan in
+// store.go) and is not skipped. See "Additive-only schema" in
+// docs/architecture/08-crosscutting-concepts.md.
 func Era(e Event) int {
 	switch {
 	case e.SchemaVersion <= SchemaV1:
@@ -141,6 +147,14 @@ func ValidWorkstreamName(name string) bool {
 	return workstreamName.MatchString(name) && name != "." && name != ".."
 }
 
+// IsControlRune reports whether r is a control or line-breaking character: any
+// rune unicode.IsControl accepts (tab, the C0 and C1 ranges, DEL) plus the
+// Unicode line and paragraph separators U+2028 and U+2029. Validate refuses an
+// area holding one; the renderers turn one into a space, by the same definition.
+func IsControlRune(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+}
+
 // Validate enforces the structural invariants of an event. It rejects unknown
 // kinds, tags applied to the wrong kind, and malformed ULIDs — the contract the
 // only-sanctioned writer (§4.1) upholds before any line reaches the log. Only
@@ -164,6 +178,14 @@ func (e Event) Validate() error {
 	}
 	if len(e.Body) > MaxBodyBytes {
 		return fmt.Errorf("event: body is %d bytes, exceeds the %d-byte cap", len(e.Body), MaxBodyBytes)
+	}
+	// The area is printed in brackets on the digest's decision lines, which every
+	// later session is handed; a line break or control character would let it
+	// forge whole lines there.
+	for _, r := range e.Area {
+		if IsControlRune(r) {
+			return fmt.Errorf("event: area contains control or line-break characters")
+		}
 	}
 
 	switch e.Type {

@@ -41,9 +41,11 @@ type ResumeHandoffState struct {
 // the live semantic sections of Digest, but carries complete event records.
 //
 // NewerSchemaEvents counts the events a newer director wrote, which this build
-// folded by the nearest rules it knows (Projection.NewerSchema). It is omitted
-// when zero, so the envelope of every log this build fully understands is
-// unchanged, and the envelope's schema_version stays 1 (the field is additive).
+// folded by the nearest rules it knows (Projection.NewerSchema). A line that no
+// longer parses fails the read instead (docs/architecture/08-crosscutting-concepts.md,
+// "Additive-only schema"). It is omitted when zero, so the envelope of every log
+// this build fully understands is unchanged, and the envelope's schema_version
+// stays 1 (the field is additive).
 type JSONProjection struct {
 	SchemaVersion     int                  `json:"schema_version"`
 	Project           string               `json:"project"`

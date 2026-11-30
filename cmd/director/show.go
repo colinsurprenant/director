@@ -102,13 +102,13 @@ func formatEvent(ev event.Event, retirement render.Retirement) string {
 		fmt.Fprintf(&b, " [status:%s]", ev.Status)
 	}
 	if ev.Area != "" {
-		fmt.Fprintf(&b, " [%s]", ev.Area)
+		fmt.Fprintf(&b, " [%s]", render.NoControl(ev.Area))
 	}
 	if ev.Risk != "" {
 		fmt.Fprintf(&b, " [risk:%s]", ev.Risk)
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "workstream: %s\n", ev.Workstream)
+	fmt.Fprintf(&b, "workstream: %s\n", render.NoControl(ev.Workstream))
 	if ev.TS != "" {
 		fmt.Fprintf(&b, "ts: %s\n", ev.TS)
 	}

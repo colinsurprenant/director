@@ -98,7 +98,7 @@ func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
 		for _, ws := range sortedKeys(proj.ResumeHandoffs) {
 			stack := proj.ResumeHandoffs[ws]
 			for _, h := range stack {
-				fmt.Fprintf(b, "- %s[%s] %s\n", dateTag(h.TS), ws, oneLine(h.Body))
+				fmt.Fprintf(b, "- %s[%s] %s\n", dateTag(h.TS), NoControl(ws), oneLine(h.Body))
 			}
 			// A stack deeper than one means several positions of this
 			// workstream are live at once; the human reading the brief should
@@ -162,7 +162,7 @@ func staleLine(proj Projection, events []event.Event) string {
 			stale = true
 		}
 		if stale {
-			names = append(names, "["+ws+"]")
+			names = append(names, "["+NoControl(ws)+"]")
 		}
 	}
 	if k == 0 {

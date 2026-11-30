@@ -166,8 +166,11 @@ line and the JSON lifecycle agree.
   on the table above being closed for the version it checked.
 
 `newer_schema_events` is such an optional field. The render envelope carries it only when the
-log holds events stamped with a schema version this build does not know (3 or later), which it
-folds by the nearest rules it has. Its value is the count of those events; it is omitted when
+log holds events stamped with a schema version this build does not know (3 or later) and that
+still parse, which it folds by the nearest rules it has. A line that does not parse (a known
+field of another type, a `schema_version` that is not a JSON integer) fails the read of the whole
+log instead, so no envelope is made; a later schema may add fields and never changes the type of
+an existing one ("Additive-only schema", docs/architecture/08-crosscutting-concepts.md). Its value is the count of those events; it is omitted when
 zero (`omitempty`), so the envelope of every log this build fully understands is unchanged and
 `schema_version` stays 1. A consumer that sees it should treat the projection as approximate: a
 rule only the newer director has may be missing from it. The show envelope has no such field.

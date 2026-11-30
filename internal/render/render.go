@@ -117,9 +117,11 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 
 	fmt.Fprintf(&b, "# director render — %s\n", repoKey)
 	// A log written by a newer director folds by the nearest rules this build
-	// knows, so the view may be missing a rule only that binary has. Said right
-	// under the heading, and only when there is something to say: a log with no
-	// such event gets no such line.
+	// knows, so the view may be missing a rule only that binary has. That holds
+	// for a line that still parses; one that does not fails the read before it
+	// gets here (docs/architecture/08-crosscutting-concepts.md, "Additive-only
+	// schema"). Said right under the heading, and only when there is something
+	// to say: a log with no such event gets no such line.
 	if proj.NewerSchema > 0 {
 		fmt.Fprintf(&b, "⚠ %d event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n", proj.NewerSchema)
 	}
@@ -145,7 +147,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 		for _, ws := range sortedKeys(proj.ResumeHandoffs) {
 			stack := proj.ResumeHandoffs[ws]
 			for _, h := range stack {
-				fmt.Fprintf(&b, "- %s %s[%s] %s\n", h.ID, dateTag(h.TS), ws, headline(h.Body, handoffBodyRunes))
+				fmt.Fprintf(&b, "- %s %s[%s] %s\n", h.ID, dateTag(h.TS), NoControl(ws), headline(h.Body, handoffBodyRunes))
 			}
 			// Named only in the >1 state, so a one-position digest is unchanged:
 			// repeated [ws] lines otherwise read as a duplicate render rather
@@ -371,5 +373,23 @@ func areaTag(area string) string {
 	if area == "" {
 		return ""
 	}
-	return "[" + area + "] "
+	return "[" + NoControl(area) + "] "
+}
+
+// NoControl turns each control or line-breaking rune of s (event.IsControlRune)
+// into a single space and changes nothing else: no trimming, no collapsing. It
+// is what a tag taken from a stored event goes through before it is printed, so
+// an area or a schema-1 workstream name written by another tool cannot forge a
+// line of the digest. Unlike oneLine it leaves surrounding whitespace alone,
+// because emit stores --area untrimmed and a rendered line must not change.
+func NoControl(s string) string {
+	if strings.IndexFunc(s, event.IsControlRune) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if event.IsControlRune(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }

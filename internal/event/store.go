@@ -115,15 +115,23 @@ func (s *Store) Append(ev Event) error {
 	if err != nil {
 		return fmt.Errorf("store: open log %s: %w", s.Path(), err)
 	}
-	defer f.Close()
 
+	// Some file systems (network mounts, quota) report a failed write only at
+	// close, so a Close error is an append error: only a nil return means the
+	// event is in the log. On the failure paths Close still runs, and the first
+	// error is the one returned.
 	if _, err := f.Write(framed); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("store: append to log %s: %w", s.Path(), err)
 	}
 	if s.Fsync {
 		if err := f.Sync(); err != nil {
+			_ = f.Close()
 			return fmt.Errorf("store: fsync log %s: %w", s.Path(), err)
 		}
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("store: append to log %s: close: %w", s.Path(), err)
 	}
 	return nil
 }

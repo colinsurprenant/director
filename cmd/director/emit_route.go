@@ -103,7 +103,7 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 	if len(names) > 1 {
 		groups := make([]string, 0, len(names))
 		for _, ws := range names {
-			groups = append(groups, fmt.Sprintf("[%s] %s", ws, ulidList(byWorkstream[ws])))
+			groups = append(groups, fmt.Sprintf("[%s] %s", render.NoControl(ws), ulidList(byWorkstream[ws])))
 		}
 		return "", 2, fmt.Errorf("refused, nothing written: --refs names positions of several workstreams (%s); a handoff replaces positions of one workstream only.\n"+
 			"- A position you only started from is not replaced: drop it from --refs and cite its ULID in the body. Keep the refs of the workstream this handoff continues, with --workstream <that name> unless it is [%s].\n"+
@@ -113,6 +113,9 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 
 	l := names[0]
 	positions := ulidList(byWorkstream[l])
+	// lp is l as the messages print it: a schema-1 name from the log is unchecked,
+	// and a line break in it must not forge a line of emit's output.
+	lp := render.NoControl(l)
 	switch {
 	case w != "" && w != l:
 		live := "none"
@@ -126,12 +129,12 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 		return "", 2, fmt.Errorf("refused, nothing written: --refs names position(s) of [%s] (%s), but --workstream is [%s]; a handoff replaces positions only on their own workstream.\n"+
 			"- If you meant a position of [%s], fix --refs. Live on [%s]: %s.\n"+
 			"- To move this work to [%s]: read each position in full (director show <ULID>), emit this body without --refs (--workstream %s), then: director emit --type note --workstream %s --conclude <their live ULIDs> -",
-			l, positions, w, w, w, live, w, w, w)
+			lp, positions, w, w, w, live, w, w, w)
 	case w == "" && l != d:
 		return "", 2, fmt.Errorf("refused, nothing written: --refs names position(s) of [%s] (%s), not this checkout's default [%s].\n"+
 			"- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then starts new work on [%s] (or --workstream <name>).\n"+
 			"- If this handoff replaces them: read each in full first (director show <ULID>), then re-run with --workstream %s.",
-			l, positions, d, d, l)
+			lp, positions, d, d, lp)
 	}
 	return l, 0, nil
 }

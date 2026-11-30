@@ -134,7 +134,7 @@ The maintainer cut this release to the core of the design on 2026-11-26. **This 
 **Era** (pure function of one event, new `event.Era(e) int`):
 - era 1 when `schema_version ≤ 1` (absent decodes to 0);
 - era 2 when it equals 2;
-- "newer" when it is 3 or more. Newer events fold by era-2 rules and are counted (§3.4).
+- "newer" when it is 3 or more. Newer events fold by era-2 rules and are counted (§3.4). That holds only for a line that still parses: a later schema may add fields, it must never change the type of an existing field, and `schema_version` stays a JSON integer. A line that breaks this fails the read loudly and is not skipped ("Additive-only schema", docs/architecture/08-crosscutting-concepts.md).
 
 **Validate** (event.go:87-173):
 - The `:88-90` check becomes: the version must be 1 or 2. Append only ever validates (store.go:63-65), and reads never validate (event.go:181-189, store.go:226).
