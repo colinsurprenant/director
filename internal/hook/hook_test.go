@@ -338,7 +338,7 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"decision refs reach any workstream":                 "supersedes the named decisions, any workstream's",
 		"a handoff retires exactly the positions it names":   "On a handoff it retires exactly the named positions (one workstream's) and nothing else",
 		"other sessions' positions stay live":                "other sessions' positions stay live, so starting your own workstream beside them is safe",
-		"new work omits refs":                                "New work omits `--refs`.",
+		"new work omits refs":                                "Only the first handoff of new work omits `--refs`.",
 		"each position read in full first":                   "each read in full first (`director show`)",
 		"your next handoff replaces your own previous one":   "your next handoff replaces your own previous one",
 		"a position only started from is cited, not named":   "A position you only started from is not replaced: cite its ULID in the body.",
@@ -635,9 +635,7 @@ func TestSessionStartHasNoCloseOutNudge(t *testing.T) {
 // TestSessionStartConcurrencyCheckFailsOpen: the concurrent-session check is
 // advisory — a broken fleet surface (here, <hub>/fleet existing as a regular FILE
 // so every dir op on it fails) must cost the session only that hint, never its
-// Ground Truth. The failure lands in health/ instead. (It carried the same
-// guarantee for the close-out nudge, which is gone; the fleet read that feeds the
-// concurrency note is what is left to fail.)
+// Ground Truth. The failure lands in health/ instead.
 func TestSessionStartConcurrencyCheckFailsOpen(t *testing.T) {
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "main")
@@ -696,7 +694,7 @@ func TestEmitGuardBlocksDecisionWithoutEmit(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &env); err != nil {
 		t.Fatalf("unmarshal block output: %v\n%s", err, got)
 	}
-	const wantRefs = "A handoff's `--refs` names exactly the position(s) it replaces, each read in full first; new work omits it and may name its workstream with `--workstream <name>`."
+	const wantRefs = "A handoff's `--refs` names exactly the position(s) it replaces, each read in full first; only the first handoff of new work omits it, and new work may name its workstream with `--workstream <name>`."
 	if !strings.Contains(env.Reason, wantRefs) {
 		t.Errorf("block reason should carry the handoff's --refs contract %q, got %q", wantRefs, env.Reason)
 	}
@@ -2745,7 +2743,7 @@ func TestSessionStartResumeChoiceStacksParallelPositions(t *testing.T) {
 	}
 	ctx := injectedContext(t, out.String())
 
-	wantSeveral := "## Resume choice\n2 live positions on 1 workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [" + ws.ID + "]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n"
+	wantSeveral := "## Resume choice\n2 live positions on 1 workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [" + ws.ID + "]. Several under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continue; if one looks covered by a later one, tell the human. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n"
 	if !strings.HasSuffix(ctx, wantSeveral) {
 		t.Errorf("injection should end with the several-position resume choice %q:\n%s", wantSeveral, ctx)
 	}
@@ -2859,7 +2857,7 @@ func TestSessionStartResumeChoice(t *testing.T) {
 		handoff(t, store, ws.ID, shared) // two parallel positions on the default
 		handoff(t, store, ws.ID, shared)
 		handoff(t, store, "billing-line")
-		want := "## Resume choice\n3 live positions on 2 workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [" + ws.ID + "]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n"
+		want := "## Resume choice\n3 live positions on 2 workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [" + ws.ID + "]. Several under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continue; if one looks covered by a later one, tell the human. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n"
 		if got := choice(start(t, hub, repo)); got != want {
 			t.Errorf("choice block = %q, want %q", got, want)
 		}
@@ -2991,7 +2989,7 @@ func TestSessionStartConcurrentSessionNote(t *testing.T) {
 	if !strings.Contains(ctxB, "· ⚠ 1 other live session(s) on this checkout") {
 		t.Errorf("second session's banner should carry the ⚠ concurrency marker:\n%.2000s", ctxB)
 	}
-	if want := "## Other sessions\n1 other session(s) are mid-turn in this checkout: uncommitted changes here may be theirs.\n"; !strings.Contains(ctxB, want) {
+	if want := "## Other sessions\n1 other session(s) were active in this checkout in the last 4 hours (mid-turn, or a subagent of theirs): uncommitted changes here may be theirs.\n"; !strings.Contains(ctxB, want) {
 		t.Errorf("second session should get the model-facing concurrency note %q:\n%.2000s", want, ctxB)
 	}
 	for _, gone := range []string{"## Concurrent sessions", "may be a sibling's position", "separate worktree"} {

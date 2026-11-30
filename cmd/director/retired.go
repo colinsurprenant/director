@@ -15,8 +15,9 @@ import (
 // it hands its arguments to brief. All four are removed one release later.
 
 // runStatusAlias is `director status`: it says it is deprecated on stderr, then
-// behaves exactly as `director brief` with the same arguments, so scripts that
-// parse its stdout or its exit code keep getting a view of the same projects.
+// behaves exactly as `director brief` with the same arguments. It prints brief's
+// view, not the old status lines, and exits with brief's exit code, so a script
+// that parsed the old output or relied on its exit code must read brief's.
 func runStatusAlias(args []string) int {
 	fmt.Fprintln(os.Stderr, "director status is deprecated and now runs director brief (per project: director render)")
 	return runBrief(args)

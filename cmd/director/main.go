@@ -111,6 +111,7 @@ usage: director <command> [flags] [args]
 
 write path (model-emitted):
   emit        append a semantic event (decision|open-item|handoff|note)
+              (--workstream <name>: the event's workstream; default this checkout's)
   resolve     close an open-item by its ULID
   promote     fold decisions' rationale into a slow-layer doc:
               promote <ulid>... --to <doc> (a doc pointer stays in the digest)

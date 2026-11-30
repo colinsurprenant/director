@@ -53,11 +53,11 @@ func readLog(t *testing.T) []event.Event {
 	return events
 }
 
-// TestEmitEchoShapes pins exactly what emit prints for each shape the order of
-// the cutover names: stdout is the bare ULID and nothing else, line 1 of stderr
-// is the route, and a handoff (or a concluding note) adds its second line. A
-// handoff with refs, a handoff without, a handoff beside other live positions, a
-// handoff on a named workstream, and a concluding note.
+// TestEmitEchoShapes pins exactly what emit prints for each shape below: stdout
+// is the bare ULID and nothing else, line 1 of stderr is the route, and a
+// handoff (or a concluding note) adds its second line. A handoff with refs, a
+// handoff without, a handoff beside other live positions, a handoff on a named
+// workstream, and a concluding note.
 func TestEmitEchoShapes(t *testing.T) {
 	t.Run("a handoff with refs says what it replaces (C1)", func(t *testing.T) {
 		emitRepo(t)
@@ -272,7 +272,7 @@ func TestEmitHandoffReport(t *testing.T) {
 
 		stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "continuing, one ref stale")
 		newID := strings.TrimSuffix(stdout, "\n")
-		want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.\n" +
+		want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read.\n" +
 			"→ " + key + " · " + d + "\n" +
 			"handoff " + newID + ": replaces " + p + "\n"
 		if stderr != want {
@@ -612,7 +612,7 @@ func TestEmitHandoffClockSkew(t *testing.T) {
 		}
 	})
 
-	// The scenario the warning used to get wrong: a handoff written while the clock
+	// The scenario the warning must get right: a handoff written while the clock
 	// ran ahead, the clock corrected, the handoff concluded by a note, and then a new
 	// handoff names it. The new id sorts below the old one, so this handoff does not
 	// retire it, but it is NOT live: the warning may not say it is.
@@ -743,7 +743,7 @@ func TestEmitReportIsHealthLogged(t *testing.T) {
 	}
 	want := []string{
 		"ℹ " + p + " was already replaced by " + q + ", which is live in the log as read; naming it retires nothing more." + tail(stale),
-		"ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing." + tail(stale),
+		"ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read." + tail(stale),
 	}
 	if !reflect.DeepEqual(details, want) {
 		t.Errorf("health details = %q, want %q", details, want)
@@ -789,7 +789,7 @@ func TestEmitHealthWriteFailureIsSilent(t *testing.T) {
 	unknown := mintID(t)
 	stdout, stderr := emitOut(t, "--type", "handoff", "--area", "x", "--refs", p+","+unknown, "one ref stale")
 	newID := strings.TrimSuffix(stdout, "\n")
-	want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.\n" +
+	want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read.\n" +
 		"→ " + key + " · " + d + "\n" +
 		"handoff " + newID + ": replaces " + p + "\n"
 	if stderr != want {
@@ -965,7 +965,7 @@ func TestReportHelpersAgreeWithTheFold(t *testing.T) {
 var (
 	reportReplacedLive = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) was already replaced by ([0-9A-Z]{26}), which is live in the log as read; naming it retires nothing more\.$`)
 	reportNoLongerLive = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) is no longer live \((\w+) by ([0-9A-Z]{26})\); naming it retires nothing more\.$`)
-	reportUnresolved   = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) is not in this project's log; in --refs it is an unresolved cross-link and retires nothing\.$`)
+	reportUnresolved   = regexp.MustCompile(`^ℹ ([0-9A-Z]{26}) is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read\.$`)
 	echoReplaces       = regexp.MustCompile(`^handoff ([0-9A-Z]{26}): replaces ([0-9A-Z]{26}(?:, [0-9A-Z]{26})*)$`)
 	echoReplacesNone   = regexp.MustCompile(`^handoff ([0-9A-Z]{26}): replaces nothing live(?:; (\d+) other live position\(s\) on \[(.+)\] stay live)?$`)
 	echoRoot           = regexp.MustCompile(`^handoff ([0-9A-Z]{26}): root(?:; (\d+) other live position\(s\) on \[(.+)\] stay live)?$`)
@@ -1259,7 +1259,7 @@ func TestEmitReportsNothingAboutAnEventThatIsNotWritten(t *testing.T) {
 		// The report is true of the log as read whether or not the append lands, so
 		// it is printed; the echo is not, and neither is any health record.
 		lines := stderrLines(stderr)
-		wantReport := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing."
+		wantReport := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read."
 		if len(lines) != 2 || lines[0] != wantReport || !strings.HasPrefix(lines[1], "emit: store: ") || strings.Count(lines[1], "emit:") != 1 {
 			t.Errorf("stderr = %q, want the report line and then the append error under one `emit:` prefix", stderr)
 		}

@@ -16,8 +16,8 @@ import (
 // that render, show and brief all build from it counts them. The target, the
 // store and the fold are the ones runRender uses (projectTarget, event.NewStore
 // ReadAll, render.Fold). The digest line and the JSON field that surface the
-// count belong to a later work order, so this asserts at the projection level,
-// and that the CLI still reads the log whole.
+// count are TestC17bRenderSurfacesNewerSchema's (readverbs_test.go), so this
+// asserts at the projection level, and that the CLI still reads the log whole.
 func TestC17aNewerSchemaCountedFromTempHubLog(t *testing.T) {
 	hub := t.TempDir()
 	t.Setenv("DIRECTOR_HUB", hub)

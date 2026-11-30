@@ -66,7 +66,7 @@ const emitProtocol = "## Director protocol\n" +
 	"You coordinate with other sessions only through the LOG (digested below), written only via the `director` CLI, never by editing a log file. Emit in the turn a fact arises: state not written during a turn is lost on compaction. An emit records a fact; it commits you to nothing and needs no approval.\n" +
 	"- a decision you make: `director emit --type decision --area <area> - <<'DIRECTOR_EOF'` + what + why\n" +
 	"- a loop you defer: `director emit --type open-item --area <area> --risk <low|escalate> - <<'DIRECTOR_EOF'` + the loop\n" +
-	"- each natural boundary of work that will resume: `director emit --type handoff --area <area> --refs <position-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends. `--refs` names exactly the position(s) this handoff replaces, each read in full first (`director show`); your next handoff replaces your own previous one. A position you only started from is not replaced: cite its ULID in the body. New work omits `--refs`. Starting a task needs no event.\n" +
+	"- each natural boundary of work that will resume: `director emit --type handoff --area <area> --refs <position-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends. `--refs` names exactly the position(s) this handoff replaces, each read in full first (`director show`); your next handoff replaces your own previous one. A position you only started from is not replaced: cite its ULID in the body. Only the first handoff of new work omits `--refs`. Starting a task needs no event.\n" +
 	"- `--workstream <name>` puts an event on a named workstream (default: this checkout's). One of several long-running lines in this project? Choose your line's name before your first emit (a short name for what it does) and pass it on every emit: close-out finds a line's items by its name. Continuing another workstream's position repeats that workstream's name.\n" +
 	"- an open-item you finished: `director resolve <ulid>` (there is no reopen)\n" +
 	"The body is one line on stdin between the heredoc markers, never a double-quoted argument, never inside $( ), never drafted in a file first: terse, headline plus pointer (ULID, path, PR); a handoff's four parts joined with ` · `. Run an emit beside your next independent tool call rather than in a message of its own, several facts as parallel emits in one message; when no call is left, emit anyway as the turn's last call, since an extra message beats a lost fact. Never run it beside a call that removes the checkout or ends the session.\n" +
@@ -536,7 +536,7 @@ func startupBanner(workstreamID string, proj render.Projection, siblings int) st
 // gates (§ non-goals: not a methodology).
 func concurrencyNote(siblings int) string {
 	return fmt.Sprintf("## Other sessions\n"+
-		"%d other session(s) are mid-turn in this checkout: uncommitted changes here may be theirs.\n", siblings)
+		"%d other session(s) were active in this checkout in the last 4 hours (mid-turn, or a subagent of theirs): uncommitted changes here may be theirs.\n", siblings)
 }
 
 // resumeChoice is the routing block under the digest. It counts the project's
@@ -578,7 +578,7 @@ func resumeChoice(defaultWS string, proj render.Projection) string {
 		return fmt.Sprintf("## Resume choice\nOne live position: [%s] %s. To continue it, read it in full (`director show %s`) and pass `--refs %s`%s. Other work starts its own workstream (`--workstream <name>` on every emit; default [%s]); a handoff retires only what `--refs` names, so this position stays live.\n",
 			render.NoControl(onlyWS), onlyID, onlyID, onlyID, flag, render.NoControl(defaultWS))
 	}
-	return fmt.Sprintf("## Resume choice\n%d live positions on %d workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [%s]. Several under one name are parallel sessions: replace only what you continue. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n",
+	return fmt.Sprintf("## Resume choice\n%d live positions on %d workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [%s]. Several under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continue; if one looks covered by a later one, tell the human. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n",
 		positions, workstreams, render.NoControl(defaultWS))
 }
 

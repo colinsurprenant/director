@@ -691,15 +691,15 @@ func (f muteFixture) archivedParent(t *testing.T, sid string) {
 	}
 }
 
-// TestSubagentToolCallRecreatesTheParentRow is the review's scenario, on each
-// harness whose subagent carries the parent's session_id: session A starts and
-// stops (row archived), a PostToolUse with A's session_id and an agent_id
-// arrives, then session B starts in the same checkout and gets the "Other
-// sessions" note. Without the subagent's call B gets no note. The call itself
-// prints nothing, counts nothing and leaves no nudge marker and no health line:
-// the row is the only thing it writes.
+// TestSubagentToolCallRecreatesTheParentRow, on each harness whose subagent
+// carries the parent's session_id: session A starts and stops (row archived), a
+// PostToolUse with A's session_id and an agent_id arrives, then session B
+// starts in the same checkout and gets the "Other sessions" note. Without the
+// subagent's call B gets no note. The call itself prints nothing, counts
+// nothing and leaves no nudge marker and no health line: the row is the only
+// thing it writes.
 func TestSubagentToolCallRecreatesTheParentRow(t *testing.T) {
-	const note = "## Other sessions\n1 other session(s) are mid-turn in this checkout"
+	const note = "## Other sessions\n1 other session(s) were active in this checkout in the last 4 hours (mid-turn, or a subagent of theirs)"
 	for _, c := range []struct {
 		name       string
 		transcript string

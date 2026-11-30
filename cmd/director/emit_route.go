@@ -91,7 +91,7 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 		}
 	}
 	if len(byWorkstream) == 0 {
-		return "", 2, fmt.Errorf("refused, nothing written: --refs names no handoff in this project's log (%s). New work omits --refs and cites those ULIDs in the body.", ulidList(refs))
+		return "", 2, fmt.Errorf("refused, nothing written: --refs names no handoff in this project's log (%s). If you meant a position, fix --refs; only the first handoff of new work omits --refs, citing those ULIDs in the body.", ulidList(refs))
 	}
 
 	names := make([]string, 0, len(byWorkstream))

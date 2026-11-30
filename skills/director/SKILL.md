@@ -87,7 +87,7 @@ the body.
 
 Three reserved meanings, all load-bearing:
 
-- A `handoff` whose `--refs` names handoff(s) REPLACES exactly those positions and nothing else; all named positions must belong to one workstream, and when that is not this checkout's default the handoff states it with `--workstream <name>` (`emit` refuses otherwise, writing nothing). Name the position(s) you continued plus any handoff you emitted earlier this session on the same line; read each in full first. A position you only started from is cited in the body. New work omits `--refs`: a root retires nothing, so other sessions' positions always stay live.
+- A `handoff` whose `--refs` names handoff(s) REPLACES exactly those positions and nothing else; all named positions must belong to one workstream, and when that is not this checkout's default the handoff states it with `--workstream <name>` (`emit` refuses otherwise, writing nothing). Name the position(s) you continued plus any handoff you emitted earlier this session on the same line; read each in full first. A position you only started from is cited in the body. Only the first handoff of new work omits `--refs`: a root retires nothing, so other sessions' positions always stay live.
 - `director emit --type note --conclude <handoff-ulid,...>` CONCLUDES exactly those live positions (they leave the digest, staying in the log): `/director:complete`, or a deliberate move. A note's `--refs` may not name a handoff, or an id the log does not hold: `emit` refuses it and writes nothing, so cite the ULID in the body. Put every flag before the body (or the stdin `-`) and give `--refs`, `--conclude` and `--workstream` once each.
 - A `decision` whose `--refs` names **decision(s)** SUPERSEDES them: they leave the digest's active
   decisions, staying in the log. There is no status, workstream, or ordering check: any decision's
@@ -97,10 +97,10 @@ Three reserved meanings, all load-bearing:
 
 Refs you pass to `emit` never retire an open-item; only `resolve` does, by writing a closed
 open-item marker whose refs name its targets. A `note`'s or an `open-item`'s refs to a decision
-do not supersede it. When your injected state shows several positions under one workstream, they are parallel sessions' positions: replace only the one(s) you continued.
+do not supersede it. When your injected state shows several positions under one workstream, they are parallel sessions' positions, or an older one a later handoff left unnamed: replace only the one(s) you continued; if one looks covered by a later one, tell the human.
 
 ### Workstreams
-A workstream is the name a line of work carries. By default it is this checkout's. When several long-running lines of work share a project, each chooses its own name before its first event (`--workstream <short name for what it does>`) and passes it on every emit, items and decisions included. At session start, Director lists the live positions under `## handoffs` and a `## Resume choice` block: continue the workstream your request belongs to by naming its position in `--refs`; ask the human if it is unclear. Several positions under one name are parallel sessions: replace only what you continued.
+A workstream is the name a line of work carries. By default it is this checkout's. When several long-running lines of work share a project, each chooses its own name before its first event (`--workstream <short name for what it does>`) and passes it on every emit, items and decisions included. At session start, Director lists the live positions under `## handoffs` and a `## Resume choice` block: continue the workstream your request belongs to by naming its position in `--refs`; ask the human if it is unclear. Several positions under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continued; if one looks covered by a later one, tell the human.
 
 Routing rule: an **open loop you carry forward** → an `open-item` event (its one home).
 **Durable structured knowledge** (intent, architecture, a decision's full rationale) → the living
@@ -126,8 +126,9 @@ There is no `done` kind. "What's done" belongs in the `handoff` body when the wo
 
 `director emit` prints the new event's **ULID to stdout**. Note it — that is the id others (and
 you) use to `--refs` or `resolve` it later. It also echoes to **stderr**: a routing line,
-`→ <repo-key> · <workstream>`, naming the project and workstream it wrote to, and for a handoff a
-second line, `handoff <ULID>: replaces …`, `handoff <ULID>: replaces nothing live …` or
+`→ <repo-key> · <workstream>`, naming the project and workstream it wrote to (it ends with
+` (checkout default: <name>)` when the event landed off this checkout's default), and for a
+handoff a second line, `handoff <ULID>: replaces …`, `handoff <ULID>: replaces nothing live …` or
 `handoff <ULID>: root …` (a concluding note prints `concludes …`). `replaces` names only the
 positions that were live when the handoff was written; `replaces nothing live` means the
 positions it named were already replaced or concluded, so it retired nothing. If the project is

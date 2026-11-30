@@ -12,13 +12,12 @@ import (
 	"testing"
 )
 
-// gitRedirects are the variables the work order names, plus the ones of the same
-// kind that the environment section of `git help git` (git 2.53) lists: the ones
-// that choose the repository, redirect its objects, index or namespace, replace
-// its configuration, set the identity or the format of what a test creates, or
-// change which helper programs git runs. They are all removed by ClearGit because
-// all share the GIT_ prefix; the list is here so that a variable taken off the
-// rule's reach by a future edit is noticed.
+// gitRedirects are the variables the environment section of `git help git` (git
+// 2.53) lists that choose the repository, redirect its objects, index or
+// namespace, replace its configuration, set the identity or the format of what a
+// test creates, or change which helper programs git runs. They are all removed
+// by ClearGit because all share the GIT_ prefix; the list is here so that a
+// variable taken off the rule's reach by a future edit is noticed.
 var gitRedirects = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",

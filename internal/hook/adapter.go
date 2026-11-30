@@ -338,9 +338,13 @@ func Dispatch(event string, in io.Reader, out io.Writer, hub string) (code int) 
 		case event == EventSessionStart:
 			logSuccess(hub, event, parsed.SessionID, MutedPrefix+reason)
 		case event == EventPostToolUse && reason == muteSubagent && subagentRefreshesRow(parsed):
-			// A subagent's tool call keeps its parent's row alive: every Stop
-			// archives it, and this call may be the first heartbeat after. Only the
-			// refresh; its error is dropped, so a failing one leaves no health line.
+			// A subagent's tool call refreshes a row under its parent's session id on
+			// the workstream of the subagent's own cwd. In the parent's checkout that is
+			// the parent's row, which every Stop archives and this call may be the first
+			// heartbeat after. In another checkout it is a row on that checkout's
+			// workstream, which the parent's Stop (it archives the row for its own cwd)
+			// does not archive. Only the refresh; its error is dropped, so a failing one
+			// leaves no health line.
 			_, _, _ = refreshFleetRow(parsed, hub)
 		}
 		return 0

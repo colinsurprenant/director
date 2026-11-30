@@ -127,7 +127,7 @@ func handoffReport(events []event.Event, p, x []string) (lines []string, live ma
 	}
 	for _, id := range x {
 		if !held[id] {
-			lines = append(lines, fmt.Sprintf("ℹ %s is not in this project's log; in --refs it is an unresolved cross-link and retires nothing.", id))
+			lines = append(lines, fmt.Sprintf("ℹ %s is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read.", id))
 		}
 	}
 	return lines, live

@@ -36,9 +36,8 @@ func mustList(t *testing.T, log string) (lines, reused string) {
 	return lines, reused
 }
 
-// TestListsEveryShapeTheParserReadsAsAHandoff is the first finding this helper
-// exists for: text matching on `"type":"handoff"` missed every spelling below
-// except the first.
+// TestListsEveryShapeTheParserReadsAsAHandoff: text matching on
+// `"type":"handoff"` misses every spelling below except the first.
 func TestListsEveryShapeTheParserReadsAsAHandoff(t *testing.T) {
 	log := strings.Join([]string{
 		`{"id":"` + idA + `","schema_version":1,"type":"handoff","workstream":"w","body":"writer's shape"}`,
@@ -133,8 +132,8 @@ func TestUnreadableLinesAndUnaddressableIDsFailLoudlyWithTheLineNumber(t *testin
 	}
 }
 
-// TestIDsAreCanonicalizedTheWayShowDoes is finding E. `director show` strict-parses
-// its argument with internal/id and then matches events by EXACT id, so a handoff
+// TestIDsAreCanonicalizedTheWayShowDoes: `director show` strict-parses its
+// argument with internal/id and then matches events by EXACT id, so a handoff
 // whose stored id is not the canonical spelling can never be reached by any
 // argument; and a 26-character id outside the Crockford alphabet is not a ULID at
 // all. Both end the run, naming the line, instead of being passed to `show`,
@@ -167,9 +166,9 @@ func TestIDsAreCanonicalizedTheWayShowDoes(t *testing.T) {
 	}
 }
 
-// TestReportsEveryIDCarriedByMoreThanOneLine is finding D. `show X` prints the
-// first event whose id is X, so the report must name every id on two lines, of
-// any type, and mark the ones a handoff is among.
+// TestReportsEveryIDCarriedByMoreThanOneLine: `show X` prints the first event
+// whose id is X, so the report must name every id on two lines, of any type,
+// and mark the ones a handoff is among.
 func TestReportsEveryIDCarriedByMoreThanOneLine(t *testing.T) {
 	log := strings.Join([]string{
 		`{"id":"` + idA + `","type":"note"}`,                     // 1: A, a note first ...
@@ -205,9 +204,9 @@ func TestReportsEveryIDCarriedByMoreThanOneLine(t *testing.T) {
 	}
 }
 
-// TestLineLimitMatchesTheStore is finding F. The store refuses a line over its
-// scanner limit, which breaks every verb that reads the log; the helper must fail
-// at exactly the same length, naming the line, not buffer anything it is given.
+// TestLineLimitMatchesTheStore: the store refuses a line over its scanner
+// limit, which breaks every verb that reads the log; the helper must fail at
+// exactly the same length, naming the line, not buffer anything it is given.
 // The boundary is checked against the store itself.
 func TestLineLimitMatchesTheStore(t *testing.T) {
 	// A handoff line of exactly n bytes (before its newline), padded in the body.

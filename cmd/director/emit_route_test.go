@@ -422,7 +422,7 @@ func TestEmitHandoffGuards(t *testing.T) {
 			"an unknown id and a repeat": {lo + "," + lo, lo},
 		} {
 			code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", tc.refs, "refs name nothing")
-			want := "emit: refused, nothing written: --refs names no handoff in this project's log (" + tc.listed + "). New work omits --refs and cites those ULIDs in the body.\n"
+			want := "emit: refused, nothing written: --refs names no handoff in this project's log (" + tc.listed + "). If you meant a position, fix --refs; only the first handoff of new work omits --refs, citing those ULIDs in the body.\n"
 			if code != 2 || stderr != want {
 				t.Errorf("%s: exit = %d, stderr = %q; want 2 and %q", name, code, stderr, want)
 			}

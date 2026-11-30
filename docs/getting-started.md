@@ -511,7 +511,7 @@ At block boundaries, `/director:handoff` is the one slash command you need (inst
   several long-lived lines; otherwise this checkout's default, which needs no flag), then flushes pending
   decisions and open items and emits a self-sufficient handoff: a checkpoint written to your future self,
   so the next block (even weeks later) resumes from the parked handoff instead of re-deriving state. Its
-  `--refs` name exactly the positions it replaces, and new work is a root. It is also the right first
+  `--refs` name exactly the positions it replaces, and only the first handoff of new work is a root. It is also the right first
   move when a session has degraded (you keep repeating the same correction): hand off the distilled state,
   then `/clear`, because a fresh session resuming from the checkpoint beats pushing a rotten context
   forward. A finished one-shot task, such as a PR review or an investigation, takes a `note`, never a
@@ -529,7 +529,7 @@ what `brief` shows and what the next session starts from.
 
 ### Several positions, several workstreams
 
-`director render` can list several positions, under one workstream or under several. Under one name they are parallel sessions that both handed off; Director keeps both, and a later handoff replaces only what it names. Under several names they are separate lines of work. A handoff never retires a position it does not name, so starting your own workstream with `--workstream <name>` beside other sessions is safe. To close a finished line, run `/director:complete <workstream>`.
+`director render` can list several positions, under one workstream or under several. Under one name they are parallel sessions that both handed off, or an older one a later handoff left unnamed; Director keeps both, and a later handoff replaces only what it names. If one looks covered by a later one, a session tells you; it never concludes it on its own judgment. Under several names they are separate lines of work. A handoff never retires a position it does not name, so starting your own workstream with `--workstream <name>` beside other sessions is safe. To close a finished line, run `/director:complete <workstream>`.
 
 `/director:handoff` re-reads the live positions just before it writes (the session-start snapshot cannot show a handoff a parallel session wrote mid-session) and reads each position it names in full. A position that lands after the re-read is not named, so it stays live beside the new one.
 

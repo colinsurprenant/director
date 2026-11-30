@@ -1389,7 +1389,7 @@ func TestDoctorCopiesDanglingSymlinkIsNotAbsent(t *testing.T) {
 
 // wantPluginRemedy is the remedy of the OpenCode row for a plugin path that cannot
 // be read. Re-installing cannot repair such a path, so the row says to clear it
-// first; the copies check no longer reports the path at all.
+// first; the copies check does not report the path at all.
 const wantPluginRemedy = "; remove or repair that path, then run director install --opencode again"
 
 // TestDoctorUnreadablePluginIsReported: a managed OpenCode plugin that exists and

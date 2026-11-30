@@ -252,9 +252,10 @@ func runEmit(args []string) int {
 		}
 	}
 
-	// The default is checked last, and only when the event would carry it: a
-	// --workstream, or a handoff continuing another workstream's position, never
-	// reads .director/workstream-id, so a bad default there does not matter.
+	// The default is checked last, and only when the event would carry it: an
+	// event with --workstream, or a handoff continuing another workstream's
+	// position, never carries the checkout default, so a bad default there does
+	// not matter.
 	if target == d && !event.ValidWorkstreamName(d) {
 		failf("emit: %s\n", invalidDefaultMessage("emit", d))
 		return 1

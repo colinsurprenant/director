@@ -333,7 +333,7 @@ func TestRunEmitHandoffRootLineCounts(t *testing.T) {
 		if strings.Contains(stderr, "⚠") {
 			t.Errorf("a stale cross-link must not warn, got %q", stderr)
 		}
-		if want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing."; !strings.Contains(stderr, want) {
+		if want := "ℹ " + unknown + " is not in this project's log; in --refs it is an unresolved cross-link and retires nothing in this log as read."; !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks the unresolved line %q:\n%s", want, stderr)
 		}
 		if got := resumeStack(t); !reflect.DeepEqual(got, []string{self}) {

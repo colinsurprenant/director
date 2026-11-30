@@ -35,7 +35,7 @@ func emitArgsWith(f, v string) []string {
 
 // TestEmitRefusesAFlagValueThatIsAFlag: `--workstream $W --refs P -` with W empty
 // and unquoted hands "--refs" to --workstream as its value, swallows the rest as
-// a body and never reads stdin, so emit used to write a root handoff on a
+// a body and never reads stdin, which would write a root handoff on a
 // workstream named "--refs" with exit 0. A string flag whose value is one of
 // the command's own flags, or a bare dash or a help spelling, is refused with
 // exit 2, and the message names the flag whose value is missing.
@@ -273,8 +273,8 @@ func TestEmitStdinBodyIsNeverCut(t *testing.T) {
 
 // TestEmitMisuseExitsTwoWithOnePrefix: an unknown --type, a --risk on a note or a
 // handoff, a bad --risk value and an oversize positional body are misuse, as the
-// same oversize body on stdin already was: exit 2, one `emit:` prefix, and the
-// message unchanged apart from the doubled prefix that used to precede it.
+// same oversize body on stdin is: exit 2, one `emit:` prefix, and the message
+// itself with no second prefix before it.
 func TestEmitMisuseExitsTwoWithOnePrefix(t *testing.T) {
 	emitRepo(t)
 	oversize := strings.Repeat("z", event.MaxBodyBytes+1)
