@@ -23,7 +23,7 @@ func OpenItemsFor(proj Projection, workstream string) string {
 		if o.Workstream != workstream {
 			continue
 		}
-		fmt.Fprintf(&b, "%s %s%s\n", o.ID, escalateTag(o.Risk), oneLine(o.Body))
+		fmt.Fprintf(&b, "%s %s%s\n", NoControl(o.ID), escalateTag(o.Risk), oneLine(o.Body))
 	}
 	if b.Len() == 0 {
 		return "(none)\n"
@@ -40,7 +40,7 @@ func OpenItemsFor(proj Projection, workstream string) string {
 func OpenItemsAll(proj Projection) string {
 	var b strings.Builder
 	for _, o := range proj.OpenItems {
-		fmt.Fprintf(&b, "%s [%s] %s%s\n", o.ID, NoControl(o.Workstream), escalateTag(o.Risk), oneLine(o.Body))
+		fmt.Fprintf(&b, "%s [%s] %s%s\n", NoControl(o.ID), NoControl(o.Workstream), escalateTag(o.Risk), oneLine(o.Body))
 	}
 	if b.Len() == 0 {
 		return "(none)\n"
@@ -143,7 +143,7 @@ func OpenItemsCloseout(events []event.Event, proj Projection, target, checkoutDe
 	lines := 0
 	for _, class := range [][]event.Event{classF[:selF], classW[:selW]} {
 		for _, o := range class {
-			fmt.Fprintf(&b, "%s [%s] %s%s\n", o.ID, NoControl(o.Workstream), escalateTag(o.Risk), headline(o.Body, closeoutHeadlineLen))
+			fmt.Fprintf(&b, "%s [%s] %s%s\n", NoControl(o.ID), NoControl(o.Workstream), escalateTag(o.Risk), headline(o.Body, closeoutHeadlineLen))
 			lines++
 		}
 	}

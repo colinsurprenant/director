@@ -310,9 +310,9 @@ func TestEmitHandoffGuards(t *testing.T) {
 		if !strings.HasPrefix(stderr, first) {
 			t.Errorf("first line wrong, want %q:\n%s", first, stderr)
 		}
-		const drop = "- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then starts new work on ["
+		const drop = "- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then lands on ["
 		const read = "- If this handoff replaces them: read each in full first (director show <ULID>), then re-run with --workstream "
-		if !strings.Contains(stderr, drop+f.d+"] (or --workstream <name>).") || !strings.Contains(stderr, read+f.l+".") {
+		if !strings.Contains(stderr, drop+f.d+"] (or --workstream <name>), naming in --refs only your own earlier handoff there, if any.") || !strings.Contains(stderr, read+f.l+".") {
 			t.Errorf("a remedy line is missing or reworded:\n%s", stderr)
 		}
 		if !precedes(stderr, drop, read) {
@@ -372,7 +372,7 @@ func TestEmitHandoffGuards(t *testing.T) {
 				t.Errorf("%v: first line wrong, want %q:\n%s", args, want, stderr)
 			}
 			const drop = "- A position you only started from is not replaced: drop it from --refs and cite its ULID in the body."
-			const only = "- Only if this body carries the whole content of every listed position: emit it without --refs (--workstream <name>), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -"
+			const only = "- Only if this body carries the whole content of every listed position: emit it with --workstream <name> and no --refs (or only your own earlier handoff there), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -"
 			if !strings.Contains(stderr, drop) || !strings.Contains(stderr, only) || !precedes(stderr, drop, only) {
 				t.Errorf("%v: the remedies are missing, reworded or out of order:\n%s", args, stderr)
 			}
@@ -393,7 +393,7 @@ func TestEmitHandoffGuards(t *testing.T) {
 			t.Errorf("first line wrong, want %q:\n%s", first, stderr)
 		}
 		fix := "- If you meant a position of [" + f.d + "], fix --refs. Live on [" + f.d + "]: " + f.mainPos + ".\n"
-		move := "- To move this work to [" + f.d + "]: read each position in full (director show <ULID>), emit this body without --refs (--workstream " + f.d + "), then: director emit --type note --workstream " + f.d + " --conclude <their live ULIDs> -"
+		move := "- To move this work to [" + f.d + "]: read each position in full (director show <ULID>), emit this body with --workstream " + f.d + " and no --refs (or only your own earlier handoff there), then: director emit --type note --workstream " + f.d + " --conclude <their live ULIDs> -"
 		if !strings.Contains(stderr, fix) || !strings.Contains(stderr, move) || !precedes(stderr, fix, move) {
 			t.Errorf("the remedies are missing, reworded or out of order:\n%s", stderr)
 		}
@@ -641,7 +641,7 @@ func TestEmitLogReadMatrix(t *testing.T) {
 			code = runEmit([]string{"--type", "handoff", "--area", "x", "--refs", f.pos, "continues, log unreadable"})
 		})
 		want := "emit: refused, nothing written: cannot read this project's log to check --refs ("
-		tail := "). To record the handoff now as new work, drop --refs and cite those ULIDs in the body; to replace them, fix what the read error reports first.\n"
+		tail := "). If this is the first handoff of new work, drop --refs and cite those ULIDs in the body; to replace a position, your own earlier handoff on this line included, fix what the read error reports first.\n"
 		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, want) || !strings.HasSuffix(stderr, tail) {
 			t.Errorf("exit = %d, stdout = %q, stderr = %q; want 1, no ULID, and the refusal %q ... %q", code, stdout, stderr, want, tail)
 		}
@@ -762,7 +762,7 @@ func TestRouteRefusalsPrintACheckoutDefaultOnOneLine(t *testing.T) {
 		code, stderr := emitRefused(t, "--type", "handoff", "--area", "x", "--refs", posA, "from the checkout")
 		noForgedLine(t, stderr)
 		want := "--refs names position(s) of [good-a] (" + posA + "), not this checkout's default [" + flat + "].\n" +
-			"- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then starts new work on [" + flat + "] (or --workstream <name>)."
+			"- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then lands on [" + flat + "] (or --workstream <name>), naming in --refs only your own earlier handoff there, if any."
 		if code != 2 || !strings.Contains(stderr, want) {
 			t.Errorf("exit = %d, stderr = %q; want 2 and the refusal naming the flattened default %q", code, stderr, want)
 		}

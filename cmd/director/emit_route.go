@@ -107,7 +107,7 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 		}
 		return "", 2, fmt.Errorf("refused, nothing written: --refs names positions of several workstreams (%s); a handoff replaces positions of one workstream only.\n"+
 			"- A position you only started from is not replaced: drop it from --refs and cite its ULID in the body. Keep the refs of the workstream this handoff continues, with --workstream <that name> unless it is [%s].\n"+
-			"- Only if this body carries the whole content of every listed position: emit it without --refs (--workstream <name>), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -",
+			"- Only if this body carries the whole content of every listed position: emit it with --workstream <name> and no --refs (or only your own earlier handoff there), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -",
 			strings.Join(groups, "; "), render.NoControl(d))
 	}
 
@@ -129,11 +129,11 @@ func routeHandoff(events []event.Event, refs []string, w, d string) (target stri
 		}
 		return "", 2, fmt.Errorf("refused, nothing written: --refs names position(s) of [%s] (%s), but --workstream is [%s]; a handoff replaces positions only on their own workstream.\n"+
 			"- If you meant a position of [%s], fix --refs. Live on [%s]: %s.\n"+
-			"- To move this work to [%s]: read each position in full (director show <ULID>), emit this body without --refs (--workstream %s), then: director emit --type note --workstream %s --conclude <their live ULIDs> -",
+			"- To move this work to [%s]: read each position in full (director show <ULID>), emit this body with --workstream %s and no --refs (or only your own earlier handoff there), then: director emit --type note --workstream %s --conclude <their live ULIDs> -",
 			lp, positions, w, w, w, live, w, w, w)
 	case w == "" && l != d:
 		return "", 2, fmt.Errorf("refused, nothing written: --refs names position(s) of [%s] (%s), not this checkout's default [%s].\n"+
-			"- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then starts new work on [%s] (or --workstream <name>).\n"+
+			"- If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then lands on [%s] (or --workstream <name>), naming in --refs only your own earlier handoff there, if any.\n"+
 			"- If this handoff replaces them: read each in full first (director show <ULID>), then re-run with --workstream %s.",
 			lp, positions, dp, dp, lp)
 	}

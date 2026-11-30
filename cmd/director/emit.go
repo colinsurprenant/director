@@ -218,7 +218,7 @@ func runEmit(args []string) int {
 	case kind == event.KindHandoff && len(refList) > 0:
 		events, err := store.ReadAll()
 		if err != nil {
-			failf("emit: refused, nothing written: cannot read this project's log to check --refs (%v). To record the handoff now as new work, drop --refs and cite those ULIDs in the body; to replace them, fix what the read error reports first.\n", err)
+			failf("emit: refused, nothing written: cannot read this project's log to check --refs (%v). If this is the first handoff of new work, drop --refs and cite those ULIDs in the body; to replace a position, your own earlier handoff on this line included, fix what the read error reports first.\n", err)
 			return 1
 		}
 		if n := event.NewerCount(events); n > 0 {

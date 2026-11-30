@@ -277,7 +277,7 @@ F14 check (D, from §3.1-3.2): S = {(R,s),(R,t)}; C1 = {(t,N1)}; C2 = {(t,N2)}; 
 | decision with `--refs` | yes (new) | exit 1: `emit: refused, nothing written: cannot read this project's log to check a decision's --refs (<err>); fix what the read error reports, or drop --refs and cite the ULIDs in the body.` | exit 1 |
 | decision, open-item, or note without refs | no | n/a | n/a |
 
-Handoff with refs, unreadable log: `emit: refused, nothing written: cannot read this project's log to check --refs (<err>). To record the handoff now as new work, drop --refs and cite those ULIDs in the body; to replace them, fix what the read error reports first.`
+Handoff with refs, unreadable log: `emit: refused, nothing written: cannot read this project's log to check --refs (<err>). If this is the first handoff of new work, drop --refs and cite those ULIDs in the body; to replace a position, your own earlier handoff on this line included, fix what the read error reports first.`
 
 A decision with refs fails closed on an unreadable log for the same reason `resolve` and `promote` already do (write.go:116-119, :203-206): the write supersedes, and nothing can check what it names. The comment at store.go:75-79, which promises emission on a read-broken log "except for a note carrying refs", is updated to list all three exceptions (§7).
 
@@ -296,18 +296,18 @@ A decision with refs fails closed on an unreadable log for the same reason `reso
    ```
    emit: refused, nothing written: --refs names positions of several workstreams ([<A>] <ULIDs>; [<B>] <ULIDs>); a handoff replaces positions of one workstream only.
    - A position you only started from is not replaced: drop it from --refs and cite its ULID in the body. Keep the refs of the workstream this handoff continues, with --workstream <that name> unless it is [<D>].
-   - Only if this body carries the whole content of every listed position: emit it without --refs (--workstream <name>), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -
+   - Only if this body carries the whole content of every listed position: emit it with --workstream <name> and no --refs (or only your own earlier handoff there), then retire them with: director emit --type note --workstream <name> --conclude <their live ULIDs> -
    ```
 3. **L = P's workstream. W given and W ≠ L.**
    ```
    emit: refused, nothing written: --refs names position(s) of [<L>] (<ULIDs>), but --workstream is [<W>]; a handoff replaces positions only on their own workstream.
    - If you meant a position of [<W>], fix --refs. Live on [<W>]: <ULIDs, or "none">.
-   - To move this work to [<W>]: read each position in full (director show <ULID>), emit this body without --refs (--workstream <W>), then: director emit --type note --workstream <W> --conclude <their live ULIDs> -
+   - To move this work to [<W>]: read each position in full (director show <ULID>), emit this body with --workstream <W> and no --refs (or only your own earlier handoff there), then: director emit --type note --workstream <W> --conclude <their live ULIDs> -
    ```
 4. **W absent and L ≠ D (the foreign-workstream guard).** First line: `emit: refused, nothing written: --refs names position(s) of [<L>] (<ULIDs>), not this checkout's default [<D>].`
    - The remedies:
      ```
-     - If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then starts new work on [<D>] (or --workstream <name>).
+     - If you only started from them: drop them from --refs and cite their ULIDs in the body; the handoff then lands on [<D>] (or --workstream <name>), naming in --refs only your own earlier handoff there, if any.
      - If this handoff replaces them: read each in full first (director show <ULID>), then re-run with --workstream <L>.
      ```
 5. **Otherwise** (W = L, or W absent and L = D): stored on L. X stays in refs.
@@ -744,7 +744,7 @@ The mute check matters here: a `claude -p --resume <id>` of an attended session'
 
 ### 6.1 sessionstart.go `emitProtocol` (:49-58)
 Lines not listed stay as they are. Lengths are string measurements of the drafts, trailing newline included (D).
-- **:53 → (472 chars):**
+- **:53 → (498 chars):**
   ```
   - each natural boundary of work that will resume: `director emit --type handoff --area <area> --refs <position-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends. `--refs` names exactly the position(s) this handoff replaces, each read in full first (`director show`); your next handoff replaces your own previous one. A position you only started from is not replaced: cite its ULID in the body. Only the first handoff of new work omits `--refs`. Starting a task needs no event.
   ```

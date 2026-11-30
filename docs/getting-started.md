@@ -495,7 +495,8 @@ body text), and refuses `--refs`, `--conclude` or `--workstream` given twice. A 
 written, with `emit: --refs needs at least one ULID`. A write whose effect depends
 on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs`) is
 refused, exit 1 and nothing written, when the log cannot be read or holds events from a newer director; to
-record it anyway, drop the flag and cite the ULIDs in the body. `emit` confirms on stderr what it did:
+record it anyway, drop the flag and cite the ULIDs in the body (except a handoff that continues a position, your own
+earlier one included: without `--refs` it is a root and that position stays live, so fix the read first). `emit` confirms on stderr what it did:
 `handoff <ULID>: replaces <ULIDs>` (the positions it named that were live when it was written), or
 `handoff <ULID>: replaces nothing live` (it named positions, none of them still live), or
 `handoff <ULID>: root` (the last two gain `; N other live position(s) on [<workstream>] stay live`
