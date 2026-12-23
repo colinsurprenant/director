@@ -15,7 +15,7 @@ The design in one paragraph:
   - nothing sweeps.
 - v1 events fold as they do today, and their sweep marks never reach v2 positions.
 - (Deferred, §0.1) Sessions exist only in machine-local files that the fold never reads. They hold presence, the receipt generation and, on Codex only, a mute marker. Read receipts feed a pre-append warning.
-- Fleet verbs, forced consolidation, "YOUR position" wording, the close-out nudge and the handoff auto-route are all removed. Fleet rows stay until the deferred removals (§0.1).
+- Forced consolidation, "YOUR position" wording, the close-out nudge and the handoff auto-route are all removed. The fleet verbs are retired but still answer: `register`, `heartbeat` and `done` are stubs and `status` is an alias of `brief` (§4.7). The stubs, the alias and the fleet rows stay until the deferred removals (§0.1).
 
 **Design decisions and their reasons** (each is settled):
 1. **No `concludes` field.** An era-2 note ref that names a handoff is an exact conclusion, because the CLI refuses every other note-ref-to-handoff shape (emit.go:439-450) and a note ref to an id the log does not hold (§4.1). The schema change is the version bump alone.
@@ -37,7 +37,7 @@ The design in one paragraph:
 8. **No length cap on names;** only the charset.
 9. **Writes that can retire also include decisions with `--refs`, `resolve` and `promote`.** All of them read the log and fail closed when it is unreadable or holds a newer schema.
 10. **No text names a downstream tool.** Launcher muting is generic. Nothing here depends on any change outside this repo.
-11. (Deferred, §0.1) **The session-name hint** marks the live workstream whose name equals the session's own name (§5.5). It never suggests creating one. It is built for Claude Code only in this release.
+11. (Deferred, §0.1) **The session-name hint** marks the live workstream whose name equals the session's own name (§5.5). It never suggests creating one. It is designed for Claude Code only.
 12. **Harness questions are answered before the code that depends on them is written.** The canary work order (§10, WO3) runs every open harness question that needs no new Director binary, and folds each answer into this document before the work order that depends on it is dispatched: the hooks work order, or the docs work order for a row that only changes documentation. All of them were answered and folded in on 2026-11-24 (§9.7.1, §10 step 3).
 
 ## 0.1 Scope of v1.24.0 (amended 2026-11-26)
@@ -45,6 +45,7 @@ The design in one paragraph:
 The maintainer cut this release to the core of the design on 2026-11-26. **This section overrides everything below it.** The full design as it stood before the cut is this document at commit `ed4c069`. The deferred parts keep their sections here, marked, as the design for a later release.
 
 **Built in v1.24.0:**
+- The schema read side and the era-gated fold (§2, §3), and the read verbs and doctor checks that go with them (§4.3 to §4.8), except what those sections mark as deferred.
 - The emit write path and the stamp flip (§4.1, §4.2), with the newer-schema and note-ref refusals.
 - Every text that states write semantics (§6.1 to §6.7).
 - Two stateless hook mutes: a subagent, and a Claude Code print-mode run (§5.4). Nothing is stored. A subagent's PostToolUse on Claude Code and Codex still refreshes its parent's fleet row, and does nothing else (§5.4).
@@ -140,6 +141,7 @@ The maintainer cut this release to the core of the design on 2026-11-26. **This 
 - The `:88-90` check becomes: the version must be 1 or 2. Append only ever validates (store.go:63-65), and reads never validate (event.go:181-189, store.go:226).
 - New: when the version is 2, `Workstream` must match `^[A-Za-z0-9._-]+$` and must not be `.` or `..`. There is no length bound, because derived names are unbounded (repokey.go:137-156, workstream.go:93-97).
 - v1 workstreams are not charset-checked.
+- New, on every version: an `Area` that holds a control or line-breaking character is refused (§4.1, the details fixed after the text).
 - No other change: the `Event` struct (event.go:69-82) and `EmitParams` (write.go:57-64) are unchanged.
 
 **New helper:** `id.Time(ulid) (time.Time, error)` in internal/id (the package has only `New` and `Parse` today, id.go:26, :42). It returns an error for an id that does not parse. Reads never validate ids, so every caller states what it does with the error: the brief age line skips that position (§4.5), the close-out window skips that id when it picks its start (§4.4), and doctor's late-write check skips that event (§4.8).
@@ -256,7 +258,7 @@ F14 check (D, from §3.1-3.2): S = {(R,s),(R,t)}; C1 = {(t,N1)}; C2 = {(t,N2)}; 
    - `--refs` passed but yielding no id (empty, or only commas and spaces) exits 2 on every event type: `emit: --refs needs at least one ULID`.
    - A non-bool flag whose value (any of its occurrences, not only the last) is one of the command's own flags (`--refs`, `-refs`, `--refs=x`), or `-`, `--`, `-h`, `-help` or `--help`, exits 2 with nothing written or printed beyond the error: `emit: --<flag> is missing its value: found "<value>", which is a flag, not a value (an empty shell variable lets the next argument take its place)`. `--workstream $W --refs P -` with W empty and unquoted used to make `--refs` the workstream. No other leading dash is refused, because a derived default can begin with one. The same check runs in `open-items` (`--workstream`, `--closeout`), `render --project`, `show --project`, `brief --project` and `install`/`uninstall --settings`, with their own command name as the prefix.
    - A stdin body is read up to the cap plus 4096 bytes plus one. An input that reaches that limit exits 2 (`emit: stdin exceeds <N> bytes: a body is capped at <cap> bytes, with at most 4096 bytes of whitespace around it`). Otherwise it is trimmed, and a trimmed body above the cap exits 2 (`emit: stdin body exceeds <cap> bytes`). A body is never cut: one at the cap after trimming is accepted whole, whatever whitespace surrounds it within the room.
-   - The event the flags and body would make is validated on a probe with a placeholder id and workstream (`event.CheckEmitParams`, which runs the unchanged `Validate`). A failure is misuse and exits 2 with one prefix, `emit: event: ...`: an unknown `--type`, `--risk` on a note or a handoff, a bad `--risk` value, an oversize positional body. The failures `event.PrepareEmit` and `event.CommitEmit` can still report are the system's and exit 1, each under the prefix of the layer that failed: `emit: mint id: ...` when no id could be minted, `emit: event: ...` when a routed workstream name does not validate (for example `emit: event: invalid workstream ...`), and `emit: store: ...` when the log cannot be written. Neither function adds a verb prefix of its own.
+   - The event the flags and body would make is validated on a probe with a placeholder id and workstream (`event.CheckEmitParams`, which runs `Validate`). A failure is misuse and exits 2 with one prefix, `emit: event: ...`: an unknown `--type`, `--risk` on a note or a handoff, a bad `--risk` value, an `--area` with a control or line-breaking character, an oversize positional body. The failures `event.PrepareEmit` and `event.CommitEmit` can still report are the system's and exit 1, each under the prefix of the layer that failed: `emit: mint id: ...` when no id could be minted, `emit: event: ...` when a routed workstream name does not validate (for example `emit: event: invalid workstream ...`), and `emit: store: ...` when the log cannot be written. Neither function adds a verb prefix of its own.
 2. `resolveContext()` gives the hub, D (`ws.ID`) and the project.
 3. Read the log per the matrix below.
 4. **Newer-schema fail-closed** (exit 1, log unchanged) for the fail-closed rows: `emit: refused, nothing written: this project's log holds N event(s) from a newer director (schema ≥3); upgrade director before any write that replaces, concludes, supersedes, resolves or promotes.`
@@ -666,7 +668,7 @@ Flow:
 3. `refreshFleet` (sessionstart.go:118-125), unless muted or throwaway, as today.
 4. Build and inject. (Deferred, §0.1) The success health line (:140-141) carries sizes:
    `units=<final> full=<full> rung=<0-3> inline=<true|false>`
-   - (Deferred, §0.1) `final` is the size of the delivered payload and `full` the size before the ladder, both in UTF-16 units (:198-212, :352). `full` is diagnostic and feeds G1's sign-off rule; delivery cost is computed from `final` (§9.6).
+   - (Deferred, §0.1) `final` is the size of the delivered payload and `full` the size before the ladder, both in UTF-16 units (:198-212, :352). `full` is diagnostic; delivery cost is computed from `final` (§9.6).
    - (Deferred, §0.1) `inline` is `final ≤ 10000` (the measured cap, :170-196). `rung` is the number of ladder rungs applied, counting only the three that exist today (:381-383).
    - (Deferred, §0.1) The four fields ship with the payload work order (§10, WO6). No test matches the line they extend (R grep for "injected ground truth for" in the Go, shell and plugin test files: only sessionstart.go:141 itself).
 
@@ -681,9 +683,9 @@ Payload, in order (managed repos for the blocks marked M, as today :246):
    - (Deferred, §0.1) With J = 0 there is no note. "None in this checkout" tells the session nothing it can act on, and the banner already carries M.
 4. **Protocol** (M; §6.1). 5. **CHARTER.** 6. **Digest**, with the ladder (:340-415) unchanged.
    - The compaction anchor stays the oldest live position of D (:359-361). Its comment is relabeled as a size heuristic, not ownership.
-   - **Age rung: designed here, not built in this release.** It is built only if the maintainer judges, from the payload measurement that ends the post-release trial (§9.8), that the growth is worth it, and it helps only when the excess comes from positions 30+ days behind. The design, for that day:
+   - **Age rung: designed here, not built in this release.** It is built only if the payload measurement that ends the post-release trial shows growth the maintainer judges too large (§9.8), and it helps only when the excess comes from positions 30+ days behind. The design, for that day:
      - Positions whose ULID is ≥ `render.StaleAfter` behind the log's newest event print as `- <ULID> (<date>) [<ws>] (30+ days behind this project; director show <ULID>)`. The position stays listed: the ladder still drops nothing.
-     - **It is not a ladder rung in the size line.** It applies before the ladder, on every payload that has such positions, and is reported in a field of its own, `stale=<n>` (the number of shortened positions). `rung` keeps counting the three ladder rungs only. Otherwise the remedy for a large payload would raise the very number used to judge it.
+     - **It is not a ladder rung in the size line.** It applies before the ladder, on every payload that has such positions, and is reported in a field of its own, `stale=<n>` (the number of shortened positions). `rung` keeps counting the three ladder rungs only: counting this one would make `rung` rise on a payload that got smaller.
      - **It must compose cumulatively with every later rung.** Today's rungs each re-render the whole digest from the projection (:376-396; render.go:62-106), so a stale-shortening step that ran first as a separate digest function would be undone by the next rung. The shortening has to be a parameter of `digest` (render.go:115) that every later rung keeps.
      - **It needs a multi-rung fixture when built:** a payload that is still over budget after stale shortening, asserting that the shortened positions stay shortened at each later rung.
      - Nothing of it exists in this release: no switch, no function, no field, no test.
@@ -692,7 +694,7 @@ Payload, in order (managed repos for the blocks marked M, as today :246):
      `## Resume choice\nOne live position: [W] <ULID>. To continue it, read it in full (`director show <ULID>`) and pass `--refs <ULID>`[ `--workstream W`]. Other work starts its own workstream (`--workstream <name>` on every emit; default [D]); a handoff retires only what `--refs` names, so this position stays live.\n`
    - **Several positions:**
      `## Resume choice\nN live positions on K workstream(s) under ## handoffs. Continue the workstream the request belongs to (ask the human if unclear): read its position in full, name it in `--refs`, and pass `--workstream <its name>` unless it is [D]. Several under one name are parallel sessions, or an older one a later handoff left unnamed: replace only what you continue; if one looks covered by a later one, tell the human. Other work: its own `--workstream <name>` on every emit. A handoff retires only what `--refs` names; other positions stay live.\n`
-   - (Deferred, §0.1) **Session-name hint (Claude Code only in this release)**, when `session_title` is non-empty, matched as a plain exact string comparison with no normalization:
+   - (Deferred, §0.1) **Session-name hint (Claude Code only)**, when `session_title` is non-empty, matched as a plain exact string comparison with no normalization:
      - (Deferred, §0.1) one position and title == W: the first sentence becomes `One live position: [W] <ULID> ← matches this session's name.`;
      - (Deferred, §0.1) several positions and title equals a live workstream: insert ` [<title>] matches this session's name.` after the first sentence;
      - (Deferred, §0.1) otherwise nothing. The hint only ever marks an existing live workstream. A title that matches none adds no text: suggesting a new workstream per named session would fork one for every user who names sessions after tasks, and the protocol line already covers naming (§6.1).
@@ -736,7 +738,8 @@ The mute check matters here: a `claude -p --resume <id>` of an attended session'
 ### 5.10 Install and .gitignore
 **This release makes no change to the hook settings merge.** No hook entry is added, removed or rewritten on any harness (install.go:101-107; codex.go:40-44; copilot.go:66-71), and the merge functions (install.go:254-362 and :595-649, and their helpers at :1167-1297) are not edited. So no work order stops for review on a merge diff. A later change to the merge is reviewed as what it is: an edit to files that other tools and the user also write.
 
-- (Deferred, §0.1) Codex keeps its three hook events (codex.go:40-44) and gets no SessionEnd entry (a pointer in §11(b)). A Codex record therefore never gets `.ended`, and its presence ends with the 4h TTL (§5.2). That includes the previous thread id after a Codex `/clear`, which starts a new thread id (O-CX10): the old id counts among other sessions for up to 4h (§6.8).
+- Codex keeps its three hook events (codex.go:40-44) and gets no SessionEnd entry (a pointer in §11(b)). Only a turn end archives a Codex session's fleet row, so a row that is live when the session exits, or when `/clear` starts a new thread id (O-CX10), counts among other sessions for up to 4h.
+- (Deferred, §0.1) For the same reason a Codex session record never gets `.ended`, and its presence ends with the 4h TTL (§5.2), the previous thread id after a `/clear` included.
 - (Deferred, §0.1) Stale comments, fixed with those of §7 in WO8: install.go:96-100 and :182-183, copilot.go:59-65 (the "fleet-row reaper") and the shim header internal/install/shims/sessionend.sh:2-4.
 - (Deferred, §0.1) **.gitignore:** add `/sessions/` beside `/fleet/` and `/health/` (:7-8).
 
@@ -1245,7 +1248,7 @@ In the last column, `(Deferred, §0.1)` marks a consequence that v1.24.0 does no
 | O-CX7 | Codex | `codex exec resume <id>` (0.161.0, 2026-11-20) and an interactive resume of an exec thread (0.161.0, 2026-11-24) report SessionStart `source: resume` with the original thread id. At that start line 1's `id` equals the hook `session_id`, and line 1 still says `source: exec` | the documented gap stands: a headless `exec resume` is unmuted and launchers cover it (§5.4); (Deferred, §0.1) rule 3's exception can prove the id at `resume` (§5.4) |
 | O-CX8 | Codex | `codex exec fork <id>` (0.161.0, 2026-11-20) reports SessionStart `source: fork` with the fork's own id: the fork's own line 1 has an `id` equal to that `session_id`, `forked_from_id` naming the parent, and `source: exec`. An interactive fork of an exec thread (0.161.0, 2026-11-24) also reports `source: fork` with the fork's own id, but its own line 1 says `source: cli`, with `forked_from_id` naming the exec parent | only its launcher mutes an exec fork (§5.4); (Deferred, §0.1) rule 2 stands: an exec fork is muted, and an interactive fork of an exec thread is not (§5.4, K7) |
 | O-CX9 | Codex | Child tool hooks (0.161.0): under an exec parent (2026-11-20) and in an interactive session whose subagent runs one shell command (2026-11-24), every hook payload of a subagent carries a non-empty `agent_id` (with `agent_type: default`): its PreToolUse, PostToolUse, UserPromptSubmit, SubagentStart and SubagentStop. No parent payload carries one. The child's PreToolUse and PostToolUse carry the parent's `session_id`. Nothing in Director reads what follows: a child's `transcript_path` names its own rollout, whose line 1 has its own `id`, the parent's id as `session_id` and `source.subagent.thread_spawn.parent_thread_id`; every parent firing's `transcript_path` names `session()`; a child's turn ends with `SubagentStop` and no `Stop` | `subagent()` (§5.1) already mutes a Codex child's tool hooks (§5.4); the maintainer chose on 2026-11-24 to add no second test; K17 |
-| O-CX10 | Codex | `/clear` in an interactive session fires SessionStart `source: clear` with a new thread id; line 1's `id` equals the hook `session_id` at that start (0.161.0, 2026-11-24) | (Deferred, §0.1) rule 3's exception holds for `clear` (§5.4); (Deferred, §0.1) Director registers no Codex SessionEnd, so the previous thread id counts among other sessions for up to 4h (§5.10) |
+| O-CX10 | Codex | `/clear` in an interactive session fires SessionStart `source: clear` with a new thread id; line 1's `id` equals the hook `session_id` at that start (0.161.0, 2026-11-24) | Director registers no Codex SessionEnd, so a fleet row of the previous thread id that no turn end archived counts among other sessions for up to 4h (§5.10); (Deferred, §0.1) its session record does too (§5.2); (Deferred, §0.1) rule 3's exception holds for `clear` (§5.4) |
 | O-CX11 | Codex | An isolated shared Codex service (0.161.0, 2026-11-24): hooks run in the service's environment, never the client's. Started from a shell that exports `DIRECTOR_DISABLE` and a dummy `CLAUDE_CODE_SESSION_ID`, the service's hooks have both at every firing. With only the client exporting them, both are unset at every firing | the shared-service exception names Codex beside OpenCode 2 (R7, §6.8, §11(a)); (Deferred, §0.1) Codex keys are ambiguous in a session served from a Claude Code shell (§5.3) |
 | O-CX12 | Codex | In the Codex hook environment `CODEX_THREAD_ID` is unset at every event, while the tool shell has it (0.161.0, 2026-11-20 and 2026-11-24) | nothing: Director's hooks read the payload's `session_id`; (Deferred, §0.1) only the CLI reads the shell's `CODEX_THREAD_ID` (§5.3) |
 | O-CX13 | Codex | A `codex exec` run fired a SessionEnd (0.161.0, 2026-11-20); the interactive Codex sessions of 2026-11-24 fired none at exit | nothing: Director registers no Codex SessionEnd (§5.10) |
@@ -1256,7 +1259,7 @@ In the last column, `(Deferred, §0.1)` marks a consequence that v1.24.0 does no
 | O-CP1 | Copilot | A subagent's UserPromptSubmit, PreToolUse, PostToolUse and Stop carry `agent_id`, `agent_type` and `parent_agent_id`, and their `session_id` equals the `agent_id`. The parent's hooks carry no `agent_id`. The subagent's end fires a plain `Stop` (with `agent_id`) and then a `SubagentStop`; no SessionStart and no SessionEnd fire for it | `subagent()` first, before any file keyed by session id (§5.4); K18 |
 | O-CP2 | Copilot | `SubagentStart` has its own shape (`sessionId`, no `hook_event_name`, no `session_id`) | nothing: Director does not register it (§5.1) |
 | O-CP3 | Copilot | The hook environment has no session id variable. The agent's shell has `COPILOT_AGENT_SESSION_ID`, equal to the hook `session_id` | no Copilot receipts in this release; a pointer in §11(b) |
-| O-CP4 | Copilot | A session name given with `-n` appears in no hook payload (prompt mode) | (Deferred, §0.1) no name hint on Copilot (§5.5) |
+| O-CP4 | Copilot | A session name given with `-n` appears in no hook payload (prompt mode) | nothing: the deferred name hint is not designed for Copilot (§5.5) |
 
 #### 9.7.2 Rows that needed no Director binary: all settled (2026-11-24)
 Every row of this group was run, or recorded as not run, and moved to §9.7.1 with its version and date. No row is open and no stop is open. The old row letters are kept here only as a map to the observations:
@@ -1273,7 +1276,7 @@ Every row of this group was run, or recorded as not run, and moved to §9.7.1 wi
 | RC-4 | CC, **every release** | The attendance variables of O-CC16, on the Claude Code version current at release, with the repo's logging hooks: the two variables in the hook environment at each of the four registered events, for `claude -p`, an interactive CLI session, the desktop app and the VS Code extension | `-p` shows `0` and `sdk-cli`, and no human-driven surface shows that pair → the mute stands. A human-driven surface shows the pair → narrow the rule or document that surface as muted, before release. `-p` no longer shows the pair → the rule is inert (it fails open): the `claude -p` clause leaves the docs and launchers are the only mute. Desktop app or VS Code extension not run on that release → the docs name that surface as untested on that version |
 
 ### 9.8 Trial (one week, after ship)
-The trial's metrics and falsifiers are the maintainer's separate plan. It ends with one payload measurement, not a gate: the session-start comparison of §10 (ship sequence, step 4) is repeated on a copy of the hub, and the maintainer decides whether the growth justifies the age rung of §5.5. Nothing in this build depends on it.
+The trial's metrics and falsifiers are the maintainer's separate plan. It ends with one payload measurement, not a gate: the session-start comparison of §10 (ship sequence, step 4) is repeated on a copy of the hub as it then stands, between v1.24.0 and the older binary set aside at the swap, and the maintainer decides whether the growth justifies the age rung of §5.5. Nothing in this build depends on it.
 
 ### 9.9 Gate
 After every work order, on that work order alone:
@@ -1291,7 +1294,7 @@ CI runs all four on Linux (.github/workflows/ci.yml:22-23, :25-26, :28-35, :37-3
 
 ## 10. Build record (work orders for builders)
 
-**This section records how v1.24.0 was built; it is no longer a plan.** Work orders 1 to 6 and steps 1 to 10 of the ship sequence are done: pull request #99 merged as `f9a6519`, and v1.24.0 was released on 2026-11-30. The work orders and steps keep the wording they were carried out from, so their instructions and future tense are those of the build. What is still ahead is the deferred work orders (marked, §0.1) and the maintainer's decisions after the trial (step 11, §9.8).
+**This section records how v1.24.0 was built; it is no longer a plan.** Items 1 to 6 below (WO1, WO2, WO3, the hooks step, the cutover step and the docs step) and steps 1 to 10 of the ship sequence are done: pull request #99 merged as `f9a6519`, and v1.24.0 was released on 2026-11-30. The work orders and steps keep the wording they were carried out from, so their instructions and future tense are those of the build. What is still ahead is the deferred work orders (WO4, WO6 and WO8, §0.1) and the maintainer's decisions after the trial (step 11, §9.8).
 
 **Five rules for the whole sequence:**
 1. **One integration branch.** WO1 to WO3, the hooks step, the cutover step and the docs step land on one branch, which merges to main once, at release. Nothing ships ahead of it.
@@ -1412,7 +1415,7 @@ The writer keeps stamping schema 1 through the hooks step. That is what lets WO1
 - a derived `concludes:` line in `show` for a note that concludes positions.
 
 **(c) Sources.** The Director log decisions this document absorbed; `director show <ulid>` prints each original. Several were amended by later ones, and this document states the outcome. The scope of v1.24.0 and the replacement of ADR 0001 and ADR 0004 are recorded in [ADR 0005](../adr/0005-workstream-identity-and-exact-retirement.md).
-- `01M62S59Z5FGE5V43168HZDZ1B`: human roles stay out of scope; a session's line is identity, never routing (§1.2).
+- `01M62S59Z5FGE5V43168HZDZ1B`: human roles stay out of scope; a session's line is identity, never routing (§1.1, §1.2).
 - `01M62TM0SR3GAP2VXJSA2QCBEC`: the workflow answers behind the requirements (§1.1).
 - `01M6P8178QEG4S9DY0QT5AA8FE`: detect before preventing, mute only on positive signals, an era-gated fold (§1.1, §3.1, §5.4).
 - `01M6S8WCPCM9GEXMJPK7JPQXSQ`: the core: lines by reference, schema-2 exact retirement, explicit close-out (§0, §2, §3).
@@ -1432,8 +1435,8 @@ The writer keeps stamping schema 1 through the hooks step. That is what lets WO1
 - `01M88CGSQ246X820RN4Z21X8A3`: the `/fork` side copy stays unmuted (§5.4).
 - `01M88FHMK8GDNVMWF0YY1DBDE3`: Codex subagent tool calls are muted by `agent_id` alone (§5.4).
 - `01M8D6NVZW7AJ20KRGWDZ4KR9S`: upgrade safety: the old binary kept, `projects/` copied, sessions closed, the binary before the texts (§8, §10).
-- `01M8MRPVQWTMV1BP562AKPZY8A`: a subagent refreshes its parent's row, `--area` refuses control characters, the failed-close remedy (§4.1, §5.4, §6.4).
-- `01M8N8MM1VX4H7Q7CNM8TDJ77F`: `--settings` refuses a flag-shaped value (§4.1, §5.10).
+- `01M8MRPVQWTMV1BP562AKPZY8A`: a subagent refreshes its parent's row, `--area` refuses control characters, an error while writing the log is not a refusal, later schemas never retype a field (§2, §4.1, §5.4, §6.4).
+- `01M8N8MM1VX4H7Q7CNM8TDJ77F`: `--settings` refuses a flag-shaped value (§4.1).
 - `01M8PJP4WCZPWGB980VQAJ12JT`: the wording for a session's own piled-up positions (§6.1, §6.4).
 - `01M8PKJYKKKGXF84YWJHC529ZX`: the first-handoff line, the several-positions sentence, the concurrency note (§0.1, §5.5, §6.1).
 - `01M8PY8XRE7EKM0E5XNSY3SVQA`: `--conclude` only positions you wrote; ask before concluding another session's (§4.1, §6.1).
