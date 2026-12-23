@@ -1151,7 +1151,7 @@ func TestDoctorMalformedLineKeepsTheRestOfTheEvidence(t *testing.T) {
 	lateLine := eventLine(t, schemaEvent(late, event.SchemaV1, "ws"))
 	const bad = "{\"id\":\"01KZ3QX\n"
 	rowFor := func(n, first int) string {
-		return fmt.Sprintf("widget has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief and show cannot read this log until the bad line is repaired or removed", n, first)
+		return fmt.Sprintf("widget has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief, show and search cannot read this log until the bad line is repaired or removed", n, first)
 	}
 	cases := []struct {
 		name  string
@@ -1913,7 +1913,7 @@ func TestDoctorClosingLinePointsAtBrief(t *testing.T) {
 	installGOOS = "windows"
 	t.Cleanup(func() { installGOOS = orig })
 	stdout, _ := captureStreams(t, func() { runDoctor(nil) })
-	if strings.Contains(stdout, "status") || !strings.Contains(stdout, "The manual verbs (emit, render, brief, show, resolve) work natively") {
+	if strings.Contains(stdout, "status") || !strings.Contains(stdout, "The manual verbs (emit, render, brief, show, search, resolve) work natively") {
 		t.Errorf("the native-Windows line must not list status:\n%s", stdout)
 	}
 }

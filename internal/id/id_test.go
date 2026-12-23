@@ -75,6 +75,7 @@ func TestParsePrefix(t *testing.T) {
 		"01M8TCBN0VRHMQV5Z7FD14E9WF", // whole: Parse's to judge
 		"01M8TI",                     // I, L, O and U are not Crockford characters
 		"01M8T…",
+		"01M8TſK", // ſ upper-cases to S
 		"#101234",
 	} {
 		if got, err := ParsePrefix(in); err == nil {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/oklog/ulid/v2"
 )
@@ -89,11 +90,11 @@ func ParsePrefix(s string) (string, error) {
 	if len(s) < MinPrefix || len(s) >= ulid.EncodedSize {
 		return "", fmt.Errorf("a ULID prefix is %d to %d characters", MinPrefix, ulid.EncodedSize-1)
 	}
-	p := strings.ToUpper(s)
-	for _, r := range p {
-		if !strings.ContainsRune(ulid.Encoding, r) {
+	for _, r := range s {
+		// ASCII first: a few other letters upper-case into the alphabet (ſ to S).
+		if r > unicode.MaxASCII || !strings.ContainsRune(ulid.Encoding, unicode.ToUpper(r)) {
 			return "", fmt.Errorf("%q is not a ULID character", r)
 		}
 	}
-	return p, nil
+	return strings.ToUpper(s), nil
 }

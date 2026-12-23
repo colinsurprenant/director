@@ -459,7 +459,8 @@ director search cursor --live                 # leave out what is closed or supe
 ```
 
 Each hit carries its current status, so a superseded decision reads `superseded by <ulid>`. Words match
-anywhere, inside longer words and ULIDs too. Ten hits are shown unless you pass `--limit`.
+inside longer words too, and the first 6 or more characters of a ULID find the entry and what refers to it.
+Ten hits are shown unless you pass `--limit`.
 
 For an integration, use `director render --json` to read the live semantic projection
 without parsing the text digest. Use `director show --json <ulid>` when the integration

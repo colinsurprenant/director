@@ -45,6 +45,7 @@ func TestSearchExitCodes(t *testing.T) {
 		{"a blank word", []string{" "}, 2},
 		{"unknown kind", []string{"--kind", "decisions", "x"}, 2},
 		{"empty area", []string{"--area", "", "x"}, 2},
+		{"empty project", []string{"--project", "", "x"}, 2},
 		{"limit below one", []string{"--limit", "0", "x"}, 2},
 		{"unknown flag", []string{"--since", "x"}, 2},
 		{"flag for a value", []string{"--area", "--live", "x"}, 2},

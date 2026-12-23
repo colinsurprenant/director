@@ -27,7 +27,10 @@ func runSearch(args []string) int {
 	q := render.SearchQuery{}
 	var project string
 	var jsonOutput bool
-	fs.StringVar(&project, "project", "", "")
+	fs.Func("project", "", func(v string) error {
+		project = v
+		return validProjectKey(v)
+	})
 	fs.Func("kind", "", func(v string) error {
 		kinds, err := parseKinds(v)
 		q.Kinds = append(q.Kinds, kinds...)
@@ -46,12 +49,6 @@ func runSearch(args []string) int {
 			fmt.Fprintf(os.Stderr, "search: %v\n", err)
 		}
 		return 2
-	}
-	if project != "" {
-		if err := validProjectKey(project); err != nil {
-			fmt.Fprintf(os.Stderr, "search: %v\n", err)
-			return 2
-		}
 	}
 	if q.Limit < 1 {
 		fmt.Fprintln(os.Stderr, "search: --limit must be at least 1")

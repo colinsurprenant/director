@@ -62,14 +62,18 @@ confidence. A bare `--` ends the flags, for a word that starts with a dash.
 ### Matching
 
 - A term is a case-insensitive substring. No stemming, no fuzzy matching, no regex.
-  Substring matching is what sessions do with grep today, and it makes a ULID prefix, a
-  PR number, a path or a word stem (`merg`) work as a term with no special case.
+  Substring matching is what sessions do with grep today, and it makes a PR number, a
+  path or a word stem (`merg`) work as a term with no special case.
 - Arguments are split on whitespace, so `"merge adapter"` is two terms. Taken as one
   phrase it would answer zero hits on a log full of both words, and a session takes zero
   hits for "nothing is recorded".
-- The searched text of an event is its body, area, workstream, id, refs, `promoted_to`
-  and `addressed_to`. Searching an id therefore also returns every event that refers to
-  it.
+- The searched text of an event is its body, area, workstream, `promoted_to` and
+  `addressed_to`.
+- Its id and refs are matched too, but only by a term that can be the beginning of a ULID:
+  a prefix `director show` would accept, or a whole one. Searching an id therefore also
+  returns every event that refers to it. Ids are random letters, so as plain text they
+  matched short words by chance: in one log "qa" hit 45 events, one of which used the
+  word. An id quoted inside a body is still body text.
 - All four kinds are searched, and the promote-marker (a `decision`) with them. A
   close-marker without a body, which is every one `director resolve` writes, is left
   out: the item it closed already reads `closed by <ulid>`, and being almost empty it
@@ -83,13 +87,14 @@ confidence. A bare `--` ends the flags, for a word that starts with a dash.
 ### Filters
 
 - `--kind`: any of `decision`, `open-item`, `handoff`, `note`. Repeating it adds kinds.
-- `--area`, `--workstream`: exact match, case-insensitive.
+- `--area`, `--workstream`: the whole name, ignoring case and surrounding spaces (`emit`
+  stores an area as given).
 - `--live`: keep only events whose lifecycle is `active`, `open`, `resumable` or
   `recorded`.
 - `--limit`: hits shown, default 10.
 
-An empty value is a usage error, not a dropped filter: it is what an unset shell variable
-produces.
+An empty `--area`, `--workstream` or `--project` is a usage error, not a dropped flag: it
+is what an unset shell variable produces, and the answer would be about something else.
 
 No date flag: the one date-filtered scan in the measured cases missed an entry two days
 outside its window.
@@ -153,10 +158,10 @@ terms: merge 212 · adapter 31 · ci 87
 - The `terms:` line gives the number of events in the log containing each term, before any
   filter, so a session can see which word is rare or absent and reword.
 - Each hit is two lines. The first: full ULID, kind, lifecycle (with `by <ulid>` when
-  retired, and `to <doc>` when promoted), date, area, workstream. The second: up to 200
-  runes of the body around the first occurrence of the rarest matched term, or
-  the start of the body when the match is outside it. Control characters are stripped
-  with `render.NoControl`, as `show` does.
+  retired, and `to <doc>` when promoted), date, area, workstream. The second, unless the
+  body is empty: up to 200 runes of it around the first occurrence of the rarest matched
+  term it holds, or its start when the match is elsewhere. Control characters are
+  stripped with `render.NoControl`, as `show` does.
 - Lifecycle is the only status printed. The as-recorded `status` field, which `show`
   prints in its header, is left out: on a closed open-item it still reads `open`.
 - Ten hits are about 3KB.
@@ -167,10 +172,10 @@ terms: merge 212 · adapter 31 · ci 87
 {
   "schema_version": 1,
   "project": "acme-api",
-  "terms": [{"term": "merge", "events": 212}],
+  "terms": [{"term": "merge", "events": 212}, {"term": "adapter", "events": 31}],
   "total": 12,
   "hits": [
-    {"score": 9140, "matched": ["adapter", "merge"],
+    {"score": 9140, "matched": ["merge", "adapter"],
      "record": {"lifecycle": "active", "event": {}}}
   ]
 }
@@ -181,7 +186,8 @@ terms: merge 212 · adapter 31 · ci 87
 lifecycle value is added, so `schema_version` stays 1 under the existing rule
 ([JSON projection](2026-09-14-json-projection-design.md)). Both forms take the lifecycle
 from `render.LifecycleOf`. On an event it cannot place (a kind this build does not know,
-an id reused across kinds) the JSON form fails whole, as `show --json` does. The text form
+an id reused across kinds) the JSON form fails whole when it is among the hits shown, as
+`show --json` does. The text form
 prints that hit with the lifecycle `unknown`, so one odd line does not hide the rest.
 
 ### Exit status
@@ -199,9 +205,10 @@ holds no events (a wrong directory, a mistyped `--project`), stderr says so.
 
 - The output is a function of the event set and the arguments. No clock, no index file,
   no cache. A log whose lines are reordered (a git merge of two machines' logs) gives
-  byte-identical output.
+  byte-identical output. This holds for distinct ids, as it does for the fold: events that
+  share one, which `Store.Append` refuses to write, keep their order in the log.
 - Every query is a full scan. On the largest log measured (5.4MB) it takes a quarter of a
-  second.
+  second; on eleven copies of it (54,580 events), half a second to two seconds.
 - Reading is as strict as `show` and `render`: an unparsable line fails the whole read.
 
 ## `director show <prefix>`

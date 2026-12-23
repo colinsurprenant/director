@@ -302,7 +302,7 @@ func TestInstallRefusesNativeWindows(t *testing.T) {
 		t.Fatal("refused install must not write the settings file")
 	}
 	// `status` is a deprecated alias of brief, not a verb to recommend.
-	if !strings.Contains(stderr, "(emit, render, brief, show, resolve) all work natively without install") || strings.Contains(stderr, "status") {
+	if !strings.Contains(stderr, "(emit, render, brief, show, search, resolve) all work natively without install") || strings.Contains(stderr, "status") {
 		t.Errorf("the refusal must list the live manual verbs and not status:\n%s", stderr)
 	}
 

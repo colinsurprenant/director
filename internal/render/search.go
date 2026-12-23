@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/id"
 )
 
 // SearchDefaultLimit is how many hits a search shows unless told otherwise.
@@ -30,8 +31,8 @@ const lifecycleUnknown = "unknown"
 type SearchQuery struct {
 	Terms      []string     // from SearchTerms
 	Kinds      []event.Kind // empty for every kind
-	Area       string       // exact, any case; empty for every area
-	Workstream string       // exact, any case; empty for every workstream
+	Area       string       // whole, any case; empty for every area
+	Workstream string       // whole, any case; empty for every workstream
 	Live       bool         // leave out what the fold has retired
 	Limit      int          // hits kept; the total still counts the rest
 }
@@ -84,25 +85,22 @@ func SearchTerms(args []string) []string {
 // lifecycle in proj (the fold of the same events). It is a function of the event
 // set and the query alone: no clock, and whole numbers only, because Go may fuse
 // floating-point operations differently per architecture and two machines would
-// then order near-ties differently.
+// then order near-ties differently. The one exception is Fold's: events that
+// share an id, which Store.Append refuses to write, keep their order in the log.
 //
 // A close-marker without a body is not searched. It says nothing its open-item's
 // "closed by" label does not, and being almost empty it would outrank every real
 // match on a workstream or area name.
 func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
-	type doc struct {
-		ev   event.Event
-		text string
-	}
-	docs := make([]doc, 0, len(events))
+	docs := make([]searchDoc, 0, len(events))
 	var totalLen int64
 	for _, ev := range events {
 		if isCloseMarker(ev) && ev.Body == "" {
 			continue
 		}
-		text := searchedText(ev)
-		totalLen += int64(len(text))
-		docs = append(docs, doc{ev, text})
+		d := newSearchDoc(ev)
+		totalLen += int64(len(d.text))
+		docs = append(docs, d)
 	}
 
 	res := SearchResult{Terms: make([]TermCount, len(q.Terms))}
@@ -110,7 +108,7 @@ func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
 	for i, term := range q.Terms {
 		n := 0
 		for _, d := range docs {
-			if strings.Contains(d.text, term) {
+			if d.count(term) > 0 {
 				n++
 			}
 		}
@@ -126,12 +124,12 @@ func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
 		}
 		hit := SearchHit{Event: d.ev}
 		for i, term := range q.Terms {
-			count := strings.Count(d.text, term)
+			count := d.count(term)
 			if count == 0 {
 				continue
 			}
 			hit.Matched = append(hit.Matched, term)
-			hit.Score += matchScore(weights[i], int64(count), int64(len(d.text)), totalLen/int64(len(docs)))
+			hit.Score += matchScore(weights[i], int64(count), int64(len(d.text)), totalLen, int64(len(docs)))
 		}
 		if len(q.Terms) > 0 && len(hit.Matched) == 0 {
 			continue
@@ -163,16 +161,45 @@ func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
 
 func (q SearchQuery) passes(ev event.Event) bool {
 	return (len(q.Kinds) == 0 || slices.Contains(q.Kinds, ev.Type)) &&
-		(q.Area == "" || strings.EqualFold(q.Area, ev.Area)) &&
-		(q.Workstream == "" || strings.EqualFold(q.Workstream, ev.Workstream))
+		(q.Area == "" || sameName(q.Area, ev.Area)) &&
+		(q.Workstream == "" || sameName(q.Workstream, ev.Workstream))
 }
 
-// searchedText is what a term is looked for in: the body and every tag that
-// names something, ids included, so searching an id also finds what refers to
-// it. The newline keeps a term from matching across two fields.
-func searchedText(ev event.Event) string {
-	fields := append([]string{ev.Body, ev.Area, ev.Workstream, ev.ID, ev.PromotedTo, ev.AddressedTo}, ev.Refs...)
-	return strings.ToLower(strings.Join(fields, "\n"))
+// sameName ignores surrounding spaces because emit stores --area with them.
+func sameName(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// searchDoc is an event as the terms see it.
+type searchDoc struct {
+	ev   event.Event
+	text string   // the body and the tags that name something, lower case
+	ids  []string // the event's own id and its refs
+}
+
+func newSearchDoc(ev event.Event) searchDoc {
+	// The newline keeps a term from matching across two fields.
+	text := strings.Join([]string{ev.Body, ev.Area, ev.Workstream, ev.PromotedTo, ev.AddressedTo}, "\n")
+	return searchDoc{ev: ev, text: strings.ToLower(text), ids: append([]string{ev.ID}, ev.Refs...)}
+}
+
+// count is how often term occurs in d. The ids are matched only by a term that
+// can be the beginning of one: they are random letters, so a short word like
+// "qa" turns up inside them by chance far more often than anyone writes it.
+func (d searchDoc) count(term string) int {
+	n := strings.Count(d.text, term)
+	prefix, err := id.ParsePrefix(term)
+	if err != nil {
+		if prefix, err = id.Parse(term); err != nil {
+			return n
+		}
+	}
+	for _, ref := range d.ids {
+		if strings.HasPrefix(ref, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 // termWeight is 1 + floor(log2(total/containing)): each halving of how many
@@ -185,13 +212,14 @@ func termWeight(total, containing int) int64 {
 //
 //	1000 · weight · count / (count + 0.3 + 0.9·length/average)
 //
-// with the fraction scaled by 10·average so that every step is an integer. It is
-// BM25's correction at its usual constants (k1 1.2, b 0.75). A match counts for
-// less in a long event, which otherwise wins by touching on everything (a
-// handoff is often several times longer than a decision), and a repeated term
-// counts for a little more, never for more than 1000 · weight.
-func matchScore(weight, count, length, average int64) int64 {
-	return 1000 * weight * 10 * average * count / (average*(10*count+3) + 9*length)
+// rounded down. average is totalLength/events, and the fraction is scaled by
+// 10·totalLength so that the one division is the last step. It is BM25's
+// correction at its usual constants (k1 1.2, b 0.75). A match counts for less in
+// a long event, which otherwise wins by touching on everything (a handoff is
+// often several times longer than a decision), and a repeated term counts for a
+// little more, never for more than 1000 · weight.
+func matchScore(weight, count, length, totalLength, events int64) int64 {
+	return 1000 * weight * 10 * totalLength * count / (totalLength*(10*count+3) + 9*length*events)
 }
 
 // SearchText is the text form of a search result.
@@ -258,8 +286,8 @@ func (h SearchHit) label() string {
 	return label
 }
 
-// snippet is the part of body around its rarest matched term (events says how
-// many events contain each), or its start when the terms matched elsewhere.
+// snippet is the part of body around the rarest matched term it holds (events
+// says how many events contain each), or its start when it holds none.
 func snippet(body string, matched []string, events map[string]int) string {
 	body = strings.TrimSpace(NoControl(body))
 	lower := strings.ToLower(body)

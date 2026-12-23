@@ -171,7 +171,7 @@ a bounded **digest** of current state. That block is your **authoritative curren
   next compaction. Perfect context that you ignore and rediscover is no better than no context.
 - The digest is an **INDEX**: every line is a capped headline, not the full text. The sanctioned
   deeper read is `director show <ulid>` — one event in full, one deterministic hop from any
-  headline (a unique prefix of the ULID works). Before touching an area, pull the full bodies
+  headline (a unique ULID prefix of 6 or more characters works). Before touching an area, pull the full bodies
   of its decisions rather than guessing past a headline.
 - What the digest does not show, find with `director search <words>`: it covers the whole log,
   notes and closed or superseded entries included, and labels each with its current status.

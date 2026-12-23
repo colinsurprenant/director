@@ -125,9 +125,9 @@ projections:
               (default: current workstream; --workstream <ws> targets a sibling;
               --all: every open item in the project; --closeout <ws>: <ws>'s
               items plus possibly related ones; the three cannot be combined)
-  show        one event in full by ULID or unique prefix — the pull path behind
-              the digest's capped headlines (+ --json; --project targets another
-              project)
+  show        one event in full by ULID or a unique prefix of 6+ characters —
+              the pull path behind the digest's capped headlines (+ --json;
+              --project targets another project)
   search      find events by word across the whole log, notes and closed items
               included, each with its current status (--kind, --area,
               --workstream and --live filter, and list newest first without

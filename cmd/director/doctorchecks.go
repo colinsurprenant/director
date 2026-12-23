@@ -646,7 +646,7 @@ func lateWriteChecks(scan []projectSchema) []check {
 // logReadChecks reports what the scan could not read whole: a walk that failed, a
 // log whose read stopped early, and a log with lines that do not parse (a
 // truncated append, a hand edit). Doctor uses the lines that parse, but the verbs
-// that fold a log (render, brief, show, the SessionStart digest) refuse it, which
+// that fold a log (render, brief, show, search, the SessionStart digest) refuse it, which
 // is worth a line of its own.
 func logReadChecks(scan []projectSchema) []check {
 	var out []check
@@ -661,7 +661,7 @@ func logReadChecks(scan []projectSchema) []check {
 		}
 		if p.badLines > 0 {
 			out = append(out, check{"log lines", levelWarn, fmt.Sprintf(
-				"%s has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief and show cannot read this log until the bad line is repaired or removed",
+				"%s has %d line(s) in its log that do not parse as events (the first is line %d): the schema checks here use the lines that do, but director render, brief, show and search cannot read this log until the bad line is repaired or removed",
 				p.key, p.badLines, p.firstBad)})
 		}
 	}

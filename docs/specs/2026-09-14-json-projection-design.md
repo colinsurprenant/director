@@ -156,7 +156,8 @@ line and the JSON lifecycle agree.
 
 ## Versioning
 
-`schema_version` versions the render and show envelopes; the nested event's
+`schema_version` versions the render, show and
+[search](2026-12-01-log-search-design.md) envelopes; the nested event's
 `schema_version` versions the durable record and moves on its own.
 
 - Adding a new optional field does not bump the version. Consumers must ignore fields
@@ -190,12 +191,12 @@ stderr names the cause.
 | Cause | `render --json` | `show --json` |
 |---|---|---|
 | Success | 0 | 0 |
-| No event with that ULID in the project | n/a | 1 |
+| No event with that ULID in the project, or several with that prefix | n/a | 1 |
 | The log cannot be read or parsed, or the project cannot be resolved | 1 | 1 |
 | The event's type is not projected | n/a | 1 |
 | Invariant violation (see the lifecycle section) | n/a | 1 |
 | `--verify` finds the re-fold differs | 1 | n/a |
-| Usage: an unknown flag, a `--project` that is not a repo-key, positional arguments (`render`), or anything but exactly one well-formed ULID (`show`) | 2 | 2 |
+| Usage: an unknown flag, a `--project` that is not a repo-key, positional arguments (`render`), or anything but exactly one well-formed ULID or ULID prefix (`show`) | 2 | 2 |
 
 `render` still writes its manifest as before; a manifest write failure is reported on
 stderr and does not change the exit code. Text `show` is outside this table: it is

@@ -111,8 +111,8 @@ func TestSearchJSONGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One event of 12 holds "weekly": weight 1 + floor(log2 12) = 4. Its text is
-	// 23+7+8+26+0+0 bytes and the 5 newlines between: 69, the average is 76.
-	// 1000·4·10·76·1 / (76·13 + 9·69) = 1889.
+	// 23+7+8+0+0 bytes and the 4 newlines between: 42. The 12 texts hold 485.
+	// 1000·4·10·485·1 / (485·13 + 9·42·12) = 1789.
 	want := `{
   "schema_version": 1,
   "project": "widget",
@@ -129,7 +129,7 @@ func TestSearchJSONGolden(t *testing.T) {
   "total": 1,
   "hits": [
     {
-      "score": 1889,
+      "score": 1789,
       "matched": [
         "weekly"
       ],
@@ -225,6 +225,13 @@ func TestSearchMatchesEveryNamingField(t *testing.T) {
 			}
 		})
 	}
+	// Ids are random letters: only the beginning of one counts as a match.
+	random := []event.Event{{ID: "01KQAQAQAQA000000000000QA1", Type: event.KindNote, Workstream: "w", Refs: []string{"01KQAZ00000000000000000QA2"}, Body: "x"}}
+	for word, want := range map[string]int{"qa": 0, "qaqaqa": 0, "01kqa": 0, "01kqaq": 1, "01KQAZ00000000000000000QA2": 1} {
+		if got := search(random, SearchQuery{}, word); got.Total != want || got.Terms[0].Events != want {
+			t.Errorf("%q matched %d events (counted %d), want %d", word, got.Total, got.Terms[0].Events, want)
+		}
+	}
 	addressed := []event.Event{{ID: sid(1), Type: event.KindNote, Workstream: "a", AddressedTo: "billing", Body: "x"}}
 	if got := hitIDs(search(addressed, SearchQuery{}, "billing")); len(got) != 1 {
 		t.Errorf("addressed_to is not searched")
@@ -245,6 +252,7 @@ func TestSearchFilters(t *testing.T) {
 		{"kind", SearchQuery{Kinds: []event.Kind{event.KindNote}}, nil, []string{sid(13), sid(6)}},
 		{"two kinds", SearchQuery{Kinds: []event.Kind{event.KindNote, event.KindOpenItem}}, nil, []string{sid(13), sid(6), sid(5), sid(4)}},
 		{"area, whole and any case", SearchQuery{Area: "CI"}, nil, []string{sid(5), sid(4), sid(3)}},
+		{"area with stray spaces", SearchQuery{Area: " ci "}, nil, []string{sid(5), sid(4), sid(3)}},
 		{"area is not a substring", SearchQuery{Area: "rel"}, nil, nil},
 		{"workstream", SearchQuery{Workstream: "Billing"}, nil, []string{sid(8), sid(7), sid(6)}},
 		{"live, newest first", SearchQuery{Live: true}, nil, []string{sid(13), sid(11), sid(10), sid(8), sid(6), sid(5), sid(2)}},
@@ -256,6 +264,10 @@ func TestSearchFilters(t *testing.T) {
 				t.Errorf("hits = %v, want %v", got, tt.want)
 			}
 		})
+	}
+	spaced := []event.Event{{ID: sid(1), Type: event.KindNote, Workstream: "w", Area: " hooks", Body: "x"}}
+	if got := hitIDs(search(spaced, SearchQuery{Area: "hooks"})); len(got) != 1 {
+		t.Errorf("an area stored with a leading space is out of reach")
 	}
 	// The counts describe the log, not the filter: they tell a rare word from a
 	// common one.
@@ -297,6 +309,15 @@ func TestSearchOrder(t *testing.T) {
 			note(3, "lexer parser and some words"))
 		if got := hitIDs(search(events, SearchQuery{}, "parser", "lexer")); !slices.Equal(got, []string{sid(3), sid(2), sid(1)}) {
 			t.Errorf("hits = %v", got)
+		}
+	})
+	// The mean length here is 44.5. Rounded before the division, it would score
+	// these two apart and put the retired one first.
+	t.Run("the average is not rounded", func(t *testing.T) {
+		for _, tt := range []struct{ count, length int64 }{{3, 36}, {4, 53}} {
+			if got := matchScore(1, tt.count, tt.length, 36+53, 2); got != 744 {
+				t.Errorf("matchScore(count %d, length %d) = %d, want 744", tt.count, tt.length, got)
+			}
 		}
 	})
 	t.Run("equal scores: live first, then newest", func(t *testing.T) {
