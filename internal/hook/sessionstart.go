@@ -454,9 +454,11 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			digestUnits := utf16Units(current)
 			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume choice) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
 			if compacted {
-				// Last, so the sizes logged above are the ones every start reports.
+				// After the split, which says what to groom or trim: the steps are
+				// neither, so they are reported on their own.
 				compactionSteps = afterCompactionSteps
 				ctx = assemble(current)
+				detail += fmt.Sprintf("; with the after-compaction steps, %d units injected", utf16Units(ctx))
 			}
 		} else {
 			detail += fmt.Sprintf("; groom the log (%s)", groom)

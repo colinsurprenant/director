@@ -499,9 +499,12 @@ func TestSessionStartAfterCompactionSteps(t *testing.T) {
 		if !strings.Contains(head, "▸ Director:") {
 			t.Errorf("the greeting line must stay above the protocol:\n%s", head)
 		}
-		// The longer lead, for a log written by a newer director, is the worst case.
-		worst := newerSchemaLead(1_000_000) + strings.TrimPrefix(head, groundTruthLead)
-		if n := utf16Units(worst); n > previewUnits {
+		if health := readHealth(t, hub); !strings.Contains(health, "after-compaction steps, "+strconv.Itoa(utf16Units(ctx))+" units injected") {
+			t.Errorf("the health line must report the size actually injected (%d):\n%s", utf16Units(ctx), health)
+		}
+		// The same with the longer lead, for a log written by a newer director.
+		longLead := newerSchemaLead(1_000_000) + strings.TrimPrefix(head, groundTruthLead)
+		if n := utf16Units(longLead); n > previewUnits {
 			t.Errorf("steps and greeting end at %d units, past the %d an over-cap preview keeps", n, previewUnits)
 		}
 	})
