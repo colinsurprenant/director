@@ -2050,9 +2050,9 @@ func TestSessionStartBudgetShortensOpenItemsBeforeCollapsingBand(t *testing.T) {
 	// 21 open-items × ~332 units ≈ 7K units of open-set on top of ~4.4K of
 	// fixed blocks and the 3-line unseen band: over the 10,000-unit budget at
 	// rung 1 (11,954 measured), under it once the headlines shorten at rung 2
-	// (9,245 measured, 755 units of headroom). The fixture is ASCII, so
-	// units == bytes; the payload moves ~1 unit per TMPDIR character (measured
-	// with a 49-character macOS TMPDIR).
+	// (9,245 measured, 755 units of headroom). The payload
+	// moves ~1 unit per TMPDIR character (measured with a 49-character macOS
+	// TMPDIR).
 	openBody := strings.Repeat("open loop ", 29) // 290 chars: whole at the normal cap, cut at the compact one
 	var ids []string
 	for i := 0; i < 21; i++ {
@@ -2145,8 +2145,8 @@ func TestSessionStartBudgetCollapsesUnseenBandOnLastRung(t *testing.T) {
 	// the 10,000-unit budget at rung 1 (14,053 measured) and still at rung 2
 	// (11,344 measured, headlines shortened, band shown), under it once the
 	// band collapses too at rung 3 (9,336 measured, 664 units of headroom).
-	// The fixture is ASCII, so units == bytes; the payload moves ~1 unit per
-	// TMPDIR character (measured with a 49-character macOS TMPDIR).
+	// The payload moves ~1 unit per TMPDIR character (measured with a
+	// 49-character macOS TMPDIR).
 	openBody := strings.Repeat("open loop ", 29) // 290 chars: under the 300-rune normal cap
 	var ids []string
 	var escalateID string
@@ -2215,9 +2215,9 @@ func TestSessionStartBudgetSkipsShorteningWhenOpenItemsAlreadyShort(t *testing.T
 	// 85 short open-items × ~53 units ≈ 4.5K units of open-set on top of
 	// ~4.7K of fixed blocks and the 10-line unseen band (~2K): over the
 	// 10,000-unit budget at rung 1 (11,194 measured), under it once the band
-	// collapses at rung 3 (9,186 measured, 814 units of headroom). The fixture
-	// is ASCII, so units == bytes; the payload moves ~1 unit per TMPDIR
-	// character (measured with a 49-character macOS TMPDIR).
+	// collapses at rung 3 (9,186 measured, 814 units of headroom). The payload
+	// moves ~1 unit per TMPDIR character (measured with a 49-character macOS
+	// TMPDIR).
 	for i := 0; i < 85; i++ {
 		if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindOpenItem, Area: "sync", Body: "short loop"}); err != nil {
 			t.Fatalf("seed open-item %d: %v", i, err)

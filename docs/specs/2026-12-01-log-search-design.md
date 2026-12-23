@@ -101,15 +101,15 @@ outside its window.
 
 ### Order
 
-Integer arithmetic only, so the order is identical on every machine:
+Integer arithmetic only (128 bits for the one large product), so the order is identical on
+every machine:
 
 1. Score, highest first. Each matching term adds
    `1000 · w · c / (c + 0.3 + 0.9 · length / average)`, rounded down, where
    - `w` is `1 + floor(log2(N / n))`, with `N` the number of searched events in the log and
      `n` the number containing the term, so a rare term outweighs a common one;
    - `c` is how often the term occurs in the event, so a repeat counts a little more, and
-     never for more than `1000 · w` in all (past 1000 occurrences it stops counting, which
-     keeps the arithmetic inside 64 bits);
+     never for more than `1000 · w` in all;
    - `length` is the size of the event's searched text in bytes and `average` the mean
      over the log, so a match counts for less in a long event.
 2. On equal score, live events before retired ones.

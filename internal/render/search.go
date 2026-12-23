@@ -22,11 +22,6 @@ const (
 	snippetLead  = 60
 )
 
-// maxCount is where a repeated term stops counting. The score has all but
-// levelled off long before, and the cap keeps matchScore's products inside an
-// int64 on a log of up to 14 GB.
-const maxCount = 1000
-
 // lifecycleUnknown labels a text hit LifecycleOf cannot place. The JSON form
 // has no such value: it fails instead, as `show --json` does.
 const lifecycleUnknown = "unknown"
@@ -179,17 +174,13 @@ func sameName(a, b string) bool {
 type searchDoc struct {
 	ev   event.Event
 	text string   // the body and the tags that name something, lower case
-	ids  []string // the event's own id and its refs, upper case
+	ids  []string // the event's own id and its refs
 }
 
 func newSearchDoc(ev event.Event) searchDoc {
 	// The newline keeps a term from matching across two fields.
 	text := strings.Join([]string{ev.Body, ev.Area, ev.Workstream, ev.PromotedTo, ev.AddressedTo}, "\n")
-	d := searchDoc{ev: ev, text: strings.ToLower(text), ids: []string{strings.ToUpper(ev.ID)}}
-	for _, ref := range ev.Refs {
-		d.ids = append(d.ids, strings.ToUpper(ref))
-	}
-	return d
+	return searchDoc{ev: ev, text: strings.ToLower(text), ids: append([]string{ev.ID}, ev.Refs...)}
 }
 
 // count is how often term occurs in d. The ids are matched only by a term that
@@ -221,15 +212,19 @@ func termWeight(total, containing int) int64 {
 //
 //	1000 · weight · count / (count + 0.3 + 0.9·length/average)
 //
-// rounded down. average is totalLength/events, and the fraction is scaled by
-// 10·totalLength so that the one division is the last step. It is BM25's
-// correction at its usual constants (k1 1.2, b 0.75). A match counts for less in
-// a long event, which otherwise wins by touching on everything (a handoff is
-// often several times longer than a decision), and a repeated term counts for a
-// little more, never for more than 1000 · weight.
+// rounded down. It is BM25's correction at its usual constants (k1 1.2, b 0.75).
+// A match counts for less in a long event, which otherwise wins by touching on
+// everything (a handoff is often several times longer than a decision), and a
+// repeated term counts for a little more, never for more than 1000 · weight.
+//
+// average is totalLength/events, and the fraction is scaled by 10·totalLength so
+// that the one division is the last step. The product it divides takes 128 bits:
+// a word repeated through a very large log would overflow 64, and a wrapped
+// score reverses the order.
 func matchScore(weight, count, length, totalLength, events int64) int64 {
-	count = min(count, maxCount)
-	return 1000 * weight * 10 * totalLength * count / (totalLength*(10*count+3) + 9*length*events)
+	hi, lo := bits.Mul64(uint64(1000*weight*10*count), uint64(totalLength))
+	score, _ := bits.Div64(hi, lo, uint64(totalLength*(10*count+3)+9*length*events))
+	return int64(score)
 }
 
 // SearchText is the text form of a search result.
