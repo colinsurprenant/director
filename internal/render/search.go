@@ -22,6 +22,11 @@ const (
 	snippetLead  = 60
 )
 
+// maxCount is where a repeated term stops counting. The score has all but
+// levelled off long before, and the cap keeps matchScore's products inside an
+// int64 on a log of up to 14 GB.
+const maxCount = 1000
+
 // lifecycleUnknown labels a text hit LifecycleOf cannot place. The JSON form
 // has no such value: it fails instead, as `show --json` does.
 const lifecycleUnknown = "unknown"
@@ -174,13 +179,17 @@ func sameName(a, b string) bool {
 type searchDoc struct {
 	ev   event.Event
 	text string   // the body and the tags that name something, lower case
-	ids  []string // the event's own id and its refs
+	ids  []string // the event's own id and its refs, upper case
 }
 
 func newSearchDoc(ev event.Event) searchDoc {
 	// The newline keeps a term from matching across two fields.
 	text := strings.Join([]string{ev.Body, ev.Area, ev.Workstream, ev.PromotedTo, ev.AddressedTo}, "\n")
-	return searchDoc{ev: ev, text: strings.ToLower(text), ids: append([]string{ev.ID}, ev.Refs...)}
+	d := searchDoc{ev: ev, text: strings.ToLower(text), ids: []string{strings.ToUpper(ev.ID)}}
+	for _, ref := range ev.Refs {
+		d.ids = append(d.ids, strings.ToUpper(ref))
+	}
+	return d
 }
 
 // count is how often term occurs in d. The ids are matched only by a term that
@@ -219,6 +228,7 @@ func termWeight(total, containing int) int64 {
 // often several times longer than a decision), and a repeated term counts for a
 // little more, never for more than 1000 · weight.
 func matchScore(weight, count, length, totalLength, events int64) int64 {
+	count = min(count, maxCount)
 	return 1000 * weight * 10 * totalLength * count / (totalLength*(10*count+3) + 9*length*events)
 }
 

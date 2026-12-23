@@ -232,6 +232,10 @@ func TestSearchMatchesEveryNamingField(t *testing.T) {
 			t.Errorf("%q matched %d events (counted %d), want %d", word, got.Total, got.Terms[0].Events, want)
 		}
 	}
+	lower := []event.Event{{ID: sid(1), Type: event.KindNote, Workstream: "w", Refs: []string{strings.ToLower("01KQAZ00000000000000000QA2")}, Body: "x"}}
+	if got := hitIDs(search(lower, SearchQuery{}, "01KQAZ")); len(got) != 1 {
+		t.Errorf("a ref stored in lower case is out of reach")
+	}
 	addressed := []event.Event{{ID: sid(1), Type: event.KindNote, Workstream: "a", AddressedTo: "billing", Body: "x"}}
 	if got := hitIDs(search(addressed, SearchQuery{}, "billing")); len(got) != 1 {
 		t.Errorf("addressed_to is not searched")
@@ -318,6 +322,14 @@ func TestSearchOrder(t *testing.T) {
 			if got := matchScore(1, tt.count, tt.length, 36+53, 2); got != 744 {
 				t.Errorf("matchScore(count %d, length %d) = %d, want 744", tt.count, tt.length, got)
 			}
+		}
+	})
+	t.Run("a huge log does not overflow", func(t *testing.T) {
+		const body, events = 64 << 10, 200_000 // the longest body emit accepts, 13 GB of them
+		rare := matchScore(18, body, body, body*events, events)
+		common := matchScore(1, body, body, body*events, events)
+		if common <= 0 || rare <= common || rare > 18_000 {
+			t.Errorf("rare term scores %d, common %d", rare, common)
 		}
 	})
 	t.Run("equal scores: live first, then newest", func(t *testing.T) {
