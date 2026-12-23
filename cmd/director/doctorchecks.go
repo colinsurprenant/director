@@ -87,11 +87,26 @@ var versionProbeTimeout = 2 * time.Second
 var (
 	doctorDirectorVersion                  = runDirectorVersion
 	doctorPathDirs                         = func() []string { return filepath.SplitList(os.Getenv("PATH")) }
-	doctorLookDirector                     = func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil && filepath.IsAbs(p) }
+	doctorLookDirector                     = lookDirectorOnPath
 	doctorOpenCodeVersion                  = runOpenCodeVersion
 	doctorCodexExecpolicy execpolicyRunner = runCodexExecpolicyCheck
 	doctorUserHome                         = lookupUserHome
 )
+
+// lookDirectorOnPath is the PATH tier of the hooks: the first executable
+// director of an absolute PATH entry. A bare exec.LookPath stops at a hit in the
+// working directory, which the shims and the OpenCode plugin skip.
+func lookDirectorOnPath() (string, bool) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if p, err := exec.LookPath(filepath.Join(dir, "director")); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
 
 // lookupUserHome is the home directory of the named user, for a `~name` PATH
 // entry. It reads the user database and runs nothing.

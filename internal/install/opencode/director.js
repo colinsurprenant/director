@@ -140,7 +140,8 @@ function disabled() {
 // reach a model request and nothing outlives the hook that started it.
 const hookTimeoutMs = 10_000
 
-// pathBin resolves the PATH tier to a full path, from absolute PATH entries only.
+// pathBin resolves the PATH tier to a full path, from absolute PATH entries only,
+// as the bash shims do.
 // A bare spawn("director") also searches the server's working directory through a
 // relative or empty entry, where a checkout can ship its own ./director.
 function pathBin() {

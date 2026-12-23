@@ -269,6 +269,43 @@ func TestDoctorBinariesUnverifiable(t *testing.T) {
 	}
 }
 
+// TestLookDirectorOnPath: doctor finds what the hooks find, the first executable
+// director of an absolute PATH entry, wherever it is run from.
+func TestLookDirectorOnPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binaries carry POSIX permission bits, not an executable extension")
+	}
+	root := t.TempDir()
+	write := func(dir string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(root, dir, "director")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	planted := write("checkout", 0o755)
+	good := write("good", 0o755)
+	plain := write("plain", 0o644)
+	t.Chdir(filepath.Dir(planted))
+
+	for _, tc := range []struct{ name, path, want string }{
+		{"absolute", filepath.Dir(good), good},
+		{"dot before absolute", ".:" + filepath.Dir(good), good},
+		{"not executable before absolute", filepath.Dir(plain) + ":" + filepath.Dir(good), good},
+		{"only relative and empty", ".::", ""},
+		{"no PATH", "", ""},
+	} {
+		t.Setenv("PATH", tc.path)
+		if got, ok := lookDirectorOnPath(); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, ok, tc.want)
+		}
+	}
+}
+
 // notRunRow is the row doctor gives a candidate it reached through its working
 // directory and therefore did not run.
 func notRunRow(path, via, wd string) string {
