@@ -97,6 +97,8 @@
 // map: `opencode service set env NAME VALUE`).
 
 import { spawn } from "node:child_process"
+import { accessSync, constants, statSync } from "node:fs"
+import { delimiter, isAbsolute, join } from "node:path"
 
 // fallbackBin resolves the install-symlink tier (<hooks root>/bin/director) —
 // the same PATH-independent tier the bash shims probe, for GUI/launchd
@@ -138,6 +140,22 @@ function disabled() {
 // reach a model request and nothing outlives the hook that started it.
 const hookTimeoutMs = 10_000
 
+// pathBin resolves the PATH tier to a full path, from absolute PATH entries only.
+// A bare spawn("director") also searches the server's working directory through a
+// relative or empty entry, where a checkout can ship its own ./director.
+function pathBin() {
+  const name = process.platform === "win32" ? "director.exe" : "director"
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(dir)) continue
+    const bin = join(dir, name)
+    try {
+      accessSync(bin, constants.X_OK)
+      if (statSync(bin).isFile()) return bin
+    } catch {}
+  }
+  return null
+}
+
 // runHook pipes a CC-shaped payload to `director _hook <event>` and returns the
 // parsed control JSON from stdout, or null on any failure (missing binary,
 // timeout, non-JSON output). Resolution order mirrors the bash shims:
@@ -149,7 +167,7 @@ const hookTimeoutMs = 10_000
 function runHook(event, payload, { detached = false, signal } = {}) {
   const candidates = process.env.DIRECTOR_BIN
     ? [process.env.DIRECTOR_BIN]
-    : ["director", fallbackBin()].filter(Boolean)
+    : [pathBin(), fallbackBin()].filter(Boolean)
   return tryCandidates(candidates, event, payload, detached, signal)
 }
 
@@ -205,9 +223,8 @@ function runOne(bin, event, payload, detached, signal) {
       signal?.addEventListener("abort", onAbort, { once: true })
       if (signal?.aborted) kill()
       child.on("error", (err) => {
-        // ENOENT/EACCES mean "try the next candidate" — the bash shims' `command
-        // -v` tier only matches executables, so a missing or non-executable PATH
-        // entry falls through to the symlink there too. Anything else means the
+        // ENOENT/EACCES mean "try the next candidate": the file went away after
+        // pathBin saw it, or its interpreter is missing. Anything else means the
         // binary exists but failed — degrade, don't retry.
         const code = err && err.code
         finish(code === "ENOENT" || code === "EACCES" ? false : true, null)

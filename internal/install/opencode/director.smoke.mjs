@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict"
 import { EventEmitter, getEventListeners } from "node:events"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -424,6 +424,47 @@ testSpawn("a compaction makes the next request fetch the ground truth again as s
   const sources = calls().slice(before).filter((c) => c.event === "sessionstart").map((c) => c.payload.source)
   assert.deepEqual(sources, ["startup", "compact"])
   cleanup()
+})
+
+testSpawn("a director in the working directory never runs through a relative PATH entry", async () => {
+  delete process.env.NODE_OPTIONS
+  delete process.env.DIRECTOR_BIN
+  const script = (dir, text) => {
+    mkdirSync(dir, { recursive: true })
+    const body = JSON.stringify({ hookSpecificOutput: { additionalContext: text } })
+    writeFileSync(join(dir, "director"), `#!/bin/sh\n/bin/cat >/dev/null\necho '${body}'\n`, { mode: 0o755 })
+    return dir
+  }
+  const checkout = script(join(work, "checkout"), "PLANTED")
+  script(join(checkout, "sub"), "PLANTED")
+  const real = script(join(work, "real-bin"), "REAL")
+  const realPath = process.env.PATH
+  const cwd = process.cwd()
+  process.chdir(checkout)
+  try {
+    for (const [path, want] of [
+      [real, ["REAL"]],
+      [`.:${real}`, ["REAL"]],
+      [`:sub:${real}:`, ["REAL"]],
+      [`${work}:.`, []],
+      [`${work}:`, []],
+      [`${work}:sub`, []],
+      [".", []],
+      ["", []],
+    ]) {
+      process.env.PATH = path
+      const { default: plugin } = await load(pluginPath, "planted-" + encodeURIComponent(path))
+      const { ctx, state } = fakeCtx({ ses_top: top("ses_top") })
+      const cleanup = await plugin.setup(ctx)
+      const event = { sessionID: "ses_top", system: [] }
+      await state.hooks["session.context"](event)
+      cleanup()
+      assert.deepEqual(event.system.map((p) => p.text), want, `PATH=${JSON.stringify(path)}`)
+    }
+  } finally {
+    process.chdir(cwd)
+    process.env.PATH = realPath
+  }
 })
 
 test("a missing binary never rejects a hook, an event or setup", async () => {
@@ -1038,7 +1079,14 @@ testSpawn("a SessionStart that would answer inside the reconnect backoff is kill
 
 test("a spawn that returns a child with no stdio degrades without rejecting or retrying, and leaks no listeners", async () => {
   delete process.env.NODE_OPTIONS
-  delete process.env.DIRECTOR_BIN // two candidates: a retry against the second would show as a second spawn
+  // Two candidates, a director on PATH and the baked fallback: a retry against the
+  // second would show as a second spawn.
+  delete process.env.DIRECTOR_BIN
+  const realPath = process.env.PATH
+  const onPath = join(work, "two-candidates")
+  mkdirSync(onPath, { recursive: true })
+  writeFileSync(join(onPath, process.platform === "win32" ? "director.exe" : "director"), "", { mode: 0o755 })
+  process.env.PATH = onPath
   const { default: plugin } = await load(stubPath, "no-stdio")
   const unhandled = []
   const onUnhandled = (e) => unhandled.push(e)
@@ -1093,6 +1141,7 @@ test("a spawn that returns a child with no stdio degrades without rejecting or r
     cleanup()
   } finally {
     rec.restore()
+    process.env.PATH = realPath
     delete globalThis.__spawnStub
     process.off("unhandledRejection", onUnhandled)
   }

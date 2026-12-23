@@ -8,12 +8,14 @@ set -u
 
 director_bin="${DIRECTOR_BIN:-}"
 if [ -z "$director_bin" ]; then
-  if command -v director >/dev/null 2>&1; then
-    director_bin="director"
-  else
-    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    director_bin="$here/../bin/director"
-  fi
+  director_bin="$(command -v director 2>/dev/null)"
+  case "$director_bin" in
+    /*) ;;
+    *)
+      here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+      director_bin="$here/../bin/director"
+      ;;
+  esac
 fi
 
 if [ ! -x "$director_bin" ] && ! command -v "$director_bin" >/dev/null 2>&1; then

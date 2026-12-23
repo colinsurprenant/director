@@ -87,7 +87,7 @@ var versionProbeTimeout = 2 * time.Second
 var (
 	doctorDirectorVersion                  = runDirectorVersion
 	doctorPathDirs                         = func() []string { return filepath.SplitList(os.Getenv("PATH")) }
-	doctorLookDirector                     = func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil }
+	doctorLookDirector                     = func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil && filepath.IsAbs(p) }
 	doctorOpenCodeVersion                  = runOpenCodeVersion
 	doctorCodexExecpolicy execpolicyRunner = runCodexExecpolicyCheck
 	doctorUserHome                         = lookupUserHome
@@ -439,9 +439,9 @@ type binaryCandidate struct {
 // DIRECTOR_BIN path, and a relative shim fallback (a relative DIRECTOR_HOOKS_DIR,
 // or a relative HOME, makes in.binPath relative) name the working directory of
 // whatever process looks `director` up, so they are resolved against doctor's own
-// (in.workdir) and flagged on the candidate with a via: a hook resolves them
-// against its own directory, but they are what a shell started where doctor runs
-// would run. Without a working directory they are skipped, not guessed. A path
+// (in.workdir) and flagged on the candidate with a via: a hook takes no relative
+// PATH entry and resolves the other two against its own directory, but they are
+// what a shell started where doctor runs would run. Without a working directory they are skipped, not guessed. A path
 // is listed once (by its resolved file), under the spelling that came first,
 // except that an absolute spelling replaces a flagged one: the file is then
 // reached without the working directory, and its version can be asked for.
