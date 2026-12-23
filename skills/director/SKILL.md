@@ -171,8 +171,13 @@ a bounded **digest** of current state. That block is your **authoritative curren
   next compaction. Perfect context that you ignore and rediscover is no better than no context.
 - The digest is an **INDEX**: every line is a capped headline, not the full text. The sanctioned
   deeper read is `director show <ulid>` — one event in full, one deterministic hop from any
-  headline. Before touching an area, pull the full bodies of its listed decisions rather than
-  guessing past a headline.
+  headline (a unique prefix of the ULID works). Before touching an area, pull the full bodies
+  of its decisions rather than guessing past a headline.
+- What the digest does not show, find with `director search <words>`: it covers the whole log,
+  notes and closed or superseded entries included, and labels each with its current status.
+  Without words, filters list newest first: `director search --area <area> --kind decision`.
+  Search before you decide, and before you conclude that nothing is recorded. Do not grep the
+  log file: a raw line does not say whether it was later closed or superseded.
 - Reach for the underlying log/docs only to go **deeper** than the digest on a specific question,
   or when escalation requires a fresh authoritative read (a render can be stale — but that is a
   targeted `show`/scan, not a wholesale re-derivation of what you already hold).

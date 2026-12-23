@@ -350,6 +350,7 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"the name rides on every emit":                       "pass it on every emit: close-out finds a line's items by its name",
 		"continuing another line repeats its name":           "Continuing another workstream's position repeats that workstream's name.",
 		"full bodies one show away":                          "`director show <ulid>`",
+		"search before deciding or giving up":                "`director search <words>` finds entries across the whole log, notes included, each with its current status: search before you decide or conclude nothing is recorded.",
 		"handoff is the boundary suggestion":                 "suggest `/director:handoff`",
 		"handoff when context is filling up":                 "context filling up",
 		"a finished workstream gets complete, by name":       "When a workstream is finished, suggest `/director:complete <workstream>`",
@@ -368,6 +369,7 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"on a merged, clean worktree branch it runs `/director:complete` itself",
 		"your-resume-point-ulid",
 		"supersedes the named same-workstream handoffs",
+		"Pull an area's decisions before touching it",
 	} {
 		if strings.Contains(ctx, gone) {
 			t.Errorf("injected protocol still carries the retired wording %q:\n%s", gone, ctx)

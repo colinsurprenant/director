@@ -7,7 +7,7 @@ import (
 	"github.com/colinsurprenant/director/internal/event"
 )
 
-// JSONSchemaVersion versions the machine-readable render and show envelopes.
+// JSONSchemaVersion versions the machine-readable render, show and search envelopes.
 // It is independent of event.SchemaVersion: the event schema governs durable
 // log records, while this version governs disposable read-model output.
 const JSONSchemaVersion = 1
@@ -63,6 +63,23 @@ type JSONEvent struct {
 	Record        EventState `json:"record"`
 }
 
+// JSONSearch is the machine-readable form of `director search`. Total counts
+// every hit; Hits holds the ones within the limit, best first.
+type JSONSearch struct {
+	SchemaVersion int             `json:"schema_version"`
+	Project       string          `json:"project"`
+	Terms         []TermCount     `json:"terms"`
+	Total         int             `json:"total"`
+	Hits          []JSONSearchHit `json:"hits"`
+}
+
+// JSONSearchHit is one hit: why it ranked where it did, and its full record.
+type JSONSearchHit struct {
+	Score   int64      `json:"score"`
+	Matched []string   `json:"matched"`
+	Record  EventState `json:"record"`
+}
+
 // ProjectionJSON serializes the live projection deterministically. Empty
 // collections are always [] rather than null, so consumers do not need two
 // representations for "no state".
@@ -106,12 +123,40 @@ func ShowJSON(proj Projection, repoKey string, target event.Event) ([]byte, erro
 	out := JSONEvent{
 		SchemaVersion: JSONSchemaVersion,
 		Project:       repoKey,
-		Record: EventState{
-			Lifecycle:  lc.State,
-			RetiredBy:  lc.Retirement.By,
-			PromotedTo: lc.Retirement.PromotedTo,
-			Event:      target,
-		},
+		Record:        eventState(lc, target),
+	}
+	return marshalJSON(out)
+}
+
+func eventState(lc Lifecycle, ev event.Event) EventState {
+	return EventState{
+		Lifecycle:  lc.State,
+		RetiredBy:  lc.Retirement.By,
+		PromotedTo: lc.Retirement.PromotedTo,
+		Event:      ev,
+	}
+}
+
+// SearchJSON serializes a search result. Each record is what `show --json`
+// carries for the same event, and like it one shown hit without a lifecycle
+// fails the whole output.
+func SearchJSON(res SearchResult, repoKey string) ([]byte, error) {
+	out := JSONSearch{
+		SchemaVersion: JSONSchemaVersion,
+		Project:       repoKey,
+		Terms:         append([]TermCount{}, res.Terms...),
+		Total:         res.Total,
+		Hits:          make([]JSONSearchHit, 0, len(res.Hits)),
+	}
+	for _, hit := range res.Hits {
+		if hit.LifecycleErr != nil {
+			return nil, hit.LifecycleErr
+		}
+		out.Hits = append(out.Hits, JSONSearchHit{
+			Score:   hit.Score,
+			Matched: append([]string{}, hit.Matched...),
+			Record:  eventState(hit.Lifecycle, hit.Event),
+		})
 	}
 	return marshalJSON(out)
 }

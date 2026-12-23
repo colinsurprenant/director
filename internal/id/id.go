@@ -6,6 +6,8 @@ package id
 
 import (
 	cryptorand "crypto/rand"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,4 +76,24 @@ func Time(s string) (time.Time, error) {
 		return time.Time{}, err
 	}
 	return ulid.Time(u.Time()).UTC(), nil
+}
+
+// MinPrefix is the shortest ULID prefix ParsePrefix accepts.
+const MinPrefix = 6
+
+// ParsePrefix validates s as the beginning of a ULID, shorter than a whole one,
+// and returns it in canonical upper case. It is for lookups a person or a
+// session can see the answer of. An id that is about to be written goes through
+// Parse: a prefix that matches the wrong event there would retire it.
+func ParsePrefix(s string) (string, error) {
+	if len(s) < MinPrefix || len(s) >= ulid.EncodedSize {
+		return "", fmt.Errorf("a ULID prefix is %d to %d characters", MinPrefix, ulid.EncodedSize-1)
+	}
+	p := strings.ToUpper(s)
+	for _, r := range p {
+		if !strings.ContainsRune(ulid.Encoding, r) {
+			return "", fmt.Errorf("%q is not a ULID character", r)
+		}
+	}
+	return p, nil
 }

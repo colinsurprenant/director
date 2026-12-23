@@ -82,6 +82,8 @@ func run(args []string) int {
 		return runOpenItems(rest)
 	case "show":
 		return runShow(rest)
+	case "search":
+		return runSearch(rest)
 	case "adopt": // adoption (Phase 7)
 		return runAdopt(rest)
 	case "install": // installer (Phase 5)
@@ -123,8 +125,13 @@ projections:
               (default: current workstream; --workstream <ws> targets a sibling;
               --all: every open item in the project; --closeout <ws>: <ws>'s
               items plus possibly related ones; the three cannot be combined)
-  show        one event in full by ULID — the pull path behind the digest's
-              capped headlines (+ --json; --project targets another project)
+  show        one event in full by ULID or unique prefix — the pull path behind
+              the digest's capped headlines (+ --json; --project targets another
+              project)
+  search      find events by word across the whole log, notes and closed items
+              included, each with its current status (--kind, --area,
+              --workstream and --live filter, and list newest first without
+              words; + --limit, --json, --project)
 
 adoption & install:
   adopt       register an existing repo (identity + CHARTER stub)

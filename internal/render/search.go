@@ -1,0 +1,290 @@
+package render
+
+import (
+	"fmt"
+	"math/bits"
+	"slices"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/colinsurprenant/director/internal/event"
+)
+
+// SearchDefaultLimit is how many hits a search shows unless told otherwise.
+const SearchDefaultLimit = 10
+
+// The snippet under a text hit, in runes: its size, and how much of it comes
+// before the match.
+const (
+	snippetRunes = 200
+	snippetLead  = 60
+)
+
+// lifecycleUnknown labels a text hit LifecycleOf cannot place. The JSON form
+// has no such value: it fails instead, as `show --json` does.
+const lifecycleUnknown = "unknown"
+
+// SearchQuery selects events: the filters all have to hold, and at least one
+// term has to match unless there are none.
+type SearchQuery struct {
+	Terms      []string     // from SearchTerms
+	Kinds      []event.Kind // empty for every kind
+	Area       string       // exact, any case; empty for every area
+	Workstream string       // exact, any case; empty for every workstream
+	Live       bool         // leave out what the fold has retired
+	Limit      int          // hits kept; the total still counts the rest
+}
+
+// TermCount is how many searched events contain a term, before any filter. A
+// reader sees from it which word is rare or absent, and rewords.
+type TermCount struct {
+	Term   string `json:"term"`
+	Events int    `json:"events"`
+}
+
+// SearchHit is one matching event.
+type SearchHit struct {
+	Score        int64
+	Matched      []string // the query's terms this event contains, in query order
+	Event        event.Event
+	Lifecycle    Lifecycle
+	LifecycleErr error // why Lifecycle is empty, when LifecycleOf could not place the event
+}
+
+func (h SearchHit) live() bool {
+	return h.LifecycleErr == nil && h.Lifecycle.Retirement.By == "" && h.Lifecycle.State != StateResolutionMarker
+}
+
+// SearchResult is a search's answer. Total counts every hit, Hits holds the
+// first Limit of them.
+type SearchResult struct {
+	Terms []TermCount
+	Total int
+	Hits  []SearchHit
+}
+
+// SearchTerms turns command-line words into terms: split on whitespace, lower
+// case, duplicates dropped. Splitting inside an argument is deliberate. A quoted
+// "merge adapter" taken as one phrase would answer zero hits on a log full of
+// both words, and a reader takes zero hits for "nothing is recorded".
+func SearchTerms(args []string) []string {
+	var terms []string
+	for _, arg := range args {
+		for _, term := range strings.Fields(strings.ToLower(arg)) {
+			if !slices.Contains(terms, term) {
+				terms = append(terms, term)
+			}
+		}
+	}
+	return terms
+}
+
+// Search finds the events of a log that match q, best first, each with its
+// lifecycle in proj (the fold of the same events). It is a function of the event
+// set and the query alone: no clock, and whole numbers only, because Go may fuse
+// floating-point operations differently per architecture and two machines would
+// then order near-ties differently.
+//
+// A close-marker without a body is not searched. It says nothing its open-item's
+// "closed by" label does not, and being almost empty it would outrank every real
+// match on a workstream or area name.
+func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
+	type doc struct {
+		ev   event.Event
+		text string
+	}
+	docs := make([]doc, 0, len(events))
+	var totalLen int64
+	for _, ev := range events {
+		if isCloseMarker(ev) && ev.Body == "" {
+			continue
+		}
+		text := searchedText(ev)
+		totalLen += int64(len(text))
+		docs = append(docs, doc{ev, text})
+	}
+
+	res := SearchResult{Terms: make([]TermCount, len(q.Terms))}
+	weights := make([]int64, len(q.Terms))
+	for i, term := range q.Terms {
+		n := 0
+		for _, d := range docs {
+			if strings.Contains(d.text, term) {
+				n++
+			}
+		}
+		res.Terms[i] = TermCount{Term: term, Events: n}
+		if n > 0 {
+			weights[i] = termWeight(len(docs), n)
+		}
+	}
+
+	for _, d := range docs {
+		if !q.passes(d.ev) {
+			continue
+		}
+		hit := SearchHit{Event: d.ev}
+		for i, term := range q.Terms {
+			count := strings.Count(d.text, term)
+			if count == 0 {
+				continue
+			}
+			hit.Matched = append(hit.Matched, term)
+			hit.Score += matchScore(weights[i], int64(count), int64(len(d.text)), totalLen/int64(len(docs)))
+		}
+		if len(q.Terms) > 0 && len(hit.Matched) == 0 {
+			continue
+		}
+		hit.Lifecycle, hit.LifecycleErr = LifecycleOf(proj, d.ev)
+		if q.Live && !hit.live() {
+			continue
+		}
+		res.Hits = append(res.Hits, hit)
+	}
+
+	sort.SliceStable(res.Hits, func(i, j int) bool {
+		a, b := res.Hits[i], res.Hits[j]
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		// Without terms the listing is purely newest first.
+		if len(q.Terms) > 0 && a.live() != b.live() {
+			return a.live()
+		}
+		return a.Event.ID > b.Event.ID
+	})
+	res.Total = len(res.Hits)
+	if len(res.Hits) > q.Limit {
+		res.Hits = res.Hits[:q.Limit]
+	}
+	return res
+}
+
+func (q SearchQuery) passes(ev event.Event) bool {
+	return (len(q.Kinds) == 0 || slices.Contains(q.Kinds, ev.Type)) &&
+		(q.Area == "" || strings.EqualFold(q.Area, ev.Area)) &&
+		(q.Workstream == "" || strings.EqualFold(q.Workstream, ev.Workstream))
+}
+
+// searchedText is what a term is looked for in: the body and every tag that
+// names something, ids included, so searching an id also finds what refers to
+// it. The newline keeps a term from matching across two fields.
+func searchedText(ev event.Event) string {
+	fields := append([]string{ev.Body, ev.Area, ev.Workstream, ev.ID, ev.PromotedTo, ev.AddressedTo}, ev.Refs...)
+	return strings.ToLower(strings.Join(fields, "\n"))
+}
+
+// termWeight is 1 + floor(log2(total/containing)): each halving of how many
+// events contain a term makes it worth one more.
+func termWeight(total, containing int) int64 {
+	return int64(bits.Len(uint(total / containing)))
+}
+
+// matchScore is what one term adds to an event's score:
+//
+//	1000 · weight · count / (count + 0.3 + 0.9·length/average)
+//
+// with the fraction scaled by 10·average so that every step is an integer. It is
+// BM25's correction at its usual constants (k1 1.2, b 0.75). A match counts for
+// less in a long event, which otherwise wins by touching on everything (a
+// handoff is often several times longer than a decision), and a repeated term
+// counts for a little more, never for more than 1000 · weight.
+func matchScore(weight, count, length, average int64) int64 {
+	return 1000 * weight * 10 * average * count / (average*(10*count+3) + 9*length)
+}
+
+// SearchText is the text form of a search result.
+func SearchText(res SearchResult) string {
+	var b strings.Builder
+	if len(res.Terms) > 0 {
+		counts := make([]string, len(res.Terms))
+		for i, t := range res.Terms {
+			counts[i] = fmt.Sprintf("%s %d", NoControl(t.Term), t.Events)
+		}
+		fmt.Fprintf(&b, "terms: %s\n", strings.Join(counts, " · "))
+	}
+	noun := "hits"
+	if res.Total == 1 {
+		noun = "hit"
+	}
+	fmt.Fprintf(&b, "%d %s", res.Total, noun)
+	if len(res.Hits) < res.Total {
+		fmt.Fprintf(&b, ", showing %d (--limit <n> for more)", len(res.Hits))
+	}
+	b.WriteString("\n")
+	if len(res.Hits) == 0 {
+		return b.String()
+	}
+
+	events := make(map[string]int, len(res.Terms))
+	for _, t := range res.Terms {
+		events[t.Term] = t.Events
+	}
+	b.WriteString("\n")
+	for _, hit := range res.Hits {
+		ev := hit.Event
+		fmt.Fprintf(&b, "%s %s %s %s", NoControl(ev.ID), NoControl(string(ev.Type)), hit.label(), dateTag(ev.TS))
+		if ev.Area != "" {
+			fmt.Fprintf(&b, "[%s] ", NoControl(ev.Area))
+		}
+		fmt.Fprintf(&b, "%s\n", NoControl(ev.Workstream))
+		if s := snippet(ev.Body, hit.Matched, events); s != "" {
+			fmt.Fprintf(&b, "  %s\n", s)
+		}
+	}
+	b.WriteString("\n`director show <ulid>` prints one in full.\n")
+	return b.String()
+}
+
+// EventLine is ev on one line: id, kind, date, and at most max runes of its body.
+func EventLine(ev event.Event, max int) string {
+	return fmt.Sprintf("%s %s %s%s", NoControl(ev.ID), NoControl(string(ev.Type)), dateTag(ev.TS), headline(NoControl(ev.Body), max))
+}
+
+// label is the hit's lifecycle in the words of show's lifecycle line.
+func (h SearchHit) label() string {
+	if h.LifecycleErr != nil {
+		return lifecycleUnknown
+	}
+	r := h.Lifecycle.Retirement
+	if r.By == "" {
+		return h.Lifecycle.State
+	}
+	label := fmt.Sprintf("%s by %s", r.Verb, NoControl(r.By))
+	if r.Verb == VerbPromoted && r.PromotedTo != "" {
+		label += " to " + NoControl(r.PromotedTo)
+	}
+	return label
+}
+
+// snippet is the part of body around its rarest matched term (events says how
+// many events contain each), or its start when the terms matched elsewhere.
+func snippet(body string, matched []string, events map[string]int) string {
+	body = strings.TrimSpace(NoControl(body))
+	lower := strings.ToLower(body)
+	at, rarest := 0, ""
+	for _, term := range matched {
+		i := strings.Index(lower, term)
+		if i < 0 || (rarest != "" && events[term] >= events[rarest]) {
+			continue
+		}
+		// ToLower maps rune by rune, so a rune offset holds in both strings
+		// where a byte offset may not.
+		at, rarest = utf8.RuneCountInString(lower[:i]), term
+	}
+	runes := []rune(body)
+	if len(runes) <= snippetRunes {
+		return body
+	}
+	start := min(max(at-snippetLead, 0), len(runes)-snippetRunes)
+	end := start + snippetRunes
+	s := strings.TrimSpace(string(runes[start:end]))
+	if start > 0 {
+		s = "…" + s
+	}
+	if end < len(runes) {
+		s += "…"
+	}
+	return s
+}

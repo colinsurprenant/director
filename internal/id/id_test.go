@@ -58,3 +58,27 @@ func TestParseInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePrefix(t *testing.T) {
+	for in, want := range map[string]string{
+		"01M8TC":                    "01M8TC",
+		"01m8tcbn0v":                "01M8TCBN0V",
+		"01M8TCBN0VRHMQV5Z7FD14E9W": "01M8TCBN0VRHMQV5Z7FD14E9W", // one short of a whole ULID
+	} {
+		if got, err := ParsePrefix(in); err != nil || got != want {
+			t.Errorf("ParsePrefix(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"",
+		"01M8T",                      // too short to mean one event
+		"01M8TCBN0VRHMQV5Z7FD14E9WF", // whole: Parse's to judge
+		"01M8TI",                     // I, L, O and U are not Crockford characters
+		"01M8T…",
+		"#101234",
+	} {
+		if got, err := ParsePrefix(in); err == nil {
+			t.Errorf("ParsePrefix(%q) = %q, want an error", in, got)
+		}
+	}
+}
