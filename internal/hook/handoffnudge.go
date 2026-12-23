@@ -22,9 +22,9 @@ import (
 // input_tokens + cache_creation_input_tokens + cache_read_input_tokens on the
 // LAST assistant record is the current context size. The transcript path is on
 // every hook payload, so a bounded tail-read gives a deterministic threshold
-// with zero new hook wiring. (PreCompact was rejected for this job: it has no
-// model-visible output channel — block-only — and blocking an auto-compaction
-// is a gate at the worst possible moment.)
+// with zero new hook wiring. (PreCompact was rejected for this job: its stdout
+// steers the compaction summary and never reaches the working model, and blocking
+// an auto-compaction is a gate at the worst possible moment.)
 //
 // Anti-nag semantics (the emit-guard lesson — an over-firing nudge becomes
 // wallpaper): the nudge fires ONCE per threshold crossing, recorded by a marker
@@ -34,9 +34,10 @@ import (
 // the ceiling is a genuinely new event, so one more nudge is deliberate.
 //
 // Off by default: a no-op unless DIRECTOR_HANDOFF_NUDGE_TOKENS is a positive
-// integer. The threshold is ABSOLUTE tokens by design — CC exposes the model's
-// window size only to the statusline, not to hooks or transcripts, so a
-// percent-of-window threshold cannot be derived hook-side.
+// integer. The threshold is ABSOLUTE tokens by design. Since 2.1.345 CC does give
+// hooks the model's window (context_window.context_window_size), but the point
+// where a compaction fires can sit well below it and is not in the payload, so a
+// percent-of-window threshold would still not say how close the cut is.
 
 // handoffNudgeEnv is the opt-in threshold variable, in absolute tokens
 // (e.g. 400000 for a 1M-window user targeting a 500k ceiling).
@@ -102,7 +103,8 @@ func runHandoffNudge(in Input, hub string, ws identity.Workstream) (text string,
 		f.Close()
 		return fmt.Sprintf(
 			"Director: context is at ~%dk tokens, past the %dk handoff threshold. "+
-				"Suggest /director:handoff to the human now, and emit any unrecorded decisions/open-items via `director emit` before this context is lost.",
+				"Emit any unrecorded decisions/open-items via `director emit` now, finish the current slice, and write your handoff (/director:handoff) at the next boundary. "+
+				"If the work is done there, tell the human it is a good moment to switch to a fresh session; if it is still in flight, keep going: the handoff is what makes a cut safe.",
 			usage/1000, threshold/1000), usage
 	}
 	if usage < threshold/2 {

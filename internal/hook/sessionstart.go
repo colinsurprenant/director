@@ -22,8 +22,8 @@ import (
 // state without the "build on it, don't rebuild it" instruction, a model
 // re-derives what it was already given and burns the very budget the injected
 // digest was meant to save — "memory-zero behaviour despite perfect injection"
-// (§14.2, §4.4). source=compact is handled identically: re-inject after an
-// autocompaction so the resumed model is re-grounded.
+// (§14.2, §4.4). source=compact re-injects the same block after a compaction so
+// the resumed model is re-grounded, with afterCompactionSteps added at its head.
 
 // groundTruthPreamble is the explicit authoritativeness instruction (§4.4 /
 // §14.2). It MUST lead the injected block; the digest and charter below it are
@@ -45,6 +45,24 @@ const groundTruthPreamble = groundTruthLead + groundTruthDeliveryCheck
 const groundTruthLead = "This is your authoritative current state; build on it, do not re-derive or re-read it.\n"
 
 const groundTruthDeliveryCheck = "DELIVERY CHECK (overrides the line above when it applies): if what you received is a truncated or persisted-output rendering of this block (a 'saved to' file path plus a short preview instead of the full text), the state did NOT reach you — Read that full file before doing anything else; the file, not the preview, is the authoritative block."
+
+// sourceCompact is the SessionStart source that follows a compaction.
+const sourceCompact = "compact"
+
+// afterCompactionSteps rides right under the preamble when the start follows a
+// compaction, in the head an over-cap preview keeps. A session that starts fresh
+// opens the saved file the delivery check points to; one that was just compacted
+// has a summary that reads as complete, and mostly carries on without it (Claude
+// Code sessions of December 2026: 52 of 52 fresh, cleared or resumed starts opened
+// it, 4 of 15 compacted ones). The steps name only what Director
+// owns, the block and the log: what else a session re-checks after a compaction is
+// the human's setup to say. "Once" matters where the block is sent again with
+// every request (OpenCode 2).
+const afterCompactionSteps = "## After a compaction\n" +
+	"This conversation was just compacted. Its summary does not replace this block or the log, and may miss what was recorded last. Once, before any other work:\n" +
+	"1. If this block reached you as a saved file with a preview, read that file.\n" +
+	"2. Read in full the handoff you wrote last in this session, or, if you wrote none, the position you are continuing: `director show <ulid>`.\n" +
+	"3. Read what the log gained after it, from any session: ULIDs sort by time, and `director show <ulid>` prints an entry in full. Then carry on where you were.\n"
 
 // newerSchemaLead replaces groundTruthLead when the projection counts n > 0
 // events written by a newer director (schema ≥3): the state below was folded by
@@ -149,7 +167,7 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 	// One resolution for both uses: the flavor picks the command namespace INSIDE
 	// the block and the wire shape the block travels in.
 	flavor := agentFlavor(in)
-	ctx, err := buildGroundTruth(hub, ws.RepoKey, ws.ID, in.SessionID, sessionUUID(in), flavor)
+	ctx, err := buildGroundTruth(hub, ws.RepoKey, ws.ID, in.SessionID, sessionUUID(in), flavor, in.Source == sourceCompact)
 	if err != nil {
 		logFailure(hub, EventSessionStart, in.SessionID, fmt.Sprintf("build ground truth: %v", err))
 		return nil
@@ -253,8 +271,9 @@ func utf16Units(s string) int {
 // uuid is this session's fleet-row key, used to exclude its own row from the
 // concurrent-session count. flavor switches the protocol command names
 // to the starting agent's namespace (see commandNamesFor) and, on Codex, adds
-// the protocol's add-dir line (see protocolFor).
-func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string) (string, error) {
+// the protocol's add-dir line (see protocolFor). compacted adds
+// afterCompactionSteps to a managed repo's block.
+func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string, compacted bool) (string, error) {
 	store := event.NewStore(hub, repoKey)
 	events, err := store.ReadAll()
 	if err != nil {
@@ -305,7 +324,8 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 
 	// Assembly order is survival order: any truncation (harness demotion, a
 	// human skimming) eats the tail first, so the blocks a session cannot
-	// work without ride highest — preamble+contract, then the acknowledgment
+	// work without ride highest — preamble+contract, then the after-compaction
+	// steps when there was one, then the acknowledgment
 	// banner (needed for the FIRST LINE of the first reply, so it must sit in
 	// the head a persisted-output preview keeps — tail placement made the
 	// banner conditional on the model completing the file read, observed live
@@ -322,6 +342,10 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		b.WriteString(preamble)
 		b.WriteString("\n\n")
 		if managed {
+			if compacted {
+				b.WriteString(afterCompactionSteps)
+				b.WriteString("\n")
+			}
 			b.WriteString(banner)
 			b.WriteString("\n")
 			// The concurrency note rides high (right after the banner) because it
@@ -502,8 +526,9 @@ func commandNamesFor(s, flavor string) string {
 // the first line of its first reply — a visible signal that the session rehydrated,
 // since the injection is otherwise silent. The line is pre-computed here (workstream
 // + open-item counts) so the model relays it rather than re-deriving the counts.
-// It is placed immediately after the preamble so a harness persisted-output
-// preview (head-anchored, ~2KB observed) still carries it: the banner must be
+// It is placed right after the preamble (and the after-compaction steps, when
+// present) so a harness persisted-output preview (head-anchored, ~2KB observed)
+// still carries it: the banner must be
 // printable BEFORE the full-file read the DELIVERY CHECK may demand.
 //
 // siblings > 0 appends the concurrent-session marker to the relayed line — the

@@ -442,6 +442,51 @@ func TestSessionStartCompactReinjects(t *testing.T) {
 	}
 }
 
+// TestSessionStartAfterCompactionSteps pins where the after-compaction steps go: a
+// managed repo's block after a compaction, and no other start. They only work if an
+// over-cap preview (the first 2,000 characters) still holds them, and the greeting
+// line behind them has to survive there too.
+func TestSessionStartAfterCompactionSteps(t *testing.T) {
+	const previewUnits = 2000
+	start := func(t *testing.T, hub, repo, source string) string {
+		t.Helper()
+		in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"` + source + `"}`
+		var out bytes.Buffer
+		if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		return injectedContext(t, out.String())
+	}
+
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	adoptRepo(t, hub, mustResolve(t, repo).RepoKey)
+
+	ctx := start(t, hub, repo, "compact")
+	head, _, found := strings.Cut(ctx, "## Director protocol")
+	if !found || !strings.HasPrefix(ctx, groundTruthPreamble+"\n\n"+afterCompactionSteps) {
+		t.Fatalf("the steps must follow the preamble directly:\n%s", ctx)
+	}
+	if !strings.Contains(head, "▸ Director:") {
+		t.Errorf("the greeting line must stay above the protocol:\n%s", head)
+	}
+	if n := utf16Units(head); n > previewUnits {
+		t.Errorf("steps and greeting take %d units, past the %d an over-cap preview keeps", n, previewUnits)
+	}
+	if n := utf16Units(newerSchemaLead(1_000_000) + groundTruthDeliveryCheck + "\n\n" + afterCompactionSteps); n > previewUnits {
+		t.Errorf("behind the newer-schema lead the steps end at %d units, past the %d an over-cap preview keeps", n, previewUnits)
+	}
+
+	for _, source := range []string{"startup", "resume", "clear", ""} {
+		if strings.Contains(start(t, hub, repo, source), "## After a compaction") {
+			t.Errorf("source=%q must not carry the after-compaction steps", source)
+		}
+	}
+	if strings.Contains(start(t, t.TempDir(), repo, "compact"), "## After a compaction") {
+		t.Error("an un-adopted repo has no log to re-read: it must not get the steps")
+	}
+}
+
 // TestSessionStartThrowawayDoesNotRegister verifies a session with no session_id
 // (a throwaway/subagent signal in v1) injects context but does NOT pollute fleet.
 func TestSessionStartThrowawayDoesNotRegister(t *testing.T) {
@@ -1513,6 +1558,8 @@ func TestHandoffNudgeLifecycle(t *testing.T) {
 	writeUsageTranscript(t, transcript, 120_000)
 	if got := call(); !strings.Contains(got, "/director:handoff") {
 		t.Fatalf("crossing the threshold should fire the handoff nudge, got %q", got)
+	} else if !strings.Contains(got, "at the next boundary") {
+		t.Errorf("the nudge must ask for a handoff at a boundary, not a cut mid-task, got %q", got)
 	}
 	if got := call(); got != "" {
 		t.Fatalf("second call over threshold must stay silent (marker), got %q", got)
