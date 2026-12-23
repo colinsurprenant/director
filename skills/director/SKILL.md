@@ -178,6 +178,10 @@ a bounded **digest** of current state. That block is your **authoritative curren
   Without words, filters list newest first: `director search --area <area> --kind decision`.
   Search before you decide, and before you conclude that nothing is recorded. Do not grep the
   log file: a raw line does not say whether it was later closed or superseded.
+- **After a compaction**, a block over Director's injection budget opens with an
+  `## After a compaction` list, whether the harness delivered it whole or as a preview. Do what it
+  says: reading the block, and the handoff your summary names, is receiving state, not re-deriving
+  it. Your summary is not a substitute for either.
 - Reach for the underlying log/docs only to go **deeper** than the digest on a specific question,
   or when escalation requires a fresh authoritative read (a render can be stale — but that is a
   targeted `show`/scan, not a wholesale re-derivation of what you already hold).

@@ -22,8 +22,9 @@ import (
 // state without the "build on it, don't rebuild it" instruction, a model
 // re-derives what it was already given and burns the very budget the injected
 // digest was meant to save — "memory-zero behaviour despite perfect injection"
-// (§14.2, §4.4). source=compact is handled identically: re-inject after an
-// autocompaction so the resumed model is re-grounded.
+// (§14.2, §4.4). source=compact re-injects the same block after a compaction so
+// the resumed model is re-grounded; when that block is over budget it opens with
+// afterCompactionSteps.
 
 // groundTruthPreamble is the explicit authoritativeness instruction (§4.4 /
 // §14.2). It MUST lead the injected block; the digest and charter below it are
@@ -45,6 +46,33 @@ const groundTruthPreamble = groundTruthLead + groundTruthDeliveryCheck
 const groundTruthLead = "This is your authoritative current state; build on it, do not re-derive or re-read it.\n"
 
 const groundTruthDeliveryCheck = "DELIVERY CHECK (overrides the line above when it applies): if what you received is a truncated or persisted-output rendering of this block (a 'saved to' file path plus a short preview instead of the full text), the state did NOT reach you — Read that full file before doing anything else; the file, not the preview, is the authoritative block."
+
+// sourceCompact is the SessionStart source that follows a compaction.
+const sourceCompact = "compact"
+
+// afterCompactionSteps opens the block, right under the preamble, when the start
+// follows a compaction AND the block is over budget, so that it probably arrives as
+// a preview: the head is what a preview keeps. A session that starts fresh opens the
+// saved file the delivery check points to. One that was just compacted holds a
+// summary that reads as complete, and may carry on without it (one machine's Claude
+// Code sessions, December 2026: 52 of 52 fresh, cleared or resumed starts opened the
+// file, 4 of 15 compacted ones, 9 of the 11 misses being one long session). A block
+// within budget gets no steps, so they never push one over it.
+//
+// The steps name only what Director owns, the block and the log: what else a session
+// re-checks after a compaction is the human's setup to say. No event records which
+// session wrote it, so step 2 trusts the summary for "yours" and never the digest.
+// Step 3 names absences because an ended item or position leaves the block without a
+// trace, while no budget rung drops a live one. It sends the reader to the lifecycle
+// line instead of concluding: the block can be an approximation (newerSchemaLead), and
+// the item can belong to another project's log. The condition in the second sentence is
+// for OpenCode, whose plugin sends the same block again with later requests and, on
+// OpenCode 1, fetches a fresh one at the next user message.
+const afterCompactionSteps = "## After a compaction\n" +
+	"This conversation was compacted, and its summary does not replace this block. Unless you already did this for this same block since the latest summary, do it before other work (it is not the re-deriving ruled out above):\n" +
+	"1. If this block reached you as a saved file with a preview, read that file.\n" +
+	"2. If your summary names the handoff you last wrote for this work, or the position you are continuing, read it in full: `director show <ulid>`. If it names none, do not adopt one from the list as yours.\n" +
+	"3. Compare this block with your summary. Read in full the entries your summary does not know that touch your work. If your summary holds an open item or handoff this block does not list, check it before acting on it: a `lifecycle:` line in its `director show` output says how it ended. Then carry on where you were.\n"
 
 // newerSchemaLead replaces groundTruthLead when the projection counts n > 0
 // events written by a newer director (schema ≥3): the state below was folded by
@@ -149,7 +177,7 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 	// One resolution for both uses: the flavor picks the command namespace INSIDE
 	// the block and the wire shape the block travels in.
 	flavor := agentFlavor(in)
-	ctx, err := buildGroundTruth(hub, ws.RepoKey, ws.ID, in.SessionID, sessionUUID(in), flavor)
+	ctx, err := buildGroundTruth(hub, ws.RepoKey, ws.ID, in.SessionID, sessionUUID(in), flavor, in.Source == sourceCompact)
 	if err != nil {
 		logFailure(hub, EventSessionStart, in.SessionID, fmt.Sprintf("build ground truth: %v", err))
 		return nil
@@ -253,8 +281,10 @@ func utf16Units(s string) int {
 // uuid is this session's fleet-row key, used to exclude its own row from the
 // concurrent-session count. flavor switches the protocol command names
 // to the starting agent's namespace (see commandNamesFor) and, on Codex, adds
-// the protocol's add-dir line (see protocolFor).
-func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string) (string, error) {
+// the protocol's add-dir line (see protocolFor). compacted says the start follows a
+// compaction: a block still over budget after the ladder then gets
+// afterCompactionSteps.
+func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string, compacted bool) (string, error) {
 	store := event.NewStore(hub, repoKey)
 	events, err := store.ReadAll()
 	if err != nil {
@@ -305,8 +335,9 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 
 	// Assembly order is survival order: any truncation (harness demotion, a
 	// human skimming) eats the tail first, so the blocks a session cannot
-	// work without ride highest — preamble+contract, then the acknowledgment
-	// banner (needed for the FIRST LINE of the first reply, so it must sit in
+	// work without ride highest — preamble+contract, then the after-compaction
+	// steps when they apply, then the acknowledgment banner (needed for the
+	// FIRST LINE of the first reply, so it must sit in
 	// the head a persisted-output preview keeps — tail placement made the
 	// banner conditional on the model completing the file read, observed live
 	// 2026-07-04), then the write-side protocol, then identity (CHARTER), then
@@ -317,11 +348,19 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	if proj.NewerSchema > 0 {
 		preamble = newerSchemaLead(proj.NewerSchema) + groundTruthDeliveryCheck
 	}
+	// Read once: the block is assembled again on every rung, and an edit between two
+	// reads would leave the budget check and the health line describing another block.
+	charter := charterText(hub, repoKey)
+	compactionSteps := "" // set only below, once the block is known to stay over budget
 	assemble := func(digest string) string {
 		var b strings.Builder
 		b.WriteString(preamble)
 		b.WriteString("\n\n")
 		if managed {
+			if compactionSteps != "" {
+				b.WriteString(compactionSteps)
+				b.WriteString("\n")
+			}
 			b.WriteString(banner)
 			b.WriteString("\n")
 			// The concurrency note rides high (right after the banner) because it
@@ -335,7 +374,7 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			b.WriteString("\n")
 		}
 		b.WriteString("## CHARTER\n")
-		b.WriteString(charterText(hub, repoKey))
+		b.WriteString(charter)
 		b.WriteString("\n")
 		// The digest already carries its own "# director render — <key>" heading
 		// and fixed-order sections, so it is appended verbatim under the
@@ -421,6 +460,13 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			// human to the wrong place.
 			digestUnits := utf16Units(current)
 			detail += fmt.Sprintf(" — STILL over budget after every rung: the digest (open-items, handoffs) is %d units, the rest of the payload (CHARTER, protocol, banner, resume choice) %d; if the digest dominates groom the log (%s), otherwise trim the CHARTER (open-items and handoff positions are never dropped)", digestUnits, utf16Units(ctx)-digestUnits, groom)
+			if compacted {
+				// After the split, which says what to groom or trim: the steps are
+				// neither, so they are reported on their own.
+				compactionSteps = afterCompactionSteps
+				ctx = assemble(current)
+				detail += fmt.Sprintf("; with the after-compaction steps, %d units injected", utf16Units(ctx))
+			}
 		} else {
 			detail += fmt.Sprintf("; groom the log (%s)", groom)
 		}
@@ -502,9 +548,10 @@ func commandNamesFor(s, flavor string) string {
 // the first line of its first reply — a visible signal that the session rehydrated,
 // since the injection is otherwise silent. The line is pre-computed here (workstream
 // + open-item counts) so the model relays it rather than re-deriving the counts.
-// It is placed immediately after the preamble so a harness persisted-output
-// preview (head-anchored, ~2KB observed) still carries it: the banner must be
-// printable BEFORE the full-file read the DELIVERY CHECK may demand.
+// It is placed right after the preamble (and the after-compaction steps, when
+// present) so a harness persisted-output preview (head-anchored, ~2KB observed)
+// still carries it: the banner must be printable BEFORE the full-file read the
+// DELIVERY CHECK may demand.
 //
 // siblings > 0 appends the concurrent-session marker to the relayed line — the
 // banner is the one line the HUMAN is guaranteed to see, so the checkout
