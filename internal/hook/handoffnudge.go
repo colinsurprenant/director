@@ -105,7 +105,7 @@ func runHandoffNudge(in Input, hub string, ws identity.Workstream) (text string,
 			"Director: context is at ~%dk tokens, past the %dk handoff threshold. "+
 				"Mention this to the human in your next reply, and emit any unrecorded decisions/open-items via `director emit` now. "+
 				"Do not stop mid-task: keep working to the next boundary. There, if the work will resume, write your handoff (/director:handoff) and tell the human it is a good moment to switch to a fresh session; "+
-				"if it is finished, suggest /director:complete instead (a one-shot task takes a note).",
+				"if it is finished, suggest `/director:complete <workstream>` instead (a one-shot task takes a note).",
 			usage/1000, threshold/1000), usage
 	}
 	if usage < threshold/2 {

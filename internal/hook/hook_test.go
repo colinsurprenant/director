@@ -1581,7 +1581,7 @@ func TestHandoffNudgeLifecycle(t *testing.T) {
 	writeUsageTranscript(t, transcript, 120_000)
 	if got := call(); !strings.Contains(got, "/director:handoff") {
 		t.Fatalf("crossing the threshold should fire the handoff nudge, got %q", got)
-	} else if !strings.Contains(got, "to the next boundary") || !strings.Contains(got, "/director:complete") {
+	} else if !strings.Contains(got, "to the next boundary") || !strings.Contains(got, "/director:complete ") {
 		t.Errorf("the nudge must defer to a boundary and send finished work to the close-out, got %q", got)
 	}
 	if got := call(); got != "" {

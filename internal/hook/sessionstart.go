@@ -344,6 +344,9 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	if proj.NewerSchema > 0 {
 		preamble = newerSchemaLead(proj.NewerSchema) + groundTruthDeliveryCheck
 	}
+	// Read once: the block is assembled again on every rung, and an edit between two
+	// reads would leave the budget check and the health line describing another block.
+	charter := charterText(hub, repoKey)
 	compactionSteps := "" // set only below, once the block is known to stay over budget
 	assemble := func(digest string) string {
 		var b strings.Builder
@@ -367,7 +370,7 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 			b.WriteString("\n")
 		}
 		b.WriteString("## CHARTER\n")
-		b.WriteString(charterText(hub, repoKey))
+		b.WriteString(charter)
 		b.WriteString("\n")
 		// The digest already carries its own "# director render — <key>" heading
 		// and fixed-order sections, so it is appended verbatim under the
