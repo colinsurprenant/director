@@ -57,20 +57,22 @@ const sourceCompact = "compact"
 // summary that reads as complete, and may carry on without it (one machine's Claude
 // Code sessions, December 2026: 52 of 52 fresh, cleared or resumed starts opened the
 // file, 4 of 15 compacted ones, 9 of the 11 misses being one long session). A block
-// that fits arrives whole and gets no steps, so they never push one over the budget.
+// within budget gets no steps, so they never push one over it.
 //
 // The steps name only what Director owns, the block and the log: what else a session
 // re-checks after a compaction is the human's setup to say. No event records which
 // session wrote it, so step 2 trusts the summary for "yours" and never the digest.
-// Step 3 can read an absence as a closure because no budget rung drops an open item
-// or a live position, only decisions. The condition in the second sentence is for
-// OpenCode, whose plugin sends the same block again with later requests and, on
+// Step 3 names absences because an ended item or position leaves the block without a
+// trace, while no budget rung drops a live one. It sends the reader to the lifecycle
+// line instead of concluding: the block can be an approximation (newerSchemaLead), and
+// the item can belong to another project's log. The condition in the second sentence is
+// for OpenCode, whose plugin sends the same block again with later requests and, on
 // OpenCode 1, fetches a fresh one at the next user message.
 const afterCompactionSteps = "## After a compaction\n" +
 	"This conversation was compacted, and its summary does not replace this block. Unless you already did this for this same block since the latest summary, do it before other work (it is not the re-deriving ruled out above):\n" +
 	"1. If this block reached you as a saved file with a preview, read that file.\n" +
 	"2. If your summary names the handoff you last wrote for this work, or the position you are continuing, read it in full: `director show <ulid>`. If it names none, do not adopt one from the list as yours.\n" +
-	"3. Compare this block with your summary. Read in full the entries your summary does not know that touch your work. An open item or handoff of this project that your summary holds and this block no longer lists was closed, concluded or replaced: do not act on it as if it were live. Then carry on where you were.\n"
+	"3. Compare this block with your summary. Read in full the entries your summary does not know that touch your work. If your summary holds an open item or handoff this block does not list, check it before acting on it: a `lifecycle:` line in its `director show` output says how it ended. Then carry on where you were.\n"
 
 // newerSchemaLead replaces groundTruthLead when the projection counts n > 0
 // events written by a newer director (schema ≥3): the state below was folded by
