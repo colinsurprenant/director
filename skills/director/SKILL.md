@@ -173,6 +173,9 @@ a bounded **digest** of current state. That block is your **authoritative curren
   deeper read is `director show <ulid>` — one event in full, one deterministic hop from any
   headline. Before touching an area, pull the full bodies of its listed decisions rather than
   guessing past a headline.
+- **After a compaction**, a block too long to arrive whole opens with an `## After a compaction`
+  list. Do what it says: opening the saved block, and the handoff your summary names, is receiving
+  state, not re-deriving it. Your summary is not a substitute for either.
 - Reach for the underlying log/docs only to go **deeper** than the digest on a specific question,
   or when escalation requires a fresh authoritative read (a render can be stale — but that is a
   targeted `show`/scan, not a wholesale re-derivation of what you already hold).

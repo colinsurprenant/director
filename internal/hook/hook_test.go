@@ -442,10 +442,10 @@ func TestSessionStartCompactReinjects(t *testing.T) {
 	}
 }
 
-// TestSessionStartAfterCompactionSteps pins where the after-compaction steps go: a
-// managed repo's block after a compaction, and no other start. They only work if an
-// over-cap preview (the first 2,000 characters) still holds them, and the greeting
-// line behind them has to survive there too.
+// TestSessionStartAfterCompactionSteps pins when the after-compaction steps appear,
+// and that they are all that sets a compacted start apart: only over budget, only
+// after a compaction, and high enough that an over-cap preview (the first 2,000
+// characters) still holds them and the greeting line behind them.
 func TestSessionStartAfterCompactionSteps(t *testing.T) {
 	const previewUnits = 2000
 	start := func(t *testing.T, hub, repo, source string) string {
@@ -458,33 +458,53 @@ func TestSessionStartAfterCompactionSteps(t *testing.T) {
 		return injectedContext(t, out.String())
 	}
 
-	hub := t.TempDir()
-	repo := gitRepo(t, "widget", "main")
-	adoptRepo(t, hub, mustResolve(t, repo).RepoKey)
-
-	ctx := start(t, hub, repo, "compact")
-	head, _, found := strings.Cut(ctx, "## Director protocol")
-	if !found || !strings.HasPrefix(ctx, groundTruthPreamble+"\n\n"+afterCompactionSteps) {
-		t.Fatalf("the steps must follow the preamble directly:\n%s", ctx)
-	}
-	if !strings.Contains(head, "▸ Director:") {
-		t.Errorf("the greeting line must stay above the protocol:\n%s", head)
-	}
-	if n := utf16Units(head); n > previewUnits {
-		t.Errorf("steps and greeting take %d units, past the %d an over-cap preview keeps", n, previewUnits)
-	}
-	if n := utf16Units(newerSchemaLead(1_000_000) + groundTruthDeliveryCheck + "\n\n" + afterCompactionSteps); n > previewUnits {
-		t.Errorf("behind the newer-schema lead the steps end at %d units, past the %d an over-cap preview keeps", n, previewUnits)
-	}
-
-	for _, source := range []string{"startup", "resume", "clear", ""} {
-		if strings.Contains(start(t, hub, repo, source), "## After a compaction") {
-			t.Errorf("source=%q must not carry the after-compaction steps", source)
+	t.Run("a block that fits is the same after a compaction", func(t *testing.T) {
+		hub := t.TempDir()
+		repo := gitRepo(t, "widget", "main")
+		adoptRepo(t, hub, mustResolve(t, repo).RepoKey)
+		if got, want := start(t, hub, repo, "compact"), start(t, hub, repo, "startup"); got != want {
+			t.Errorf("compact start differs from startup:\n--- startup ---\n%s\n--- compact ---\n%s", want, got)
 		}
-	}
-	if strings.Contains(start(t, t.TempDir(), repo, "compact"), "## After a compaction") {
-		t.Error("an un-adopted repo has no log to re-read: it must not get the steps")
-	}
+	})
+
+	t.Run("a block over budget opens with the steps", func(t *testing.T) {
+		hub := t.TempDir()
+		repo := gitRepo(t, "widget", "main")
+		dir := filepath.Join(hub, "projects", mustResolve(t, repo).RepoKey)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "CHARTER.md"), []byte("Goal: "+strings.Repeat("charter ", 1500)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		plain := start(t, hub, repo, "startup")
+		if utf16Units(plain) <= injectionBudgetUnits {
+			t.Fatalf("fixture must stay over budget: %d units", utf16Units(plain))
+		}
+		ctx := start(t, hub, repo, "compact")
+		if !strings.HasPrefix(ctx, groundTruthPreamble+"\n\n"+afterCompactionSteps+"\n") {
+			t.Fatalf("the steps must follow the preamble directly:\n%.3000s", ctx)
+		}
+		if strings.Replace(ctx, afterCompactionSteps+"\n", "", 1) != plain {
+			t.Error("without the steps, a compacted start must be the startup block")
+		}
+		for _, source := range []string{"resume", "clear", ""} {
+			if start(t, hub, repo, source) != plain {
+				t.Errorf("source=%q must get the startup block", source)
+			}
+		}
+
+		head, _, _ := strings.Cut(ctx, "## Director protocol")
+		if !strings.Contains(head, "▸ Director:") {
+			t.Errorf("the greeting line must stay above the protocol:\n%s", head)
+		}
+		// The longer lead, for a log written by a newer director, is the worst case.
+		worst := newerSchemaLead(1_000_000) + strings.TrimPrefix(head, groundTruthLead)
+		if n := utf16Units(worst); n > previewUnits {
+			t.Errorf("steps and greeting end at %d units, past the %d an over-cap preview keeps", n, previewUnits)
+		}
+	})
 }
 
 // TestSessionStartThrowawayDoesNotRegister verifies a session with no session_id
@@ -1558,8 +1578,8 @@ func TestHandoffNudgeLifecycle(t *testing.T) {
 	writeUsageTranscript(t, transcript, 120_000)
 	if got := call(); !strings.Contains(got, "/director:handoff") {
 		t.Fatalf("crossing the threshold should fire the handoff nudge, got %q", got)
-	} else if !strings.Contains(got, "at the next boundary") {
-		t.Errorf("the nudge must ask for a handoff at a boundary, not a cut mid-task, got %q", got)
+	} else if !strings.Contains(got, "to the next boundary") || !strings.Contains(got, "/director:complete") {
+		t.Errorf("the nudge must defer to a boundary and send finished work to the close-out, got %q", got)
 	}
 	if got := call(); got != "" {
 		t.Fatalf("second call over threshold must stay silent (marker), got %q", got)
