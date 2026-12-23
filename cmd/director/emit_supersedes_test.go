@@ -98,7 +98,7 @@ func TestRunEmitDecisionRefsAreLinks(t *testing.T) {
 
 	t.Run("an active decision", func(t *testing.T) {
 		f := newLogFixture(t)
-		refused(t, []string{"--refs cannot name a decision (" + f.dec + ")", "cite its ULID in the body", "--supersedes"},
+		refused(t, []string{"--refs cannot name a decision (" + f.dec + ")", "cite its ULID in the body, which retires nothing", "still active", "--supersedes"},
 			"--refs", f.item+","+f.dec, "related to it")
 	})
 	t.Run("a decision already superseded", func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestRunEmitSupersedesRefusals(t *testing.T) {
 				}
 			})
 			return append(decision, "--supersedes", f.dec, "the third version")
-		}, "is no longer active: 01"},
+		}, "is no longer active: drop --supersedes and cite its ULID in the body. 01"},
 		{"already promoted", func(t *testing.T, f logFixture) []string {
 			if code := runPromote([]string{f.dec, "--to", "docs/adr/0001-x.md"}); code != 0 {
 				t.Fatalf("promote exit = %d", code)
@@ -205,7 +205,17 @@ func TestRunEmitSupersedesAPromoteMarker(t *testing.T) {
 	if got := activeDecisions(t); !reflect.DeepEqual(got, []string{undo}) {
 		t.Errorf("active decisions = %v, want [%s]", got, undo)
 	}
+	replaceIt := func(want, not string) {
+		t.Helper()
+		code, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", f.dec, "reverses it")
+		if code != 2 || !strings.Contains(stderr, want) || strings.Contains(stderr, not) {
+			t.Errorf("exit = %d, stderr = %q; want 2, with %q and without %q", code, stderr, want, not)
+		}
+	}
+	// No live marker carries it now, so there is no document to send the author to.
+	replaceIt("its promotion was undone", "docs/wrong.md")
 	if code := runPromote([]string{f.dec, "--to", "docs/right.md"}); code != 0 {
 		t.Errorf("promoting again exits %d, want 0", code)
 	}
+	replaceIt("it was promoted to docs/right.md", "docs/wrong.md")
 }

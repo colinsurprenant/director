@@ -139,8 +139,8 @@ func runEmit(args []string) int {
 		return 2
 	}
 	// The same rule for --refs, on every event type: `--refs "$POS"` with POS unset
-	// would otherwise store a root (or a decision that supersedes nothing) and exit
-	// 0, the intent to continue a position lost without a word.
+	// would otherwise store a root and exit 0, the intent to continue a position lost
+	// without a word.
 	if passed("refs") && len(refList) == 0 {
 		failf("emit: --refs needs at least one ULID\n")
 		return 2
@@ -512,7 +512,7 @@ func vetDecisionRefs(store *event.Store, refs, supersedes []string) ([]event.Eve
 	if len(offending) > 0 {
 		// The link remedy leads, as in vetNoteRefs: the first one offered is the
 		// one taken, and --supersedes is the destructive one.
-		return nil, 2, fmt.Errorf("a decision's --refs cannot name a decision (%s). If the earlier decision still holds, in whole or in part, drop it from --refs and cite its ULID in the body: both stay active. If this one replaces it whole, use --supersedes <ULID>: it leaves the active decisions, so restate in this body anything of it that still holds", ulidList(offending))
+		return nil, 2, fmt.Errorf("a decision's --refs cannot name a decision (%s). Drop it from --refs and cite its ULID in the body, which retires nothing: that is right whenever the earlier decision still holds, in whole or in part. Only if it is still active and this one replaces it whole, use --supersedes <ULID>: it leaves the active decisions, so restate in this body anything of it that still holds", ulidList(offending))
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
@@ -524,8 +524,17 @@ func vetDecisionRefs(store *event.Store, refs, supersedes []string) ([]event.Eve
 
 	proj := render.Fold(events)
 	active := make(map[string]event.Event, len(proj.Decisions))
+	// Where a promoted decision lives now is what its LIVE marker says. proj.Retired
+	// keeps the first event that retired it, which can be a marker since superseded
+	// because it pointed at the wrong document.
+	promotedTo := make(map[string]string)
 	for _, d := range proj.Decisions {
 		active[d.ID] = d
+		if d.Status == event.StatusPromoted {
+			for _, r := range d.Refs {
+				promotedTo[r] = d.PromotedTo
+			}
+		}
 	}
 	var found []event.Event
 	for _, s := range supersedes {
@@ -535,15 +544,21 @@ func vetDecisionRefs(store *event.Store, refs, supersedes []string) ([]event.Eve
 		}
 		k, held := kind[s]
 		by := proj.Retired[s]
+		doc, promoted := promotedTo[s]
 		switch {
 		case !held:
 			return nil, 2, fmt.Errorf("--supersedes id %s is not in this project's log; it must name a decision (copy it from director render)", s)
 		case k != event.KindDecision:
 			return nil, 2, fmt.Errorf("--supersedes id %s is not a decision (kind: %s); --supersedes takes decision ULIDs only (link anything else with --refs)", s, k)
+		case promoted:
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: it was promoted to %s, which now carries it. Drop --supersedes and cite its ULID in the body, and change that document", s, render.NoControl(doc))
 		case by.Verb == render.VerbPromoted:
-			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: it was promoted to %s, which now carries it. Change that document, and cite the ULID in this decision's body", s, render.NoControl(by.PromotedTo))
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: its promotion was undone, and nothing brings a promoted decision back to the active list. Drop --supersedes and cite its ULID in the body", s)
 		default:
-			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: %s already superseded it. Read that one (director show %s) and name it instead if this decision replaces it", s, by.By, by.By)
+			// Dropping the flag leads: the event that retired it may be unrelated (a
+			// link, before this gate existed), and naming that one instead would retire
+			// a decision that still holds.
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: drop --supersedes and cite its ULID in the body. %s had already superseded it; name that one only if you have read it (director show %s) and this decision replaces it whole", s, by.By, by.By)
 		}
 	}
 	return found, 0, nil
