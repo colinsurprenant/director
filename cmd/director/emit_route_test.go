@@ -468,7 +468,7 @@ func TestEmitHandoffGuards(t *testing.T) {
 		// A decision's refs name decisions, a note's name notes: neither moves the
 		// event to the workstream of whatever the ids happen to be.
 		dec, _ := emitCapture(t, "--type", "decision", "--area", "x", "--risk", "low", "--workstream", f.l, "a decision on the sibling")
-		newID, _ := emitCapture(t, "--type", "decision", "--area", "x", "--risk", "low", "--refs", dec, "supersedes it, from the main checkout")
+		newID, _ := emitCapture(t, "--type", "decision", "--area", "x", "--risk", "low", "--supersedes", dec, "supersedes it, from the main checkout")
 		if got := storedEvent(t, newID).Workstream; got != f.d {
 			t.Errorf("stored workstream = %q, want the checkout default %q", got, f.d)
 		}
@@ -542,9 +542,15 @@ func TestEmitLogReadMatrix(t *testing.T) {
 			cell{1, "emit: refused, nothing written: this project's log holds 2 event(s) from a newer director"}},
 		{"decision with refs",
 			func(f logFixture) []string {
-				return []string{"--type", "decision", "--area", "x", "--risk", "low", "--refs", f.dec, "supersedes"}
+				return []string{"--type", "decision", "--area", "x", "--risk", "low", "--refs", f.item, "links"}
 			},
 			cell{1, "emit: refused, nothing written: cannot read this project's log to check a decision's --refs ("},
+			cell{1, "emit: refused, nothing written: this project's log holds 2 event(s) from a newer director (schema ≥3); upgrade director before any write that replaces"}},
+		{"decision with --supersedes",
+			func(f logFixture) []string {
+				return []string{"--type", "decision", "--area", "x", "--risk", "low", "--supersedes", f.dec, "supersedes"}
+			},
+			cell{1, "emit: refused, nothing written: cannot read this project's log to check a decision's --supersedes ("},
 			cell{1, "emit: refused, nothing written: this project's log holds 2 event(s) from a newer director (schema ≥3); upgrade director before any write that replaces"}},
 		{"decision without refs",
 			func(f logFixture) []string {
@@ -682,7 +688,7 @@ func TestEmitLogReadMatrix(t *testing.T) {
 
 		var code int
 		stdout, stderr := captureStreams(t, func() {
-			code = runEmit([]string{"--type", "decision", "--area", "x", "--risk", "low", "--refs", f.dec, "supersedes, log unreadable"})
+			code = runEmit([]string{"--type", "decision", "--area", "x", "--risk", "low", "--refs", f.item, "links, log unreadable"})
 		})
 		wantTail := "); fix what the read error reports, or drop --refs and cite the ULIDs in the body.\n"
 		if code != 1 || stdout != "" || !strings.HasSuffix(stderr, wantTail) {

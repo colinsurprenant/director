@@ -498,22 +498,23 @@ done: what's done belongs in a handoff body when the work resumes, or in a `note
   how `/director:complete` stops a finished workstream from offering a dead resume point). A note's
   `--refs` may not name a handoff: `emit` refuses it and writes nothing, so cite the ULID in the note's
   body instead;
-- a `decision` whose `--refs` name decisions **supersedes** them, dropping them from the digest's active
-  decisions (any decision, any workstream, no ordering check).
+- a `decision` emitted with `--supersedes <decision-ulid,...>` **replaces** exactly those active decisions
+  (any workstream), dropping them from the digest. Its `--refs` are links and retire nothing: they may not
+  name a decision, so one that still holds is cited by ULID in the body.
 
 A handoff without `--refs` is a **root**: a new position that retires nothing, beside whatever is already
 live. Flags go before the body: `emit` refuses its own flags placed after it (anything else there becomes
-body text), and refuses `--refs`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
+body text), and refuses `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
 (empty, for example from an unset shell variable) is refused on every event type, exit 2 and nothing
 written, with `emit: --refs needs at least one ULID`. A write whose effect depends
-on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs`) is
+on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs` or `--supersedes`) is
 refused, exit 1 and nothing written, when the log cannot be read or holds events from a newer director; to
 record it anyway, drop the flag and cite the ULIDs in the body (except a handoff that continues a position, your own
 earlier one included: without `--refs` it is a root and that position stays live, so fix the read first). `emit` confirms on stderr what it did:
 `handoff <ULID>: replaces <ULIDs>` (the positions it named that were live when it was written), or
 `handoff <ULID>: replaces nothing live` (it named positions, none of them still live), or
 `handoff <ULID>: root` (the last two gain `; N other live position(s) on [<workstream>] stay live`
-when there are some), or, for a note with `--conclude`, `concludes <ULIDs>`; `director render` is the final check. Events written by binaries before v1.24.0 keep their legacy sweep
+when there are some), or, for a note with `--conclude`, `concludes <ULIDs>`, or, for a decision with `--supersedes`, one `supersedes <ULID> [<area>] <headline>` line for each; `director render` is the final check. Events written by binaries before v1.24.0 keep their legacy sweep
 rules, over schema-1 positions only (see [Upgrading to v1.24.0](../README.md#upgrading-to-v1240)).
 Your job is to **review**: read `brief`, answer the escalations, edit CHARTERs to steer, not to relay.
 

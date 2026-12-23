@@ -53,14 +53,15 @@ const (
 //     health log about the event.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
-	var typ, area, risk, to, refs, conclude, workstream string
+	var typ, area, risk, to, refs, supersedes, conclude, workstream string
 	fs.StringVar(&typ, "type", "", "event kind: decision|open-item|handoff|note")
 	fs.StringVar(&area, "area", "", "subsystem/path tag")
 	fs.StringVar(&risk, "risk", "", "low|escalate (decisions and open-items)")
 	fs.StringVar(&to, "to", "", "addressed-to handle (optional)")
-	// refs and conclude are once-only: the stdlib string flag keeps the LAST
-	// value, so a repeated --conclude would silently drop the first handoff.
-	fs.Var(&onceValue{name: "refs", dst: &refs, list: true}, "refs", "comma-separated ULIDs this event references. On a handoff: the position(s) it replaces, all of one workstream. On a decision: the decisions it supersedes. A note's refs may not name a handoff, or an id this log does not hold.")
+	// The id lists are once-only: the stdlib string flag keeps the LAST value, so a
+	// repeated --conclude would silently drop the first handoff.
+	fs.Var(&onceValue{name: "refs", dst: &refs, list: true}, "refs", "comma-separated ULIDs this event references. On a handoff: the position(s) it replaces, all of one workstream. On a decision or a note it is a link and retires nothing: a decision's refs may not name a decision (see --supersedes), a note's may not name a handoff (see --conclude), and neither may name an id this log does not hold.")
+	fs.Var(&onceValue{name: "supersedes", dst: &supersedes, list: true}, "supersedes", "decision only: ULIDs of the active decisions this one replaces whole; it retires exactly those.")
 	fs.Var(&onceValue{name: "conclude", dst: &conclude, list: true}, "conclude", "note only: handoff ULIDs this note concludes (each a live position); it retires exactly those.")
 	fs.Var(&onceValue{name: "workstream", dst: &workstream}, "workstream", "the workstream this event belongs to (default: this checkout's). Required on a handoff whose --refs belong to another workstream.")
 	if err := fs.Parse(args); err != nil {
@@ -144,6 +145,21 @@ func runEmit(args []string) int {
 		failf("emit: --refs needs at least one ULID\n")
 		return 2
 	}
+	// The same two rules for --supersedes: decisions only, and never empty.
+	supersedesSet := passed("supersedes")
+	if supersedesSet && event.Kind(typ) != event.KindDecision {
+		failf("emit: --supersedes is valid only with --type decision (it replaces a decision), not --type %s\n", typ)
+		return 2
+	}
+	supersedesList, err := canonicalIDs("--supersedes", supersedes)
+	if err != nil {
+		failf("emit: %v\n", err)
+		return 2
+	}
+	if supersedesSet && len(supersedesList) == 0 {
+		failf("emit: --supersedes needs at least one decision ULID\n")
+		return 2
+	}
 	concludeList, err := canonicalIDs("--conclude", conclude)
 	if err != nil {
 		failf("emit: %v\n", err)
@@ -173,11 +189,12 @@ func runEmit(args []string) int {
 	// body are misuse (exit 2). The failures PrepareEmit and CommitEmit can still
 	// report are the system's (exit 1), so the two are told apart by where they
 	// occur, never by reading an error string. The stored refs are --refs followed
-	// by --conclude, as below.
+	// by --supersedes or --conclude, as below.
 	kind := event.Kind(typ)
 	params := event.EmitParams{Type: kind, Area: area, Risk: event.Risk(risk), AddressedTo: to, Body: body}
 	probe := params
-	probe.Refs = append(append([]string(nil), refList...), concludeList...)
+	storedRefs := append(append(append([]string(nil), refList...), supersedesList...), concludeList...)
+	probe.Refs = storedRefs
 	if err := event.CheckEmitParams(probe); err != nil {
 		failf("emit: %v\n", err)
 		return 2
@@ -194,7 +211,7 @@ func runEmit(args []string) int {
 	// Which workstream the event lands on, and what the log must say first. Reads
 	// follow the matrix of the design: a write whose effect depends on what the log
 	// holds (a handoff with refs, a note with refs or --conclude, a decision with
-	// refs) reads it and fails CLOSED, on an unreadable log and on one holding
+	// refs or --supersedes) reads it and fails CLOSED, on an unreadable log and on one holding
 	// events from a newer director; a handoff without refs reads it best effort and
 	// appends either way; every other write does not read it. The newer-schema
 	// check comes right after the read.
@@ -209,6 +226,7 @@ func runEmit(args []string) int {
 	var afterNotices []string
 	var parents []string           // P: the handoffs a handoff's --refs names (none without refs)
 	var liveBefore map[string]bool // the live positions of the log as read, for the echo (nil without refs)
+	var replaced []event.Event     // the decisions --supersedes names, for the echo
 	switch {
 	case kind == event.KindNote && len(refList)+len(concludeList) > 0:
 		if code, err := vetNoteRefs(store, refList, concludeList); err != nil {
@@ -240,16 +258,13 @@ func runEmit(args []string) int {
 		} else if n := event.NewerCount(events); n > 0 {
 			report = append(report, fmt.Sprintf("⚠ this project's log holds %d event(s) from a newer director (schema ≥3); upgrade director.", n))
 		}
-	case kind == event.KindDecision && len(refList) > 0:
-		events, err := store.ReadAll()
+	case kind == event.KindDecision && len(refList)+len(supersedesList) > 0:
+		found, code, err := vetDecisionRefs(store, refList, supersedesList)
 		if err != nil {
-			failf("emit: refused, nothing written: cannot read this project's log to check a decision's --refs (%v); fix what the read error reports, or drop --refs and cite the ULIDs in the body.\n", err)
-			return 1
+			failf("emit: %v\n", err)
+			return code
 		}
-		if n := event.NewerCount(events); n > 0 {
-			failf("emit: %v\n", emitNewerSchemaRefusal(n))
-			return 1
-		}
+		replaced = found
 	}
 
 	// The default is checked last, and only when the event would carry it: an
@@ -262,11 +277,13 @@ func runEmit(args []string) int {
 	}
 
 	// The stored shape is the fold's own: a concluding note is a note whose refs
-	// name the handoff, exactly as before --conclude existed. The flag only moves
-	// the intent to the write site, where it can be checked. The two lists are
-	// disjoint here (vetNoteRefs refused a handoff in --refs and requires
-	// --conclude to name handoffs), so appending is the whole merge.
-	params.Refs = append(refList, concludeList...)
+	// name the handoff, exactly as before --conclude existed, and a superseding
+	// decision is one whose refs name the decision. The flags only move the intent
+	// to the write site, where it can be checked. The lists are disjoint here
+	// (vetNoteRefs refused a handoff in --refs and requires --conclude to name
+	// handoffs; vetDecisionRefs does the same for decisions), so appending is the
+	// whole merge.
+	params.Refs = storedRefs
 	ev, err := event.PrepareEmit(target, params)
 	if err != nil {
 		failf("emit: %v\n", err)
@@ -313,6 +330,13 @@ func runEmit(args []string) int {
 		}
 	case kind == event.KindNote && len(concludeList) > 0:
 		fmt.Fprintf(os.Stderr, "concludes %s\n", ulidList(concludeList))
+	case kind == event.KindDecision:
+		// One line each, with what the retired decision says: the author sees in
+		// the same turn that it is the one they meant, and what to restate if part
+		// of it still holds.
+		for _, d := range replaced {
+			fmt.Fprintf(os.Stderr, "supersedes %s\n", render.DecisionLine(d))
+		}
 	}
 	for _, l := range logged {
 		hook.LogHealthQuietly(hub, healthEventEmit, healthDetail(l, ws.RepoKey, ev.ID))
@@ -444,10 +468,91 @@ func vetNoteRefs(store *event.Store, refs, conclude []string) (int, error) {
 	return 0, nil
 }
 
+// vetDecisionRefs is the same gate for a decision. A decision whose refs name a
+// decision SUPERSEDES it, and the shape is again identical for a harmless "see
+// also", which silently retired decisions that still held. So replacing is
+// explicit: --supersedes names the decisions to replace, each currently active (a
+// live promote-marker is one: superseding it is how a mispointed promotion is
+// undone), and a --refs that names a decision, active or not, is refused. Links to
+// open-items, notes and handoffs stay ordinary. An id the log does not hold is
+// refused in both flags, because a merged log could later deliver it as a decision.
+//
+// It fails closed as vetNoteRefs does, with the same exit codes, and returns the
+// decisions --supersedes names, in the order given.
+func vetDecisionRefs(store *event.Store, refs, supersedes []string) ([]event.Event, int, error) {
+	events, err := store.ReadAll()
+	if err != nil {
+		if len(supersedes) > 0 {
+			return nil, 1, fmt.Errorf("refused, nothing written: cannot read this project's log to check a decision's --supersedes (%v); fix what the read error reports first: without --supersedes the old decision stays active beside this one.", err)
+		}
+		return nil, 1, fmt.Errorf("refused, nothing written: cannot read this project's log to check a decision's --refs (%v); fix what the read error reports, or drop --refs and cite the ULIDs in the body.", err)
+	}
+	if n := event.NewerCount(events); n > 0 {
+		return nil, 1, emitNewerSchemaRefusal(n)
+	}
+
+	// As in vetNoteRefs, an id is a decision if ANY line carrying it is one: the
+	// fold's rule, and a merged log can hold a reused id.
+	kind := make(map[string]event.Kind)
+	for _, e := range events {
+		if _, seen := kind[e.ID]; !seen || e.Type == event.KindDecision {
+			kind[e.ID] = e.Type
+		}
+	}
+
+	var offending, unknown []string
+	for _, r := range refs {
+		switch k, found := kind[r]; {
+		case !found:
+			unknown = append(unknown, r)
+		case k == event.KindDecision:
+			offending = append(offending, r)
+		}
+	}
+	if len(offending) > 0 {
+		// The link remedy leads, as in vetNoteRefs: the first one offered is the
+		// one taken, and --supersedes is the destructive one.
+		return nil, 2, fmt.Errorf("a decision's --refs cannot name a decision (%s). If the earlier decision still holds, in whole or in part, drop it from --refs and cite its ULID in the body: both stay active. If this one replaces it whole, use --supersedes <ULID>: it leaves the active decisions, so restate in this body anything of it that still holds", ulidList(offending))
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return nil, 2, fmt.Errorf("a decision's --refs names id(s) this project's log does not hold (%s): if such an id later arrives as a decision (a merged log), this one would supersede it. Cite them in the body instead", strings.Join(unknown, ", "))
+	}
+	if len(supersedes) == 0 {
+		return nil, 0, nil
+	}
+
+	proj := render.Fold(events)
+	active := make(map[string]event.Event, len(proj.Decisions))
+	for _, d := range proj.Decisions {
+		active[d.ID] = d
+	}
+	var found []event.Event
+	for _, s := range supersedes {
+		if d, ok := active[s]; ok {
+			found = append(found, d)
+			continue
+		}
+		k, held := kind[s]
+		by := proj.Retired[s]
+		switch {
+		case !held:
+			return nil, 2, fmt.Errorf("--supersedes id %s is not in this project's log; it must name a decision (copy it from director render)", s)
+		case k != event.KindDecision:
+			return nil, 2, fmt.Errorf("--supersedes id %s is not a decision (kind: %s); --supersedes takes decision ULIDs only (link anything else with --refs)", s, k)
+		case by.Verb == render.VerbPromoted:
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: it was promoted to %s, which now carries it. Change that document, and cite the ULID in this decision's body", s, render.NoControl(by.PromotedTo))
+		default:
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: %s already superseded it. Read that one (director show %s) and name it instead if this decision replaces it", s, by.By, by.By)
+		}
+	}
+	return found, 0, nil
+}
+
 // onceValue is a string flag that refuses a second occurrence. The stdlib
 // string flag keeps the last value, which for --conclude means a repeated flag
 // silently concludes only the final handoff; failing at parse makes the
-// one-comma-separated-list rule loud (exit 2). list marks the two flags that
+// one-comma-separated-list rule loud (exit 2). list marks the flags that
 // take a comma-separated list, whose error says to pass one; a single-valued
 // flag (--workstream) has no list to point to.
 type onceValue struct {
@@ -565,8 +670,8 @@ func flagLikeValue(fs *flag.FlagSet, v string) bool {
 	return misplacedFlag(fs, v) != ""
 }
 
-// canonicalIDs splits a comma-separated flag value (--refs or --conclude, named
-// for the error), canonicalizes each ULID, rejects malformed ones at the boundary,
+// canonicalIDs splits a comma-separated flag value (--refs, --supersedes or
+// --conclude, named for the error), canonicalizes each ULID, rejects malformed ones at the boundary,
 // and de-duplicates (a repeated ref carries no extra meaning — the fold uses set
 // membership — so only distinct, well-formed refs are stored).
 func canonicalIDs(flagName, list string) ([]string, error) {
