@@ -211,13 +211,17 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 
 ## Upgrading to v1.25.0
 
-The log format does not change: v1.24.0 and v1.25.0 read each other's events, and going back to v1.24.0 is safe. Coming from a release before v1.24.0, follow [Upgrading to v1.24.0](#upgrading-to-v1240) as well.
+**Coming from a release before v1.24.0,** start with [Upgrading to v1.24.0](#upgrading-to-v1240), and do what it asks for **before** you upgrade: once the new binary has written an event, it is too late for the copy that makes a rollback exact.
+
+From v1.24.0 there is nothing to prepare. The log format does not change, and the two versions read each other's events.
 
 1. **Upgrade every `director` binary** a hook or shell can reach. Do this first: if a harness loads `skills/director/SKILL.md` or the commands straight from a checkout, the new texts teach `director search` and `--supersedes`, which v1.24.0 refuses. `director doctor` does not name a leftover v1.24.0 binary, since it reads the log correctly.
 2. **Run `director install` again with every target you wired.** The hooks now skip relative and empty `PATH` entries, so a repository cannot supply its own `./director`. That fix lives in the installed shims and in the OpenCode plugin, so it takes effect only then.
-3. **Restart or `/clear` running sessions.** They hold the old protocol text.
+3. **Restart or `/clear` running sessions.** They hold the old protocol text. Restart OpenCode itself, and on OpenCode 2 its background server: it loads the plugin when it starts, so until then it can keep running the old one.
 4. **Update anything of yours that replaces a decision through `--refs`.** `director emit --type decision --supersedes <ulid,...>` is now the way to replace one. A decision's `--refs` are links: one that names a decision, or an id the log does not hold, is refused with exit 2 and nothing is written. Decisions that a link retired in the past stay retired: emit them again if they still hold. The reasons are in [ADR 0006](docs/adr/0006-a-decision-is-superseded-explicitly.md).
-5. **Replace `director status` with `director brief`** in your own scripts and notes, and drop `director register`, `heartbeat` and `done`, which already did nothing. All four are now unknown commands (exit 2). A close-out command installed before v1.24.0 still calls `director done`: step 2 replaces it.
+5. **Replace `director status` with `director brief`** in your own scripts and notes, and drop `director register`, `heartbeat` and `done`, which already did nothing. All four are now unknown commands (exit 2). A close-out command installed before v1.24.0 still calls `director status` and `director done`: step 2 replaces it.
+
+**To go back to v1.24.0,** return any checkout a harness loads the skill or the commands from, then reinstall that binary and run its `director install` with the same targets. The texts have to go back too: those of v1.25.0 teach `director search` and `--supersedes`, which v1.24.0 refuses.
 
 ## Upgrading to v1.24.0
 
@@ -337,7 +341,7 @@ DIRECTOR_EOF
 
 Every flag goes before the body (the `-` or a positional body): `emit` refuses its own flags placed after it (anything else there becomes body text), and refuses `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice (several ULIDs are one comma-separated list, and an event has one workstream). The `-` reads the body from stdin; the quoted heredoc keeps `$`, backticks and quotes literal, which a double-quoted argument does not. (A plain `<body>` argument is still accepted; a body that is exactly `-` is reserved for stdin.)
 
-`emit` prints the **new event's ULID to stdout**: note it; that is the id used to `--refs` or `resolve` the event later. Reserved meanings: a `handoff`'s `--refs` replaces exactly the named positions (one workstream's; `--workstream <name>` when it is not this checkout's default) and nothing else; a `note`'s `--conclude` concludes exactly the named live positions; a `decision`'s `--supersedes` replaces exactly the named active decisions, while its `--refs` are links and retire nothing. A root handoff (no `--refs`) retires nothing. The kind table's lifecycle column below has the details.
+`emit` prints the **new event's ULID to stdout**: note it; that is the id to pass later, whole, to `resolve`, `--supersedes`, `--conclude` or a handoff's `--refs`, or to cite in a body. Reserved meanings: a `handoff`'s `--refs` replaces exactly the named positions (one workstream's; `--workstream <name>` when it is not this checkout's default) and nothing else; a `note`'s `--conclude` concludes exactly the named live positions; a `decision`'s `--supersedes` replaces exactly the named active decisions, while its `--refs` are links and retire nothing. A root handoff (no `--refs`) retires nothing. The kind table's lifecycle column below has the details.
 
 **Naming a line of work.** `--workstream <name>` goes on any emit and says which line of work the event belongs to (a name uses only `A-Za-z0-9._-` and is not `.` or `..`). Without it, an event lands on this checkout's default workstream (see [Identity](#identity)). Continuing the checkout's default line takes `--refs` only; continuing a named line takes `--refs` and `--workstream <name>`. A handoff without `--refs` is a root: it lands on `--workstream <name>` or on the default, beside any live positions already there, and retires nothing. Choose a name for a line of work that will outlive the session, and put it on every emit of that line, items and decisions included, so its close-out lists them. In a script, pass a workstream from a variable quoted (`--workstream "$W"`) and the body on stdin (`-`): an unquoted empty variable lets the next word become the workstream.
 

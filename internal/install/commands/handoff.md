@@ -12,7 +12,7 @@ You are checkpointing THIS session into Director (the coordination LOG) so a fre
    A name that is not this checkout's default goes on EVERY emit below as `--workstream <name>`: the items in step 2 as well as the handoff in step 3. An item emitted without it lands on the checkout default, and this line's close-out will not list it as its own.
 
 2. **Flush this session's durable items** — emit each as its own event, capturing everything not already in the LOG (do not assume earlier turns emitted them):
-   - every decision made → `director emit --type decision --area <area> [--workstream <name>] -` with `<what + the why>` on stdin; when it replaces an active decision whole, add `--supersedes <ulid>` before the `-` and restate what still holds; one it only amends or relates to is cited by ULID in the body
+   - every decision made → `director emit --type decision --area <area> [--workstream <name>] -` with `<what + the why>` on stdin; when it replaces an active decision whole, read that one in full first (`director show <ulid>`), add `--supersedes <ulid[,...]>` before the `-`, and restate what still holds; one it only amends or relates to is cited by ULID in the body
    - every open loop / deferred follow-up → `director emit --type open-item --area <area> --risk <low|escalate> [--workstream <name>] -` with `<the loop>` on stdin (use `escalate` ONLY when it needs the human)
 
    Every body goes on stdin as a quoted heredoc (the `-`), never in a double-quoted argument and never drafted in a file first: inside the heredoc nothing expands, so the apostrophes, quotes, `$` and backticks a dead-ends section is full of stay literal. Several events go out as parallel calls in one message.

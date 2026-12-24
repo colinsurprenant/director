@@ -91,8 +91,8 @@ Three reserved meanings, all load-bearing:
 - `director emit --type note --conclude <handoff-ulid,...>` CONCLUDES exactly those live positions (they leave the digest, staying in the log): `/director:complete`, or a deliberate move of a position you wrote; ask the human before concluding one another session wrote. A note's `--refs` may not name a handoff, or an id the log does not hold: `emit` refuses it and writes nothing, so cite the ULID in the body. Put every flag before the body (or the stdin `-`) and give `--refs`, `--supersedes`, `--conclude` and `--workstream` once each.
 - A `decision` emitted with `--supersedes <decision-ulid,...>` REPLACES exactly those active
   decisions, any workstream's: they leave the digest, staying in the log, and `emit` prints each one
-  so you can check it. Use it only when yours replaces or withdraws the whole decision, and restate
-  anything in it that still holds. Its `--refs` are links and may not name a decision, or an id
+  so you can check it. Use it only when yours replaces or withdraws the whole decision: read that one in
+  full first (`director show <ulid>`), and restate anything in it that still holds. Its `--refs` are links and may not name a decision, or an id
   the log does not hold: when yours only amends or relates to one, cite that ULID in the body and
   both stay active.
 

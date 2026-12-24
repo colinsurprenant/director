@@ -138,8 +138,9 @@ director doctor
   (For a repo's coordination state, run `director brief`.)
 ```
 
-With a binary you built from a clone, `doctor` adds a `binaries` warning that its compatibility is unverified and
-ends with "Director works, with caveats": that is expected, since such a build carries no release version.
+With a binary you built from a clone, away from a release tag or with local changes, `doctor` adds a `binaries`
+warning that its compatibility is unverified and ends with "Director works, with caveats". That is expected: such
+a build carries no release version.
 
 `director brief` confirms the read side:
 
