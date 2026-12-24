@@ -543,8 +543,8 @@ func vetDecisionRefs(store *event.Store, refs, supersedes []string) ([]event.Eve
 			// It names no successor and no document. The log cannot tell a decision
 			// that replaced this one from one that only linked to it before this gate
 			// existed, and a chain can branch, so any single answer can send the author
-			// to retire a decision that still holds. The search shows them all.
-			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: remove it (and the flag itself, if it was the only id) and cite it in this decision's body. First run director search --kind decision --limit 100 %s, which shows the decisions that name it and their current status; some may only have linked to it. If yours replaces an active one whole, name that one in --supersedes. If an active one promoted it to a document, change that document too", s, s)
+			// to retire a decision that still holds. The search shows the candidates.
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: remove it (and the flag itself, if it was the only id) and cite it in this decision's body. First see what became of it: director search --kind decision --limit 100 %s shows the decisions that name it and their current status. Some may only have linked to it; search one that was itself replaced the same way. If yours replaces an active one whole, read that one in full (director show), name it in --supersedes, and restate what still holds. If an active one promoted it to a document, change that document too", s, s)
 		}
 	}
 	return found, 0, nil

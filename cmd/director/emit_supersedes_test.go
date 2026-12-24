@@ -237,8 +237,9 @@ func TestRunEmitSupersedesARetiredDecision(t *testing.T) {
 			target := tc.retire(t, f)
 			code, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", kept+","+target, "replaces both")
 			want := "emit: --supersedes id " + target + " is no longer active: remove it (and the flag itself, if it was the only id) and cite it in this decision's body. " +
-				"First run director search --kind decision --limit 100 " + target + ", which shows the decisions that name it and their current status; some may only have linked to it. " +
-				"If yours replaces an active one whole, name that one in --supersedes. " +
+				"First see what became of it: director search --kind decision --limit 100 " + target + " shows the decisions that name it and their current status. " +
+				"Some may only have linked to it; search one that was itself replaced the same way. " +
+				"If yours replaces an active one whole, read that one in full (director show), name it in --supersedes, and restate what still holds. " +
 				"If an active one promoted it to a document, change that document too\n"
 			if code != 2 || stderr != want {
 				t.Errorf("exit = %d, stderr = %q; want 2 and %q", code, stderr, want)
