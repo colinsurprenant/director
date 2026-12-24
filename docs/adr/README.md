@@ -18,3 +18,4 @@ One file per decision, numbered in the order they were written: `NNNN-short-titl
 | [0003](0003-log-is-never-compacted.md) | The log is never compacted, and the fold re-reads it whole | Accepted |
 | [0004](0004-handoff-supersession-by-set-membership.md) | Handoff supersession retires by set membership, not by a high-water mark | Superseded by 0005 for events written from v1.24.0 on; schema-1 events still fold by this record |
 | [0005](0005-workstream-identity-and-exact-retirement.md) | A line of work has a name chosen at write time, and retirement is exact | Accepted |
+| [0006](0006-a-decision-is-superseded-explicitly.md) | A decision is superseded only through an explicit `--supersedes` | Accepted |

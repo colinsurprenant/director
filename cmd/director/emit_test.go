@@ -1201,9 +1201,9 @@ func TestRunEmitConclude(t *testing.T) {
 
 // TestRunEmitEmptyRefsIsRefused: --refs passed with no id in it (an unset shell
 // variable, `--refs "$POS"`) must fail loudly on every event type, as an empty
-// --conclude and an empty --workstream do. Left alone it stores a root, or a
-// decision that supersedes nothing, and exits 0 with the intent lost. Passing no
-// --refs at all stays valid.
+// --conclude and an empty --workstream do. Left alone it stores a root, or an
+// event without its links, and exits 0 with the intent lost. Passing no --refs at
+// all stays valid.
 func TestRunEmitEmptyRefsIsRefused(t *testing.T) {
 	types := map[string][]string{
 		"handoff":   {"--type", "handoff", "--area", "x"},

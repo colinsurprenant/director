@@ -177,7 +177,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 			fmt.Fprintf(&b, "(%d older decision(s) elided for size — the newest %d follow; run `director render` for the full index, `director show <ulid>` for a full body)\n", elided, keepDecisions)
 		}
 		for _, d := range proj.Decisions[len(proj.Decisions)-keepDecisions:] {
-			fmt.Fprintf(&b, "- %s %s%s\n", NoControl(d.ID), areaTag(d.Area), headline(d.Body, decisionHeadlineRunes))
+			fmt.Fprintf(&b, "- %s\n", DecisionLine(d))
 		}
 	}
 
@@ -374,6 +374,12 @@ func areaTag(area string) string {
 		return ""
 	}
 	return "[" + NoControl(area) + "] "
+}
+
+// DecisionLine is a decision's index line without its bullet: id, area and capped
+// headline. emit prints it for each decision a new one replaces.
+func DecisionLine(d event.Event) string {
+	return NoControl(d.ID) + " " + areaTag(d.Area) + headline(d.Body, decisionHeadlineRunes)
 }
 
 // NoControl turns each control or line-breaking rune of s (event.IsControlRune)

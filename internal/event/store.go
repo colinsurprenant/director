@@ -78,7 +78,7 @@ func (s *Store) Append(ev Event) error {
 	// one's effect depends on what the log holds and cmd/director refuses them
 	// before they reach this append: a handoff carrying refs (it replaces what
 	// they name), a note carrying refs or --conclude (vetNoteRefs), and a decision
-	// carrying refs (it supersedes what they name). A handoff without refs, and
+	// carrying refs or --supersedes (vetDecisionRefs). A handoff without refs, and
 	// every other kind, still appends. The fold's stable sort keeps even an
 	// undetected duplicate deterministic.
 	// The scan makes each append O(log-length) — Θ(n²) cumulatively — accepted
