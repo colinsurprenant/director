@@ -88,12 +88,12 @@ the body.
 Three reserved meanings, all load-bearing:
 
 - A `handoff` whose `--refs` names handoff(s) REPLACES exactly those positions and nothing else; all named positions must belong to one workstream, and when that is not this checkout's default the handoff states it with `--workstream <name>` (`emit` refuses otherwise, writing nothing). Name the position(s) you continued plus any handoff you emitted earlier this session on the same line; read each in full first. A position you only started from is cited in the body. Only the first handoff of new work omits `--refs`: a root retires nothing, so other sessions' positions always stay live.
-- `director emit --type note --conclude <handoff-ulid,...>` CONCLUDES exactly those live positions (they leave the digest, staying in the log): `/director:complete`, or a deliberate move of a position you wrote; ask the human before concluding one another session wrote. A note's `--refs` may not name a handoff, or an id the log does not hold: `emit` refuses it and writes nothing, so cite the ULID in the body. Put every flag before the body (or the stdin `-`) and give `--refs`, `--conclude` and `--workstream` once each.
-- A `decision` whose `--refs` names **decision(s)** SUPERSEDES them: they leave the digest's active
-  decisions, staying in the log. There is no status, workstream, or ordering check: any decision's
-  refs retire any decision they name. Ref the earlier decision when yours replaces, amends, or
-  withdraws it; a withdrawal is itself a decision, emitted like any other. A `note`'s refs on a
-  decision retire nothing.
+- `director emit --type note --conclude <handoff-ulid,...>` CONCLUDES exactly those live positions (they leave the digest, staying in the log): `/director:complete`, or a deliberate move of a position you wrote; ask the human before concluding one another session wrote. A note's `--refs` may not name a handoff, or an id the log does not hold: `emit` refuses it and writes nothing, so cite the ULID in the body. Put every flag before the body (or the stdin `-`) and give `--refs`, `--supersedes`, `--conclude` and `--workstream` once each.
+- A `decision` emitted with `--supersedes <decision-ulid,...>` REPLACES exactly those active
+  decisions, any workstream's: they leave the digest, staying in the log, and `emit` prints each one
+  so you can check it. Use it only when yours replaces or withdraws the whole decision, and restate
+  anything in it that still holds. Its `--refs` are links and may not name a decision: when yours
+  only amends or relates to one, cite that ULID in the body and both stay active.
 
 Refs you pass to `emit` never retire an open-item; only `resolve` does, by writing a closed
 open-item marker whose refs name its targets. A `note`'s or an `open-item`'s refs to a decision
