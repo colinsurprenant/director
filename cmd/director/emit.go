@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -523,69 +522,32 @@ func vetDecisionRefs(store *event.Store, refs, supersedes []string) ([]event.Eve
 		return nil, 0, nil
 	}
 
-	proj := render.Fold(events)
 	// A list per id: a merged log can hold one id on two decisions, and the ref
 	// retires both.
-	active := make(map[string][]event.Event, len(proj.Decisions))
-	// Where a promoted decision lives now is what its LIVE markers say. proj.Retired
-	// keeps the first event that retired it, which can be a marker since superseded
-	// because it pointed at the wrong document.
-	promotedTo := make(map[string][]string)
-	for _, d := range proj.Decisions {
+	active := make(map[string][]event.Event)
+	for _, d := range render.Fold(events).Decisions {
 		active[d.ID] = append(active[d.ID], d)
-		if d.Status == event.StatusPromoted {
-			for _, r := range d.Refs {
-				promotedTo[r] = append(promotedTo[r], render.NoControl(d.PromotedTo))
-			}
-		}
 	}
-	// Every refusal of a retired target leads with taking that id out: the other
-	// ids may be right, and naming the event that retired it instead would retire a
-	// decision that may be unrelated (a link, before this gate existed) and hold.
-	const takeOut = "ake it out of --supersedes (keep any other id there) and cite it in the body"
 	var found []event.Event
 	for _, s := range supersedes {
 		if ds := active[s]; len(ds) > 0 {
 			found = append(found, ds...)
 			continue
 		}
-		k, held := kind[s]
-		docs := promotedTo[s]
-		switch {
+		switch k, held := kind[s]; {
 		case !held:
 			return nil, 2, fmt.Errorf("--supersedes id %s is not in this project's log; it must name a decision (copy it from director render)", s)
 		case k != event.KindDecision:
 			return nil, 2, fmt.Errorf("--supersedes id %s is not a decision (kind: %s); --supersedes takes decision ULIDs only (link anything else with --refs)", s, k)
-		case len(docs) > 0:
-			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: it was promoted to %s, which now carries it. T%s, and change what the document says", s, strings.Join(docs, ", "), takeOut)
-		case proj.Retired[s].Verb == render.VerbPromoted:
-			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: its promotion was undone, and nothing brings a promoted decision back to the active list. T%s", s, takeOut)
+		default:
+			// It names no successor and no document. The log cannot tell a decision
+			// that replaced this one from one that only linked to it before this gate
+			// existed, and a chain can branch, so any single answer can send the author
+			// to retire a decision that still holds. The search shows them all.
+			return nil, 2, fmt.Errorf("--supersedes id %s is no longer active: remove it (and the flag itself, if it was the only id) and cite it in this decision's body. director search %s lists every event that names it, each with its current status. Read them first: one may carry it now, another may only have linked to it", s, s)
 		}
-		msg := fmt.Sprintf("--supersedes id %s is no longer active: t%s", s, takeOut)
-		if now := successor(proj, active, s); now != "" {
-			msg += fmt.Sprintf(". %s now stands in its place; name that one only if you have read it (director show %s) and this decision replaces it whole", now, now)
-		}
-		return nil, 2, errors.New(msg)
 	}
 	return found, 0, nil
-}
-
-// successor follows what superseded the decision id until it reaches one that is
-// active. It returns "" when none is: the chain ends in a promoted decision, or
-// runs in a circle, which only a merged log can hold.
-func successor(proj render.Projection, active map[string][]event.Event, id string) string {
-	for seen := map[string]bool{}; !seen[id]; {
-		seen[id] = true
-		by, retired := proj.Retired[id]
-		if !retired || by.Verb != render.VerbSuperseded {
-			return ""
-		}
-		id = by.By
-		if len(active[id]) > 0 {
-			return id
-		}
-	}
-	return ""
 }
 
 // onceValue is a string flag that refuses a second occurrence. The stdlib

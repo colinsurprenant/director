@@ -144,21 +144,6 @@ func TestRunEmitSupersedesRefusals(t *testing.T) {
 		{"one good target does not carry a bad one", func(t *testing.T, f logFixture) []string {
 			return append(decision, "--supersedes", f.dec+","+f.item, "replaces both")
 		}, "is not a decision (kind: open-item)"},
-		{"already superseded", func(t *testing.T, f logFixture) []string {
-			by, _ := emitDecision(t, "--supersedes", f.dec, "the second version")
-			t.Cleanup(func() {
-				if got := activeDecisions(t); !reflect.DeepEqual(got, []string{by}) {
-					t.Errorf("active decisions = %v, want [%s]", got, by)
-				}
-			})
-			return append(decision, "--supersedes", f.dec, "the third version")
-		}, "is no longer active: take it out of --supersedes (keep any other id there) and cite it in the body. 01"},
-		{"already promoted", func(t *testing.T, f logFixture) []string {
-			if code := runPromote([]string{f.dec, "--to", "docs/adr/0001-x.md"}); code != 0 {
-				t.Fatalf("promote exit = %d", code)
-			}
-			return append(decision, "--supersedes", f.dec, "reverses it")
-		}, "it was promoted to docs/adr/0001-x.md, which now carries it. Take it out of --supersedes (keep any other id there)"},
 		{"on a note", func(t *testing.T, f logFixture) []string {
 			return []string{"--type", "note", "--area", "x", "--supersedes", f.dec, "not a decision"}
 		}, "--supersedes is valid only with --type decision"},
@@ -205,86 +190,72 @@ func TestRunEmitSupersedesAPromoteMarker(t *testing.T) {
 	if got := activeDecisions(t); !reflect.DeepEqual(got, []string{undo}) {
 		t.Errorf("active decisions = %v, want [%s]", got, undo)
 	}
-	replaceIt := func(want, not string) {
-		t.Helper()
-		code, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", f.dec, "reverses it")
-		if code != 2 || !strings.Contains(stderr, want) || strings.Contains(stderr, not) {
-			t.Errorf("exit = %d, stderr = %q; want 2, with %q and without %q", code, stderr, want, not)
-		}
-	}
-	// No live marker carries it now, so there is no document to send the author to.
-	replaceIt("its promotion was undone", "docs/wrong.md")
 	if code := runPromote([]string{f.dec, "--to", "docs/right.md"}); code != 0 {
 		t.Errorf("promoting again exits %d, want 0", code)
 	}
-	replaceIt("it was promoted to docs/right.md", "docs/wrong.md")
 }
 
-// TestRunEmitSupersedesNamesTheCurrentSuccessor: the way out of a refusal is the
-// decision standing now, not the first link of a chain that would be refused in
-// turn, and nothing at all when no decision stands at its end.
-func TestRunEmitSupersedesNamesTheCurrentSuccessor(t *testing.T) {
-	refusal := func(t *testing.T, target string) string {
+// TestRunEmitSupersedesARetiredDecision: however the target left the active list,
+// the refusal says the same: take it out, and search for what names it. It offers
+// no other id and no document, because a wrong one costs a decision that holds.
+func TestRunEmitSupersedesARetiredDecision(t *testing.T) {
+	promote := func(t *testing.T, id, doc string) {
 		t.Helper()
-		code, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", target, "replaces it")
-		if code != 2 || !strings.Contains(stderr, "take it out of --supersedes") {
-			t.Fatalf("exit = %d, stderr = %q; want 2 and the safe remedy", code, stderr)
-		}
-		return stderr
-	}
-	t.Run("a chain", func(t *testing.T) {
-		f := newLogFixture(t)
-		second, _ := emitDecision(t, "--supersedes", f.dec, "the second version")
-		third, _ := emitDecision(t, "--supersedes", second, "the third version")
-		if got := refusal(t, f.dec); !strings.Contains(got, "director show "+third) || strings.Contains(got, second) {
-			t.Errorf("stderr = %q, want it to name %s and not the replaced %s", got, third, second)
-		}
-	})
-	t.Run("a chain that ends in a document", func(t *testing.T) {
-		f := newLogFixture(t)
-		second, _ := emitDecision(t, "--supersedes", f.dec, "the second version")
-		if code := runPromote([]string{second, "--to", "docs/x.md"}); code != 0 {
+		if code := runPromote([]string{id, "--to", doc}); code != 0 {
 			t.Fatalf("promote exit = %d", code)
 		}
-		if got := refusal(t, f.dec); strings.Contains(got, "director show") {
-			t.Errorf("stderr = %q, want no decision offered in its place", got)
-		}
-	})
-	t.Run("a cycle in a merged log", func(t *testing.T) {
-		newLogFixture(t)
-		const a, b = "01J0000000000000000000000A", "01J0000000000000000000000B"
-		for _, e := range [][2]string{{a, b}, {b, a}} {
-			appendRawLines(t, mustMarshal(t, event.Event{ID: e[0], SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "names the other", Refs: []string{e[1]}}))
-		}
-		if got := refusal(t, a); strings.Contains(got, "director show") {
-			t.Errorf("stderr = %q, want no decision offered in its place", got)
-		}
-	})
+	}
+	const a, b = "01J0000000000000000000000A", "01J0000000000000000000000B"
+	cases := []struct {
+		name   string
+		retire func(t *testing.T, f logFixture) (target string)
+	}{
+		{"replaced, and its replacement too", func(t *testing.T, f logFixture) string {
+			second, _ := emitDecision(t, "--supersedes", f.dec, "the second version")
+			emitDecision(t, "--supersedes", second, "the third version")
+			return f.dec
+		}},
+		{"promoted", func(t *testing.T, f logFixture) string {
+			promote(t, f.dec, "docs/x.md")
+			return f.dec
+		}},
+		{"retired by a link in an old log", func(t *testing.T, f logFixture) string {
+			appendRawLines(t, mustMarshal(t, event.Event{ID: a, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "see also", Refs: []string{f.dec}}))
+			return f.dec
+		}},
+		{"a circle in a merged log", func(t *testing.T, f logFixture) string {
+			for _, e := range [][2]string{{a, b}, {b, a}} {
+				appendRawLines(t, mustMarshal(t, event.Event{ID: e[0], SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "names the other", Refs: []string{e[1]}}))
+			}
+			return a
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLogFixture(t)
+			kept, _ := emitDecision(t, "a decision that is still active")
+			target := tc.retire(t, f)
+			code, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", kept+","+target, "replaces both")
+			want := "emit: --supersedes id " + target + " is no longer active: remove it (and the flag itself, if it was the only id) and cite it in this decision's body. " +
+				"director search " + target + " lists every event that names it, each with its current status. " +
+				"Read them first: one may carry it now, another may only have linked to it\n"
+			if code != 2 || stderr != want {
+				t.Errorf("exit = %d, stderr = %q; want 2 and %q", code, stderr, want)
+			}
+		})
+	}
 }
 
-// TestRunEmitSupersedesReportsEverythingRetired: an id a merged log holds twice
-// retires both decisions, and a decision two documents carry names both.
-func TestRunEmitSupersedesReportsEverythingRetired(t *testing.T) {
-	t.Run("a reused id", func(t *testing.T) {
-		f := newLogFixture(t)
-		appendRawLines(t, mustMarshal(t, event.Event{ID: f.dec, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "same id, another decision"}))
-		newID, stderr := emitDecision(t, "--supersedes", f.dec, "replaces both")
-		if got := activeDecisions(t); !reflect.DeepEqual(got, []string{newID}) {
-			t.Fatalf("active decisions = %v, want [%s]", got, newID)
-		}
-		if n := strings.Count(stderr, "supersedes "+f.dec); n != 2 || !strings.Contains(stderr, "same id, another decision") {
-			t.Errorf("stderr = %q, want a line for each of the two", stderr)
-		}
-	})
-	t.Run("two live promotions", func(t *testing.T) {
-		f := newLogFixture(t)
-		// Two promotes that raced: each was valid when it checked.
-		for id, doc := range map[string]string{"01J0000000000000000000000A": "docs/a.md", "01J0000000000000000000000B": "docs/b.md"} {
-			appendRawLines(t, mustMarshal(t, event.Event{ID: id, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Status: event.StatusPromoted, PromotedTo: doc, Workstream: "w", Body: "promoted", Refs: []string{f.dec}}))
-		}
-		_, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", f.dec, "reverses it")
-		if want := "it was promoted to docs/a.md, docs/b.md,"; !strings.Contains(stderr, want) {
-			t.Errorf("stderr = %q, want %q", stderr, want)
-		}
-	})
+// TestRunEmitSupersedesAReusedID: an id a merged log holds on two decisions
+// retires both, so emit prints both.
+func TestRunEmitSupersedesAReusedID(t *testing.T) {
+	f := newLogFixture(t)
+	appendRawLines(t, mustMarshal(t, event.Event{ID: f.dec, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "same id, another decision"}))
+	newID, stderr := emitDecision(t, "--supersedes", f.dec, "replaces both")
+	if got := activeDecisions(t); !reflect.DeepEqual(got, []string{newID}) {
+		t.Fatalf("active decisions = %v, want [%s]", got, newID)
+	}
+	if n := strings.Count(stderr, "supersedes "+f.dec); n != 2 || !strings.Contains(stderr, "same id, another decision") {
+		t.Errorf("stderr = %q, want a line for each of the two", stderr)
+	}
 }
