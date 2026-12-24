@@ -187,14 +187,14 @@ Codex-specific notes:
 - **Trust the hooks once.** Codex asks you to review and trust the three hook definitions at your next
   session start; until you do, they are silently skipped. If you dismiss or interrupt that prompt (an
   Esc is enough), run `/hooks` inside the session to review and trust them.
-- Ground truth injection, liveness, and close-out work identically on Claude Code, Codex, and Copilot
+- Ground truth injection and close-out work identically on Claude Code, Codex, and Copilot
   CLI, and equivalently on OpenCode (same injected state, different mechanism: its plugin injects on
   the first user message on OpenCode 1 and into the system prompt on OpenCode 2, neither of which has
   a session-start hook; see "Using OpenCode?" below). The
   Stop emit-guard and the context-fill handoff nudge are Claude Code-only for now (they read CC's
-  transcript format and stay safely inert on Codex, OpenCode, and Copilot CLI), and so is the
-  `SessionEnd` row reaper on Codex and OpenCode: neither exposes a session-end event (Copilot CLI does,
-  and reaps its row like Claude Code). On Codex the liveness row registers at session start and only a
+  transcript format and stay safely inert on Codex, OpenCode, and Copilot CLI). The `SessionEnd` row
+  reaper runs on Claude Code and Copilot CLI only: OpenCode has no session-end event, and Director does
+  not register the one Codex has. On Codex the liveness row registers at session start and only a
   turn end archives it, so a row still live when the session exits, gracefully or not, ages out by TTL
   instead (OpenCode's case differs slightly; see below).
 - **Grant the project's log dir, or every emit asks for approval.** `director emit` appends to
@@ -254,11 +254,12 @@ at `~/.config/opencode/command/`, invoked as `/director-adopt`, `/director-compl
 - **Injection needs no session-start hook, because OpenCode has none.** On OpenCode 1 the plugin
   prepends the ground truth to the first user message of each session; after a compaction the resumed
   turn is re-grounded through the system prompt (OpenCode's auto-continuation bypasses the message
-  hook), and the next user message re-injects the state durably. On OpenCode 2 the plugin fetches the
+  hook; the turn's first model request can go out before the plugin hears of the compaction, and then
+  misses it), and the next user message re-injects the state durably. On OpenCode 2 the plugin fetches the
   ground truth on a session's first model request and appends it to the system prompt of every
   request (OpenCode 2 does not persist such additions, so each request needs its own); a compaction
-  makes the next request fetch it again. Either way the state arrives as it does on Claude Code's
-  session-start injection.
+  makes the next request fetch it again. Either way the session receives the same state as on Claude
+  Code.
 - The Stop emit-guard and the context-fill handoff nudge read CC's transcript format and stay safely
   inert on OpenCode; end-of-turn fleet bookkeeping still runs (OpenCode 1's `session.idle` and
   OpenCode 2's `session.execution.succeeded`/`failed` are turn-end signals, so they match Claude
@@ -266,8 +267,9 @@ at `~/.config/opencode/command/`, invoked as `/director-adopt`, `/director-compl
   while the OpenCode 1 plugin treats every `session.idle` as a turn end). OpenCode has no
   session-end event, so it gets no equivalent of Claude Code's `SessionEnd` row reaping. It needs one
   less than Codex does: the liveness row registers on that same first user message (on OpenCode 2,
-  the session's first model request) and every turn end archives it, so an exit at the prompt leaves
-  nothing behind. A session that dies before a turn ends leaves a row that ages out by TTL.
+  the session's first model request) and every turn end archives it, so an exit at the prompt normally
+  leaves nothing behind. A session that dies before a turn ends, or that exits after an interrupted turn
+  on OpenCode 2, leaves a row that ages out by TTL.
 - The plugin resolves the `director` binary the same way the shims do: `DIRECTOR_BIN`, then `PATH`,
   then the symlink `install` drops at `<hooks root>/bin/director`.
 - **On OpenCode 2, environment variables come from the server, not your terminal, and the hazard
@@ -313,10 +315,11 @@ Copilot-specific notes:
   installing either target provides the three boundary commands, and uninstalling one spares them while
   the other remains.
 - The Stop emit-guard and the context-fill handoff nudge read CC's transcript format and stay safely
-  inert on Copilot CLI, whose transcript is a different format. Everything else runs as on Claude Code:
+  inert on Copilot CLI, whose transcript is a different format. The rest runs as on Claude Code:
   session-start injection, the `PostToolUse` heartbeat, end-of-turn bookkeeping, and the `SessionEnd`
-  row reaper, which Copilot CLI does expose (Codex and OpenCode do not), so a session that exits
-  archives its row instead of aging out by TTL.
+  row reaper, so a session that exits archives its row instead of aging out by TTL (Director has no such
+  hook on Codex and OpenCode). The remaining liveness details are in
+  [architecture section 6](architecture/06-runtime-view.md#how-liveness-differs-between-harnesses).
 - The hooks resolve the `director` binary exactly as the Claude Code path does: `DIRECTOR_BIN`, then
   `PATH`, then the symlink `install` drops at `<hooks dir>/../bin/director`.
 
@@ -403,8 +406,9 @@ the parent session as active in that checkout, for up to 4 hours after the last 
 See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
 You don't run anything. The session is now coordinating. As it works, its `PostToolUse` hook keeps the
-liveness heartbeat fresh, its `Stop` hook does end-of-turn bookkeeping, and its `SessionEnd` hook archives
-the liveness row when the session exits (including an `/exit` before the first turn).
+liveness heartbeat fresh, and its `Stop` hook archives the liveness row at each turn end. On Claude Code
+and Copilot CLI a `SessionEnd` hook also archives it when the session exits (on Claude Code, an `/exit`
+before the first turn included).
 
 ---
 

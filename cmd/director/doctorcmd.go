@@ -481,7 +481,7 @@ func codexHooksCheck(in doctorInputs) (check, bool) {
 // Copilot loads every file in its hooks dir with no registration and no trust
 // ceremony (verified live on copilot 1.0.80), so unlike Codex there is no state
 // where the file exists but the agent ignores it — which makes the FILE's own
-// completeness the whole question, in four parts:
+// completeness the whole question, in five parts:
 //
 //   - missing events: a file written by an older binary (or hand-trimmed) still
 //     reads present while the absent hook silently never fires — the Copilot
@@ -790,7 +790,7 @@ func isExecutable(path string) bool {
 // are absent or non-executable in hooksDir. The set is per-target on purpose: the
 // hooks dir is shared, so it holds every embedded shim, but faulting a target for a
 // shim its entries never reference would fail a Codex-only machine over the
-// Claude-Code-only SessionEnd shim.
+// SessionEnd shim, which only the Claude Code and Copilot entries call.
 func missingShims(hooksDir string, expected []string) []string {
 	var missing []string
 	for _, name := range expected {

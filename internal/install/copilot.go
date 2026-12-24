@@ -58,11 +58,12 @@ const copilotHookTimeoutSec = 30
 
 // copilotEntries is the managed set for Copilot. It is the full four-event set,
 // same as the CC one: Copilot fires SessionEnd (verified live on copilot 1.0.80,
-// reason=complete), so the fleet-row reaper works there — unlike Codex, which
-// exposes no such event. The matcher field is unused (Copilot's file format has
-// no matcher concept, every registered command runs on every occurrence of its
-// event); the entries are still managedEntry values so shimsFor can derive
-// CopilotShims from the same source of truth as the other targets.
+// reason=complete), so the fleet-row reaper works there — unlike Codex, whose
+// SessionEnd (0.145.0 and later) Director does not register. The matcher field
+// is unused (Copilot's file format has no matcher concept, every registered
+// command runs on every occurrence of its event); the entries are still
+// managedEntry values so shimsFor can derive CopilotShims from the same source
+// of truth as the other targets.
 var copilotEntries = []managedEntry{
 	{event: "SessionStart", matcher: "", shim: "sessionstart.sh"},
 	{event: "PostToolUse", matcher: "", shim: "posttooluse.sh"},

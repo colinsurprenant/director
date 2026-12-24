@@ -757,7 +757,7 @@ func TestDoctorStaleEntrySetFails(t *testing.T) {
 }
 
 // TestDoctorMissingSessionEndShimFails: the CC check's shim set is derived from the
-// CC entries, so the shim only CC fires is still required there — the counterpart to
+// CC entries, so sessionend.sh is still required there — the counterpart to
 // TestDoctorCodexPreUpgradeHooksDirIsHealthy below.
 func TestDoctorMissingSessionEndShimFails(t *testing.T) {
 	in := installedFixture(t)
@@ -771,7 +771,7 @@ func TestDoctorMissingSessionEndShimFails(t *testing.T) {
 
 // TestDoctorCodexPreUpgradeHooksDirIsHealthy: Codex's entries reference three shims,
 // so a Codex-only machine whose hooks dir predates sessionend.sh must stay healthy —
-// Codex exposes no session-end event and could never fire that shim. Checking the
+// Director registers no SessionEnd on Codex, so nothing there calls that shim. Checking the
 // full embedded set here would fail an install with nothing wrong with it.
 func TestDoctorCodexPreUpgradeHooksDirIsHealthy(t *testing.T) {
 	skipUnixOnlyDoctor(t)
@@ -808,7 +808,7 @@ func TestDoctorCodexPreUpgradeHooksDirIsHealthy(t *testing.T) {
 		t.Errorf("codex check must not fault a shim Codex can never fire, got %v (%+v)", lv, rep.checks)
 	}
 	if !rep.healthy {
-		t.Fatalf("a Codex-only install missing only the CC-only shim must be healthy, got %+v", rep.checks)
+		t.Fatalf("a Codex-only install missing only sessionend.sh must be healthy, got %+v", rep.checks)
 	}
 }
 

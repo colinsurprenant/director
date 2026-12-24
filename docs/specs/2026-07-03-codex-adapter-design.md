@@ -1,9 +1,11 @@
 # Codex adapter: Director's second delivery surface
 
-Status: Design, empirically grounded — the load-bearing assumption was verified
-live before this spec was written (decision `01KWMR9N27`). Discharges the design
-half of open-item `01KWKV6ZDE`; supersedes the AGENTS.md delivery shape in
-roadmap decision `01KWKV6ZD0` and note `01KWKTXNVH`.
+Status: shipped in v1.3.0. The text below is the design as written; what changed
+since is under [Amendments](#amendments). Empirically grounded — the load-bearing
+assumption was verified live before this spec was written (decision
+`01KWMR9N27`). Discharges the design half of open-item `01KWKV6ZDE`; supersedes
+the AGENTS.md delivery shape in roadmap decision `01KWKV6ZD0` and note
+`01KWKTXNVH`.
 
 ## The finding that reshapes the plan
 
@@ -157,3 +159,46 @@ mirroring CC uninstall.
    getting-started section, TODOS roadmap entry closes.
 3. Optional follow-up (separate PR, not adapter scope): payload-first
    emit-guard via `last_assistant_message`.
+
+## Amendments
+
+Added 2026-12-24. The sections above are kept as written. Each entry names a
+statement that no longer describes the code and says what is true now; this is not
+a line-by-line audit of the design. How the four adapters fit together today is
+in the architecture docs, sections
+[5](../architecture/05-building-block-view.md#harness-adapters),
+[6](../architecture/06-runtime-view.md) and
+[7](../architecture/07-deployment-view.md).
+
+- **"`internal/hook` needs zero changes" (the finding).** True of the first live
+  test only. The hook code now has a few Codex branches: the `$director-*`
+  command names and the `--add-dir` line in the injected protocol
+  (`commandNamesFor`, `protocolFor`), and a subagent's tool call refreshing its
+  parent's liveness row (`subagentRefreshesRow`).
+- **Which entries are Director's (section 1).** The tag is no longer the only
+  proof. An entry whose `_managedBy` tag is gone is still recognized when its
+  command is one of Director's own shim paths.
+- **What uninstall removes (section 1).** The skill directories are now shared
+  with Copilot CLI, and the shims with Claude Code and Copilot CLI. Uninstall
+  leaves each in place while another harness is still installed at its default path
+  ([section 7](../architecture/07-deployment-view.md#what-the-harnesses-share)).
+- **"A wrong guess costs only a command name" (section 1).** The flavor now also
+  decides the `--add-dir` line, whether a subagent refreshes its parent's row, and
+  whether a print-mode run is muted (`protocolFor`, `subagentRefreshesRow`,
+  `muteReason`).
+- **CLI session attribution (section 2).** `register`, `done` and `heartbeat` are
+  retired since v1.24.0. Only the hooks write liveness rows now, and they get the
+  session id in the payload, so the question of a Codex session variable is closed.
+- **"No new events" (section 3).** Codex has had a `SessionEnd` event since
+  0.145.0. Director does not register it, on purpose for now: see "Codex and
+  session exit" in [section 6](../architecture/06-runtime-view.md).
+
+## Sources
+
+The Director log decisions this document absorbed; `director show <ulid>` prints
+each original.
+
+- `01KWKV6ZD0Q8HERFZ03WH57Y9D`: Codex becomes a second delivery surface; the core stays frozen. Its AGENTS.md delivery shape was replaced by this design.
+- `01KWMR9N274062GBERWG8D7VW5`: the live test that found the Codex hook contract close enough to reuse the shims.
+- `01KWMRBA42KZ61TDYPN7XQR5WE`: the adapter is install wiring only. Its custom-prompts delivery was replaced by the next one.
+- `01KWMT4PKGA63SMVAA0RCZFH03`: the boundary commands ship as agent skills.
