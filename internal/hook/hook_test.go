@@ -336,7 +336,7 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"handoff at each natural boundary":                   "each natural boundary of work that will resume",
 		"starting a task needs no event":                     "Starting a task needs no event",
 		"a decision's refs only link":                        "On a decision it only links, and may not name a decision or an id this log does not hold: cite one that still holds in the body",
-		"replacing a decision is explicit":                   "`--supersedes <ulid,...>` replaces exactly the active decisions it names, any workstream's, so restate what still holds",
+		"replacing a decision is explicit":                   "`--supersedes <ulid,...>` replaces exactly the active decisions it names, any workstream's, so read each in full first and restate what still holds",
 		"a handoff retires exactly the positions it names":   "On a handoff it retires exactly the named positions (one workstream's) and nothing else",
 		"other sessions' positions stay live":                "other sessions' positions stay live, so starting your own workstream beside them is safe",
 		"new work omits refs":                                "Only the first handoff of new work omits `--refs`.",
