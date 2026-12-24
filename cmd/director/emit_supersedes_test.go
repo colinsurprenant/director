@@ -67,6 +67,13 @@ func TestRunEmitSupersedesEchoIsPlainText(t *testing.T) {
 	if want := "supersedes " + old + " [x] before [2J [H after\n"; !strings.HasSuffix(stderr, want) {
 		t.Errorf("stderr = %q, want it to end %q", stderr, want)
 	}
+
+	// A line another tool wrote can carry any kind: reads do not validate it.
+	const alien = "01J0000000000000000000000A"
+	appendRawLines(t, mustMarshal(t, event.Event{ID: alien, SchemaVersion: event.SchemaV1, Type: "note\x1b[2J", Workstream: "w", Body: "x"}))
+	if _, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", alien, "replaces it"); !strings.Contains(stderr, "(kind: note [2J)") {
+		t.Errorf("stderr = %q, want the kind without its escape sequence", stderr)
+	}
 }
 
 // TestRunEmitDecisionRefsAreLinks: a decision's --refs retire nothing. One that
@@ -249,7 +256,7 @@ func TestRunEmitSupersedesARetiredDecision(t *testing.T) {
 			code, stderr := emitRefused(t, "--type", "decision", "--area", "x", "--supersedes", kept+","+target, "replaces both")
 			want := "emit: --supersedes id " + target + " is no longer active: remove it (and the flag itself, if it was the only id) and cite it in this decision's body. " +
 				"First see what became of it: director search --kind decision --limit 100 " + target + " shows the decisions that name it and their current status. " +
-				"Some may only have linked to it; search one that was itself replaced the same way. " +
+				"Some may only have linked to it; if one was itself replaced, search that one too, until nothing new turns up. " +
 				"If yours replaces an active one whole, read that one in full (director show), name it in --supersedes, and restate what still holds. " +
 				"If an active one promoted it to a document, change that document too\n"
 			if code != 2 || stderr != want {
