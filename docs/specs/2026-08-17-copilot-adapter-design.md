@@ -213,7 +213,15 @@ refuse that file.
 ## Amendments
 
 Added 2026-12-24. The sections above are kept as written. Each entry says what is
-true now.
+true now; this is not a line-by-line audit of the design.
+
+- **When the hooks file is Director's (section 1).** The recognizer asks for more
+  than the text says: the file must also declare the schema version Director
+  writes, carry no root key Director does not know, and have no extra field in an
+  entry (`copilotManaged` and `copilotOwnedEntry`, `internal/install/copilot.go`).
+- **What the doctor row checks (section 4).** There is a fifth check, a warning:
+  the file's version or root keys are not the ones Director writes
+  (`copilotDocumentDrift`, `cmd/director/doctorcmd.go`).
 
 - **"`SessionEnd`, which Codex and OpenCode do not" (section 3).** Codex has had
   the event since 0.145.0. Director does not register it there, so the outcome is

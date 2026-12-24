@@ -163,8 +163,9 @@ mirroring CC uninstall.
 ## Amendments
 
 Added 2026-12-24. The sections above are kept as written. Each entry names a
-statement that no longer describes the code and says what is true now. How the
-four adapters fit together today is in the architecture docs, sections
+statement that no longer describes the code and says what is true now; this is not
+a line-by-line audit of the design. How the four adapters fit together today is
+in the architecture docs, sections
 [5](../architecture/05-building-block-view.md#harness-adapters),
 [6](../architecture/06-runtime-view.md) and
 [7](../architecture/07-deployment-view.md).
@@ -179,10 +180,15 @@ four adapters fit together today is in the architecture docs, sections
   command is one of Director's own shim paths.
 - **What uninstall removes (section 1).** The skill directories are now shared
   with Copilot CLI, and the shims with Claude Code and Copilot CLI. Uninstall
-  leaves each in place while another install still uses it.
+  leaves each in place while another harness is still installed at its default path
+  ([section 7](../architecture/07-deployment-view.md#what-the-harnesses-share)).
+- **"A wrong guess costs only a command name" (section 1).** The flavor now also
+  decides the `--add-dir` line, whether a subagent refreshes its parent's row, and
+  whether a print-mode run is muted (`protocolFor`, `subagentRefreshesRow`,
+  `muteReason`).
 - **CLI session attribution (section 2).** `register`, `done` and `heartbeat` are
-  retired since v1.24.0. No command writes a liveness row any more, so the
-  question of a Codex session variable for them is closed.
+  retired since v1.24.0. Only the hooks write liveness rows now, and they get the
+  session id in the payload, so the question of a Codex session variable is closed.
 - **"No new events" (section 3).** Codex has had a `SessionEnd` event since
   0.145.0. Director does not register it, on purpose for now: see "Codex and
   session exit" in [section 6](../architecture/06-runtime-view.md).

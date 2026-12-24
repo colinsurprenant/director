@@ -771,7 +771,7 @@ func TestDoctorMissingSessionEndShimFails(t *testing.T) {
 
 // TestDoctorCodexPreUpgradeHooksDirIsHealthy: Codex's entries reference three shims,
 // so a Codex-only machine whose hooks dir predates sessionend.sh must stay healthy —
-// Codex exposes no session-end event and could never fire that shim. Checking the
+// Director registers no SessionEnd on Codex, so nothing there calls that shim. Checking the
 // full embedded set here would fail an install with nothing wrong with it.
 func TestDoctorCodexPreUpgradeHooksDirIsHealthy(t *testing.T) {
 	skipUnixOnlyDoctor(t)

@@ -187,7 +187,7 @@ Codex-specific notes:
 - **Trust the hooks once.** Codex asks you to review and trust the three hook definitions at your next
   session start; until you do, they are silently skipped. If you dismiss or interrupt that prompt (an
   Esc is enough), run `/hooks` inside the session to review and trust them.
-- Ground truth injection, liveness, and close-out work identically on Claude Code, Codex, and Copilot
+- Ground truth injection and close-out work identically on Claude Code, Codex, and Copilot
   CLI, and equivalently on OpenCode (same injected state, different mechanism: its plugin injects on
   the first user message on OpenCode 1 and into the system prompt on OpenCode 2, neither of which has
   a session-start hook; see "Using OpenCode?" below). The
@@ -266,8 +266,9 @@ at `~/.config/opencode/command/`, invoked as `/director-adopt`, `/director-compl
   while the OpenCode 1 plugin treats every `session.idle` as a turn end). OpenCode has no
   session-end event, so it gets no equivalent of Claude Code's `SessionEnd` row reaping. It needs one
   less than Codex does: the liveness row registers on that same first user message (on OpenCode 2,
-  the session's first model request) and every turn end archives it, so an exit at the prompt leaves
-  nothing behind. A session that dies before a turn ends leaves a row that ages out by TTL.
+  the session's first model request) and every turn end archives it, so an exit at the prompt normally
+  leaves nothing behind. A session that dies before a turn ends, or that exits after an interrupted turn
+  on OpenCode 2, leaves a row that ages out by TTL.
 - The plugin resolves the `director` binary the same way the shims do: `DIRECTOR_BIN`, then `PATH`,
   then the symlink `install` drops at `<hooks root>/bin/director`.
 - **On OpenCode 2, environment variables come from the server, not your terminal, and the hazard
@@ -313,10 +314,10 @@ Copilot-specific notes:
   installing either target provides the three boundary commands, and uninstalling one spares them while
   the other remains.
 - The Stop emit-guard and the context-fill handoff nudge read CC's transcript format and stay safely
-  inert on Copilot CLI, whose transcript is a different format. Everything else runs as on Claude Code:
+  inert on Copilot CLI, whose transcript is a different format. The rest runs as on Claude Code:
   session-start injection, the `PostToolUse` heartbeat, end-of-turn bookkeeping, and the `SessionEnd`
   row reaper, so a session that exits archives its row instead of aging out by TTL (Director has no such
-  hook on Codex and OpenCode).
+  hook on Codex and OpenCode). One difference: a subagent's tool calls do not refresh its parent's row.
 - The hooks resolve the `director` binary exactly as the Claude Code path does: `DIRECTOR_BIN`, then
   `PATH`, then the symlink `install` drops at `<hooks dir>/../bin/director`.
 
@@ -404,8 +405,8 @@ See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-d
 
 You don't run anything. The session is now coordinating. As it works, its `PostToolUse` hook keeps the
 liveness heartbeat fresh, and its `Stop` hook archives the liveness row at each turn end. On Claude Code
-and Copilot CLI a `SessionEnd` hook also archives it when the session exits (including an `/exit` before
-the first turn).
+and Copilot CLI a `SessionEnd` hook also archives it when the session exits (on Claude Code, an `/exit`
+before the first turn included).
 
 ---
 

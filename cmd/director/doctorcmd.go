@@ -790,7 +790,7 @@ func isExecutable(path string) bool {
 // are absent or non-executable in hooksDir. The set is per-target on purpose: the
 // hooks dir is shared, so it holds every embedded shim, but faulting a target for a
 // shim its entries never reference would fail a Codex-only machine over the
-// Claude-Code-only SessionEnd shim.
+// SessionEnd shim, which only the Claude Code and Copilot entries call.
 func missingShims(hooksDir string, expected []string) []string {
 	var missing []string
 	for _, name := range expected {

@@ -983,8 +983,8 @@ func TestMissingManagedEventsFailsOpen(t *testing.T) {
 }
 
 // TestTargetShimSets pins the divergence a per-target shim check needs: the Claude
-// Code entry set references sessionend.sh and the Codex set cannot (Codex has no
-// session-end event), while both stay subsets of what install actually writes.
+// Code entry set references sessionend.sh and the Codex set does not (Director
+// registers no SessionEnd there), while both stay subsets of what install actually writes.
 func TestTargetShimSets(t *testing.T) {
 	embedded := map[string]bool{}
 	for _, name := range ExpectedShims() {
