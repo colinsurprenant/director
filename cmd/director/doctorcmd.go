@@ -780,10 +780,7 @@ func isExecutable(path string) bool {
 		return false
 	}
 	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
-		return false
-	}
-	return fi.Mode()&0o111 != 0
+	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
 }
 
 // missingShims returns which of expected (a target's own shim set, from install)

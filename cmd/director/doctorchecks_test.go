@@ -322,6 +322,16 @@ func TestLookDirectorOnPath(t *testing.T) {
 		if got, ok := lookDirectorOnPath(); got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%s: got %q, %v; want %q", tc.name, got, ok, tc.want)
 		}
+		// The version scan lists every director a session could run, so it must hold
+		// the one the hooks do run and nothing they would skip. Without a working
+		// directory it leaves the relative entries out.
+		var scanned []string
+		for _, c := range binaryCandidates(doctorInputs{pathDirs: filepath.SplitList(tc.path)}) {
+			scanned = append(scanned, c.path)
+		}
+		if want := tc.want; (want == "") != (len(scanned) == 0) || (want != "" && scanned[0] != want) {
+			t.Errorf("%s: version scan = %v, want %q first", tc.name, scanned, want)
+		}
 	}
 }
 

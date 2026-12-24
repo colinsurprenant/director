@@ -95,15 +95,13 @@ var (
 
 // lookDirectorOnPath is the PATH tier of the hooks: the first executable regular
 // file named director in an absolute PATH entry. A bare exec.LookPath stops at a
-// hit in the working directory, which the shims and the OpenCode plugin skip. The
-// name is appended, not joined: filepath.Join would collapse a `link/..`, which
-// names another directory than the one the hooks search.
+// hit in the working directory, which the shims and the OpenCode plugin skip.
 func lookDirectorOnPath() (string, bool) {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		p, err := exec.LookPath(dir + string(filepath.Separator) + "director")
+		p, err := exec.LookPath(directorIn(dir))
 		if err != nil {
 			continue
 		}
@@ -112,6 +110,13 @@ func lookDirectorOnPath() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// directorIn names the director of a PATH directory. The name is appended, not
+// joined: filepath.Join would collapse a `link/..` in the entry, which names
+// another directory than the one a PATH search opens.
+func directorIn(dir string) string {
+	return strings.TrimRight(dir, string(filepath.Separator)) + string(filepath.Separator) + "director"
 }
 
 // lookupUserHome is the home directory of the named user, for a `~name` PATH
@@ -496,7 +501,7 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 		if !ok {
 			continue
 		}
-		cands = append(cands, binaryCandidate{path: filepath.Join(dir, "director"), via: via})
+		cands = append(cands, binaryCandidate{path: directorIn(dir), via: via})
 	}
 	if in.binPath != "" {
 		switch {
