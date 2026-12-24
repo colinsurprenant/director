@@ -11,7 +11,7 @@ Three kinds of documents live here, and the distinction is deliberate (it mirror
 
 **Decision records**: [`adr/`](adr/README.md), one file per architecture decision. An accepted record is never rewritten; a later record supersedes it.
 
-**Frozen records**: dated artifacts kept as-written for provenance, never rewritten, superseded by later decisions in the Director LOG and the living docs. Read them for the design rationale and its adversarial review, not for current behavior:
+**Frozen records**: dated artifacts kept for provenance as they were written, apart from status notes and marked amendments, superseded by later decisions in the Director LOG and the living docs. Read them for the design rationale and its adversarial review, not for current behavior:
 
 - [`specs/2026-06-03-director-coordination-design.md`](specs/2026-06-03-director-coordination-design.md), the v1 design, including the corrections from adversarial review that shaped it.
 - [`specs/2026-07-01-close-out-commands-design.md`](specs/2026-07-01-close-out-commands-design.md), the close-out commands design (`/director:complete`, `/director:handoff`, the `open-items` verb).
@@ -25,6 +25,7 @@ Three kinds of documents live here, and the distinction is deliberate (it mirror
 - [`specs/2026-09-09-triage-ceremony-design.md`](specs/2026-09-09-triage-ceremony-design.md), the triage ceremony design (`/director:triage`: the open-set outlet; DONE/MIGRATE/DROP/KEEP routed by kind of fact; unbuilt, review settled 2026-10-02).
 - [`specs/2026-09-11-peer-chat-design.md`](specs/2026-09-11-peer-chat-design.md), the Parley design (peer chat: models collaborating over a chat stream one layer above the ledger; stream-with-cursor primitive, per-harness native delivery, the promotion protocol; sibling project `parley`, built through M7 and scored; Amendments section of 2026-09-23 indexes the Parley log).
 - [`specs/2026-09-14-json-projection-design.md`](specs/2026-09-14-json-projection-design.md), the versioned machine-readable read contract (`render --json`, `show --json` and `search --json`; deterministic live projection, complete event records, folded lifecycle).
+- [`specs/2026-11-13-workstream-identity-design.md`](specs/2026-11-13-workstream-identity-design.md), the workstream identity design (a handoff retires exactly what it names; `--workstream`; schema 2; section 0.1 says what v1.24.0 built and deferred).
 - [`specs/2026-12-01-log-search-design.md`](specs/2026-12-01-log-search-design.md), the log search design (`director search`: words and filters over the whole log, folded lifecycle on every hit; `show` by ULID prefix).
 - [`plans/2026-06-08-director-v1.md`](plans/2026-06-08-director-v1.md), the v1 build plan as executed.
 - [`review-2026-06-08-director-v1.md`](review-2026-06-08-director-v1.md), the v1 pre-merge review, findings and resolutions.

@@ -85,7 +85,7 @@ func TestRunRenderRejectsPositionals(t *testing.T) {
 }
 
 // A positional stops Go's flag parsing, so `brief my-repo-key` and
-// `status x --project k` used to print the whole-hub brief with exit 0. They are
+// `brief x --project k` used to print the whole-hub brief with exit 0. They are
 // usage errors, as for render, and print nothing.
 func TestRunBriefRejectsPositionals(t *testing.T) {
 	hub := t.TempDir()
@@ -102,7 +102,6 @@ func TestRunBriefRejectsPositionals(t *testing.T) {
 		{"brief", "my-repo-key"},
 		{"brief", "--project", "widget", "extra"},
 		{"brief", "extra", "--project", "widget"},
-		{"status", "x", "--project", "k"},
 	} {
 		var code int
 		stdout, stderr := captureStreams(t, func() { code = run(args) })

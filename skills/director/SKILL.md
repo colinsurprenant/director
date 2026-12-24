@@ -92,8 +92,9 @@ Three reserved meanings, all load-bearing:
 - A `decision` emitted with `--supersedes <decision-ulid,...>` REPLACES exactly those active
   decisions, any workstream's: they leave the digest, staying in the log, and `emit` prints each one
   so you can check it. Use it only when yours replaces or withdraws the whole decision, and restate
-  anything in it that still holds. Its `--refs` are links and may not name a decision: when yours
-  only amends or relates to one, cite that ULID in the body and both stay active.
+  anything in it that still holds. Its `--refs` are links and may not name a decision, or an id
+  the log does not hold: when yours only amends or relates to one, cite that ULID in the body and
+  both stay active.
 
 Refs you pass to `emit` never retire an open-item; only `resolve` does, by writing a closed
 open-item marker whose refs name its targets. A `note`'s or an `open-item`'s refs to a decision
@@ -125,7 +126,7 @@ There is no `done` kind. "What's done" belongs in the `handoff` body when the wo
 ### emit returns the new event's ULID
 
 `director emit` prints the new event's **ULID to stdout**. Note it — that is the id others (and
-you) use to `--refs` or `resolve` it later. It also echoes to **stderr**: a routing line,
+you) later pass, whole, to `resolve`, `--supersedes`, `--conclude` or a handoff's `--refs`, or cite in a body. It also echoes to **stderr**: a routing line,
 `→ <repo-key> · <workstream>`, naming the project and workstream it wrote to (it ends with
 ` (checkout default: <name>)` when the event landed off this checkout's default), and for a
 handoff a second line, `handoff <ULID>: replaces …`, `handoff <ULID>: replaces nothing live …` or
@@ -176,13 +177,14 @@ a bounded **digest** of current state. That block is your **authoritative curren
 - What the digest does not show, find with `director search <words>`: it covers the whole log,
   notes and closed or superseded entries included, and labels each with its current status.
   Without words, filters list newest first: `director search --area <area> --kind decision`.
+  `--area` matches the whole tag; a plain word also finds it inside a longer one.
   Search before you decide, and before you conclude that nothing is recorded. Do not grep the
   log file: a raw line does not say whether it was later closed or superseded.
 - **After a compaction**, a block over Director's injection budget opens with an
   `## After a compaction` list, whether the harness delivered it whole or as a preview. Do what it
   says: reading the block, and the handoff your summary names, is receiving state, not re-deriving
   it. Your summary is not a substitute for either.
-- Reach for the underlying log/docs only to go **deeper** than the digest on a specific question,
+- Reach past the digest, into the log (with `show` and `search`) or the docs, only to go **deeper** than the digest on a specific question,
   or when escalation requires a fresh authoritative read (a render can be stale — but that is a
   targeted `show`/scan, not a wholesale re-derivation of what you already hold).
 

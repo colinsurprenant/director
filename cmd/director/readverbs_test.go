@@ -15,7 +15,7 @@ import (
 
 // readverbs_test.go covers the read-side surface of the identity redesign at the
 // CLI seam: the open-items flags (C25, C32, the checkout-dependent parts of
-// C19), the retired verbs and the status alias (C18), show's first two lines
+// C19), the verbs removed after it (C18), show's first two lines
 // (C29) and the newer-schema surfaces of render (C17(b)).
 
 // roBase is day 0 of the fixtures: ids are minted at roBase+N days.
@@ -225,57 +225,34 @@ func TestC19CloseoutDefaultAndCheckouts(t *testing.T) {
 	}
 }
 
-// TestC18RetiredVerbsAndStatusAlias: register, heartbeat and done each print
-// their one line on stderr, exit 0 and write nothing, with any arguments;
-// status prints its deprecation line on stderr and is otherwise brief, byte for
-// byte on stdout and in the exit code, --project included.
-func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
+// TestC18RemovedVerbs: register, heartbeat, done and status, stubs and an alias in
+// v1.24.0, are unknown commands: exit 2, nothing on stdout, and nothing written to
+// the hub or the checkout's .director/. The usage text names none of them.
+func TestC18RemovedVerbs(t *testing.T) {
 	r := newRORepo(t)
 	stateBefore := dirNames(t, filepath.Join(r.repo, ".director")) // what identity resolution left at setup
-	stubs := []struct {
-		args []string
-		want string
-	}{
-		{[]string{"register"}, "director register is retired: session presence is automatic now; nothing to do\n"},
-		{[]string{"heartbeat"}, "director heartbeat is retired: session presence is automatic now; nothing to do\n"},
-		{[]string{"done"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
-		{[]string{"done", "--workstream", "some-sibling"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
-		{[]string{"register", "--bogus"}, "director register is retired: session presence is automatic now; nothing to do\n"},
-	}
-	for _, s := range stubs {
-		out, errOut, code := runCLI(t, s.args...)
-		if code != 0 || out != "" || errOut != s.want {
-			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 0, no stdout, %q", s.args, code, out, errOut, s.want)
+	for _, args := range [][]string{
+		{"register"},
+		{"heartbeat"},
+		{"done"},
+		{"done", "--workstream", "some-sibling"},
+		{"status"},
+		{"status", "--project", r.ws.RepoKey},
+	} {
+		out, errOut, code := runCLI(t, args...)
+		want := "director: unknown command \"" + args[0] + "\"\n\n"
+		if code != 2 || out != "" || !strings.HasPrefix(errOut, want) {
+			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 2, no stdout, stderr starting %q", args, code, out, errOut, want)
+		}
+		if strings.Contains(errOut, "\n  "+args[0]+" ") {
+			t.Errorf("the usage text still lists %s:\n%s", args[0], errOut)
 		}
 	}
 	if got := dirNames(t, r.hub); len(got) != 0 { // dirNames fails the test on a ReadDir error
-		t.Errorf("the stubs wrote into the hub: %v", got)
+		t.Errorf("a removed verb wrote into the hub: %v", got)
 	}
 	if got := dirNames(t, filepath.Join(r.repo, ".director")); !reflect.DeepEqual(got, stateBefore) {
-		t.Errorf("the stubs changed the checkout's .director/: %v, was %v", got, stateBefore)
-	}
-
-	// status == brief on stdout and exit code, with only the deprecation line added.
-	const deprecated = "director status is deprecated and now runs director brief (per project: director render)\n"
-	r.seed(t, roHandoff(roID(t, 1), "ws1"), roOpen(roID(t, 2), "ws1", "carried"))
-	for _, args := range [][]string{
-		nil,
-		{"--project", r.ws.RepoKey},
-		{"--project", "no-such-project"},
-		{"--project", "../escape"},
-		{"--bogus"},
-	} {
-		bOut, bErr, bCode := runCLI(t, append([]string{"brief"}, args...)...)
-		sOut, sErr, sCode := runCLI(t, append([]string{"status"}, args...)...)
-		if sOut != bOut || sCode != bCode {
-			t.Errorf("status %v: exit %d stdout %q; brief: exit %d stdout %q (must match)", args, sCode, sOut, bCode, bOut)
-		}
-		if !strings.HasPrefix(sErr, deprecated) || strings.TrimPrefix(sErr, deprecated) != bErr {
-			t.Errorf("status %v stderr = %q, want the deprecation line then brief's stderr %q", args, sErr, bErr)
-		}
-	}
-	if out, _, code := runCLI(t, "status"); code != 0 || !strings.HasPrefix(out, "# director brief — all projects\n") {
-		t.Errorf("bare status must print the all-projects brief, got exit %d:\n%s", code, out)
+		t.Errorf("a removed verb changed the checkout's .director/: %v, was %v", got, stateBefore)
 	}
 }
 
