@@ -333,9 +333,10 @@ func runEmit(args []string) int {
 	case kind == event.KindDecision:
 		// One line each, with what the retired decision says: the author sees in
 		// the same turn that it is the one they meant, and what to restate if part
-		// of it still holds.
+		// of it still holds. The body is stored as written, so an escape sequence in
+		// it must not reach the terminal and hide this very line.
 		for _, d := range replaced {
-			fmt.Fprintf(os.Stderr, "supersedes %s\n", render.DecisionLine(d))
+			fmt.Fprintf(os.Stderr, "supersedes %s\n", render.NoControl(render.DecisionLine(d)))
 		}
 	}
 	for _, l := range logged {

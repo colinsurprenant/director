@@ -58,6 +58,17 @@ func TestRunEmitSupersedes(t *testing.T) {
 	}
 }
 
+// TestRunEmitSupersedesEchoIsPlainText: a stored body can hold an escape sequence,
+// and the line that confirms the replacement must not let it clear the screen.
+func TestRunEmitSupersedesEchoIsPlainText(t *testing.T) {
+	newLogFixture(t)
+	old, _ := emitDecision(t, "before\x1b[2J\x1b[H\tafter")
+	_, stderr := emitDecision(t, "--supersedes", old, "replaces it")
+	if want := "supersedes " + old + " [x] before [2J [H after\n"; !strings.HasSuffix(stderr, want) {
+		t.Errorf("stderr = %q, want it to end %q", stderr, want)
+	}
+}
+
 // TestRunEmitDecisionRefsAreLinks: a decision's --refs retire nothing. One that
 // names a decision used to supersede it without a word, so it is refused, with the
 // link remedy ahead of the destructive one; the other kinds are ordinary links.
