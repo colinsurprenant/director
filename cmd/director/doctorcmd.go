@@ -481,7 +481,7 @@ func codexHooksCheck(in doctorInputs) (check, bool) {
 // Copilot loads every file in its hooks dir with no registration and no trust
 // ceremony (verified live on copilot 1.0.80), so unlike Codex there is no state
 // where the file exists but the agent ignores it — which makes the FILE's own
-// completeness the whole question, in four parts:
+// completeness the whole question, in five parts:
 //
 //   - missing events: a file written by an older binary (or hand-trimmed) still
 //     reads present while the absent hook silently never fires — the Copilot

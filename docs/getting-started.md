@@ -254,11 +254,12 @@ at `~/.config/opencode/command/`, invoked as `/director-adopt`, `/director-compl
 - **Injection needs no session-start hook, because OpenCode has none.** On OpenCode 1 the plugin
   prepends the ground truth to the first user message of each session; after a compaction the resumed
   turn is re-grounded through the system prompt (OpenCode's auto-continuation bypasses the message
-  hook), and the next user message re-injects the state durably. On OpenCode 2 the plugin fetches the
+  hook; the turn's first model request can go out before the plugin hears of the compaction, and then
+  misses it), and the next user message re-injects the state durably. On OpenCode 2 the plugin fetches the
   ground truth on a session's first model request and appends it to the system prompt of every
   request (OpenCode 2 does not persist such additions, so each request needs its own); a compaction
-  makes the next request fetch it again. Either way the state arrives as it does on Claude Code's
-  session-start injection.
+  makes the next request fetch it again. Either way the session receives the same state as on Claude
+  Code.
 - The Stop emit-guard and the context-fill handoff nudge read CC's transcript format and stay safely
   inert on OpenCode; end-of-turn fleet bookkeeping still runs (OpenCode 1's `session.idle` and
   OpenCode 2's `session.execution.succeeded`/`failed` are turn-end signals, so they match Claude
@@ -317,7 +318,8 @@ Copilot-specific notes:
   inert on Copilot CLI, whose transcript is a different format. The rest runs as on Claude Code:
   session-start injection, the `PostToolUse` heartbeat, end-of-turn bookkeeping, and the `SessionEnd`
   row reaper, so a session that exits archives its row instead of aging out by TTL (Director has no such
-  hook on Codex and OpenCode). One difference: a subagent's tool calls do not refresh its parent's row.
+  hook on Codex and OpenCode). The remaining liveness details are in
+  [architecture section 6](architecture/06-runtime-view.md#how-liveness-differs-between-harnesses).
 - The hooks resolve the `director` binary exactly as the Claude Code path does: `DIRECTOR_BIN`, then
   `PATH`, then the symlink `install` drops at `<hooks dir>/../bin/director`.
 

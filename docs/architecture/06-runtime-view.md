@@ -23,10 +23,19 @@ Director acts at four moments of a session, and again after a compaction. Each h
 - On OpenCode 1 the ground truth is a text part put in front of the first user message, so it stays in the conversation. After a compaction, OpenCode continues with a message that does not pass through `chat.message`. The plugin then adds the ground truth to the system prompt of the requests that follow, until the next user message carries it as a text part again. The first of those requests can miss it: OpenCode does not wait for the plugin to handle the compaction event.
 - On OpenCode 2 whatever a context hook adds lasts for one request. The plugin fetches the ground truth on a session's first request, keeps it, and adds it to the system prompt of every request. When `session.compaction.ended` arrives, the next request fetches it again.
 
-**Turn end on OpenCode.** The plugin runs the `Stop` handler for its bookkeeping and ignores the answer, because OpenCode has no way to block a turn from ending. On OpenCode 2 an interrupted turn does not count as a turn end, which matches Claude Code, whose `Stop` does not fire when the user interrupts. The OpenCode 1 plugin treats every `session.idle` as a turn end.
+**Turn end on OpenCode.** The plugin runs the `Stop` handler for its bookkeeping and ignores the answer, because OpenCode has no way to block a turn from ending.
 
 **Subagents.** A subagent gets no injection, guard or nudge on any harness. For Claude Code, Codex and Copilot the hook recognizes one by the `agent_id` in its payload (`muteReason`, `internal/hook/adapter.go`). For OpenCode the plugin skips a session that has a parent, and it also skips a call for a session it cannot classify, because a wrong guess would inject into a subagent or create a row for one. On OpenCode 2 the event stream is shared by every project the server has open, so each plugin instance also skips the sessions of other locations.
 
-**Codex and session exit.** Codex has had a `SessionEnd` event since 0.145.0 (openai/codex#33895), and Director does not register it. On Codex 0.161.0 it fired for a `codex exec` run and not at the exit of an interactive session. Registering it would change the merge into the user's `hooks.json` and make every Codex user answer the trust prompt again, so it is [left for later](../specs/2026-11-13-workstream-identity-design.md#11-appendices). Until then only a turn end archives a Codex row. A row that is live when the session exits stops counting as another live session 4 hours after its last heartbeat (`render.IdleAfter`). The same limit covers OpenCode, and a session on any harness that is killed.
+**Codex and session exit.** Codex has had a `SessionEnd` event since 0.145.0 (openai/codex#33895), and Director does not register it. On Codex 0.161.0 it fired for a `codex exec` run and not at the exit of an interactive session. Registering it would change the merge into the user's `hooks.json` and make every Codex user answer the trust prompt again, so it is [left for later](../specs/2026-11-13-workstream-identity-design.md#11-appendices). Until then only a turn end archives a Codex row.
+
+## How liveness differs between harnesses
+
+The liveness row tells a starting session that another one is at work in the same checkout. The table above gives the rule. The harnesses differ in these details:
+
+- **Session exit** archives a live row on Claude Code and Copilot CLI only. On Codex and OpenCode, and for a session that is killed on any harness, a row that is still live stops counting 4 hours after its last heartbeat (`render.IdleAfter`).
+- **An interrupted turn** does not archive the row on Claude Code, whose `Stop` does not fire then, or on OpenCode 2, where the plugin ignores the event. The OpenCode 1 plugin archives it on every `session.idle`, whatever ended the turn. Codex and Copilot CLI have not been checked.
+- **A subagent's tool call** refreshes its parent's row on Claude Code and Codex. On Copilot CLI and OpenCode it does not (`subagentRefreshesRow`, `internal/hook/adapter.go`; the OpenCode plugin does not forward it).
+- **A headless run** keeps no row on Claude Code (`claude -p`). On the other harnesses it is treated like any session unless its launcher sets `DIRECTOR_DISABLE`.
 
 Sources: `01KXRDKM2NMR75BYDA9BC3CSCY`, `01M5FBMV0G9T3GTRWJG1NGMSF2`
