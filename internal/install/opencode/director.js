@@ -98,7 +98,7 @@
 
 import { spawn } from "node:child_process"
 import { accessSync, constants, statSync } from "node:fs"
-import { delimiter, isAbsolute, join } from "node:path"
+import { delimiter, isAbsolute } from "node:path"
 
 // fallbackBin resolves the install-symlink tier (<hooks root>/bin/director) —
 // the same PATH-independent tier the bash shims probe, for GUI/launchd
@@ -148,7 +148,7 @@ function pathBin() {
   const name = process.platform === "win32" ? "director.exe" : "director"
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (!isAbsolute(dir)) continue
-    const bin = join(dir, name)
+    const bin = `${dir}/${name}` // not join(), which would collapse a `link/..` in the entry
     try {
       accessSync(bin, constants.X_OK)
       if (statSync(bin).isFile()) return bin

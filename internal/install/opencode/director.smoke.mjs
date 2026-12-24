@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict"
 import { EventEmitter, getEventListeners } from "node:events"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -438,12 +438,18 @@ testSpawn("a director in the working directory never runs through a relative PAT
   const checkout = script(join(work, "checkout"), "PLANTED")
   script(join(checkout, "sub"), "PLANTED")
   const real = script(join(work, "real-bin"), "REAL")
+  // linked/../bin is target/bin through the link, and work/bin when the text is collapsed.
+  script(join(work, "target", "bin"), "REAL")
+  script(join(work, "bin"), "COLLAPSED")
+  mkdirSync(join(work, "target", "v2"), { recursive: true })
+  symlinkSync(join(work, "target", "v2"), join(work, "linked"))
   const realPath = process.env.PATH
   const cwd = process.cwd()
   process.chdir(checkout)
   try {
     for (const [path, want] of [
       [real, ["REAL"]],
+      [`${work}/linked/../bin`, ["REAL"]],
       [`.:${real}`, ["REAL"]],
       [`:sub:${real}:`, ["REAL"]],
       [`${work}:.`, []],

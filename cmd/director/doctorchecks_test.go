@@ -291,11 +291,30 @@ func TestLookDirectorOnPath(t *testing.T) {
 	good := write("good", 0o755)
 	plain := write("plain", 0o644)
 	t.Chdir(filepath.Dir(planted))
+	write("real/bin", 0o755)
+	write("bin", 0o755) // where linked/../bin points once the text is collapsed
+	if err := os.MkdirAll(filepath.Join(root, "real", "v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real", "v2"), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := filepath.Join(root, "linked") + "/../bin"
+	fifo := filepath.Join(root, "fifo", "director")
+	if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeFIFO(t, fifo)
+	if err := os.Chmod(fifo, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct{ name, path, want string }{
 		{"absolute", filepath.Dir(good), good},
 		{"dot before absolute", ".:" + filepath.Dir(good), good},
 		{"not executable before absolute", filepath.Dir(plain) + ":" + filepath.Dir(good), good},
+		{"through a link and back up", viaLink, viaLink + "/director"},
+		{"not a regular file", filepath.Dir(fifo), ""},
 		{"only relative and empty", ".::", ""},
 		{"no PATH", "", ""},
 	} {

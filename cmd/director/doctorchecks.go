@@ -93,15 +93,21 @@ var (
 	doctorUserHome                         = lookupUserHome
 )
 
-// lookDirectorOnPath is the PATH tier of the hooks: the first executable
-// director of an absolute PATH entry. A bare exec.LookPath stops at a hit in the
-// working directory, which the shims and the OpenCode plugin skip.
+// lookDirectorOnPath is the PATH tier of the hooks: the first executable regular
+// file named director in an absolute PATH entry. A bare exec.LookPath stops at a
+// hit in the working directory, which the shims and the OpenCode plugin skip. The
+// name is appended, not joined: filepath.Join would collapse a `link/..`, which
+// names another directory than the one the hooks search.
 func lookDirectorOnPath() (string, bool) {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		if p, err := exec.LookPath(filepath.Join(dir, "director")); err == nil {
+		p, err := exec.LookPath(dir + string(filepath.Separator) + "director")
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
 			return p, true
 		}
 	}

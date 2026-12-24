@@ -100,13 +100,27 @@ func TestShimsRunOnlyAnAbsoluteDirector(t *testing.T) {
 		}
 	}
 
+	// linked/../bin is real/bin through the link, and root/bin when the text is
+	// collapsed without looking.
+	fake("on-path", 0o755, "real", "bin", "director")
+	fake("collapsed", 0o755, "bin", "director")
+	linked := filepath.Join(root, "linked")
+	if err := os.MkdirAll(filepath.Join(root, "real", "v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real", "v2"), linked); err != nil {
+		t.Fatal(err)
+	}
+
 	cases := []struct {
 		name, hooks, path, bin, want string
 	}{
+		{"an entry through a link and back up", hooks, linked + "/../bin", "", "on-path"},
 		{"absolute entry", hooks, empty + ":" + onPath, "", "on-path"},
 		{"absolute entry before a relative one", hooks, onPath + ":.", "", "on-path"},
 		{"dot before the absolute entry", hooks, ".:" + onPath, "", "on-path"},
 		{"no director on PATH", hooks, empty, "", "installed"},
+		{"started by its bare name", hooks, empty, "", "installed"},
 		{"empty entry last", hooks, empty + ":", "", "installed"},
 		{"empty entry first", hooks, ":" + empty, "", "installed"},
 		{"empty entry between", hooks, empty + "::" + empty, "", "installed"},
@@ -126,6 +140,10 @@ func TestShimsRunOnlyAnAbsoluteDirector(t *testing.T) {
 				for _, posix := range []bool{false, true} {
 					cmd := exec.Command(shell, filepath.Join(tc.hooks, "sessionstart.sh"))
 					cmd.Dir = checkout
+					if tc.name == "started by its bare name" {
+						cmd = exec.Command(shell, "sessionstart.sh")
+						cmd.Dir = tc.hooks
+					}
 					cmd.Env = []string{"PATH=" + tc.path, "HOME=" + root}
 					if posix {
 						cmd.Env = append(cmd.Env, "POSIXLY_CORRECT=1")

@@ -7,7 +7,7 @@ set -u
 
 director_bin="${DIRECTOR_BIN:-}"
 if [ -z "$director_bin" ]; then
-  director_bin="${BASH_SOURCE[0]%/*}/../bin/director"
+  director_bin="${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../bin/director"
   set -f
   IFS=:
   for dir in ${PATH:-}; do
