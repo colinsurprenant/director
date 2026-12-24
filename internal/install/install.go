@@ -834,11 +834,11 @@ func managedEntryPresent(hooks map[string]any, e managedEntry, hooksDir string) 
 }
 
 // ClaudeShims, CodexShims and CopilotShims return the shim basenames each
-// target's entry set actually references. The sets differ — Codex exposes no
-// SessionEnd event, so codexEntries never names sessionend.sh, while Copilot
-// does fire one and covers all four like Claude Code — and a verifier must check
+// target's entry set actually references. The sets differ — Director registers
+// no SessionEnd on Codex, so codexEntries never names sessionend.sh, while the
+// Copilot set covers all four like Claude Code — and a verifier must check
 // each target against its OWN set: the full embedded set (ExpectedShims) would
-// fault a Codex-only machine for lacking a shim Codex can never fire. Install
+// fault a Codex-only machine for lacking a shim its hooks never call. Install
 // still writes every embedded shim on every path; the hooks dir is shared, so a
 // superset on disk is correct.
 func ClaudeShims() []string {

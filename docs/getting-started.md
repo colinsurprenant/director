@@ -192,9 +192,9 @@ Codex-specific notes:
   the first user message on OpenCode 1 and into the system prompt on OpenCode 2, neither of which has
   a session-start hook; see "Using OpenCode?" below). The
   Stop emit-guard and the context-fill handoff nudge are Claude Code-only for now (they read CC's
-  transcript format and stay safely inert on Codex, OpenCode, and Copilot CLI), and so is the
-  `SessionEnd` row reaper on Codex and OpenCode: neither exposes a session-end event (Copilot CLI does,
-  and reaps its row like Claude Code). On Codex the liveness row registers at session start and only a
+  transcript format and stay safely inert on Codex, OpenCode, and Copilot CLI). The `SessionEnd` row
+  reaper runs on Claude Code and Copilot CLI only: OpenCode has no session-end event, and Director does
+  not register the one Codex has. On Codex the liveness row registers at session start and only a
   turn end archives it, so a row still live when the session exits, gracefully or not, ages out by TTL
   instead (OpenCode's case differs slightly; see below).
 - **Grant the project's log dir, or every emit asks for approval.** `director emit` appends to
@@ -315,8 +315,8 @@ Copilot-specific notes:
 - The Stop emit-guard and the context-fill handoff nudge read CC's transcript format and stay safely
   inert on Copilot CLI, whose transcript is a different format. Everything else runs as on Claude Code:
   session-start injection, the `PostToolUse` heartbeat, end-of-turn bookkeeping, and the `SessionEnd`
-  row reaper, which Copilot CLI does expose (Codex and OpenCode do not), so a session that exits
-  archives its row instead of aging out by TTL.
+  row reaper, so a session that exits archives its row instead of aging out by TTL (Director has no such
+  hook on Codex and OpenCode).
 - The hooks resolve the `director` binary exactly as the Claude Code path does: `DIRECTOR_BIN`, then
   `PATH`, then the symlink `install` drops at `<hooks dir>/../bin/director`.
 
@@ -403,8 +403,9 @@ the parent session as active in that checkout, for up to 4 hours after the last 
 See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
 You don't run anything. The session is now coordinating. As it works, its `PostToolUse` hook keeps the
-liveness heartbeat fresh, its `Stop` hook does end-of-turn bookkeeping, and its `SessionEnd` hook archives
-the liveness row when the session exits (including an `/exit` before the first turn).
+liveness heartbeat fresh, and its `Stop` hook archives the liveness row at each turn end. On Claude Code
+and Copilot CLI a `SessionEnd` hook also archives it when the session exits (including an `/exit` before
+the first turn).
 
 ---
 

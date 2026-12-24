@@ -1,6 +1,7 @@
 # Copilot CLI adapter: Director's fourth delivery surface
 
-Status: Design, empirically grounded. Every wire-contract claim below was
+Status: shipped in v1.12.0. The text below is the design as written; what changed
+since is under [Amendments](#amendments). Every wire-contract claim below was
 captured live against GitHub Copilot CLI 1.0.80 before this spec was written,
 with the UNCHANGED Director shims and binary. Mirrors the Codex adapter record
 (`2026-07-03-codex-adapter-design.md`); like it, this is a delivery target, not
@@ -208,3 +209,26 @@ refuse that file.
   projections are untouched. This is a delivery surface, nothing more.
 - **No config-file integration.** Copilot's own configuration is never read or
   written. The hooks directory drop is the entire footprint.
+
+## Amendments
+
+Added 2026-12-24. The sections above are kept as written. Each entry says what is
+true now.
+
+- **"`SessionEnd`, which Codex and OpenCode do not" (section 3).** Codex has had
+  the event since 0.145.0. Director does not register it there, so the outcome is
+  the same: a Copilot session archives its own row at exit, a Codex session does
+  not. See "Codex and session exit" in
+  [section 6 of the architecture docs](../architecture/06-runtime-view.md).
+- **Subagents (not covered above).** A Copilot subagent's hook payloads carry an
+  `agent_id`, and since v1.24.0 Director stays out of them. Unlike on Claude Code
+  and Codex, a subagent's tool calls do not refresh the parent's liveness row,
+  because the payload carries the subagent's own id as its `session_id`
+  (`subagentRefreshesRow`, `internal/hook/adapter.go`).
+
+## Sources
+
+The Director log decision this document absorbed; `director show <ulid>` prints
+the original.
+
+- `01M093W4G4EKMP66C8RCP3KHJ8`: the adapter's design: one Director-owned hooks file, the shared shims, the flavor in an environment prefix, the flat output shape, the four-way uninstall rule.
