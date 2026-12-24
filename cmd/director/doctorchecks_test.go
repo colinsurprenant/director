@@ -269,6 +269,72 @@ func TestDoctorBinariesUnverifiable(t *testing.T) {
 	}
 }
 
+// TestLookDirectorOnPath: doctor finds what the hooks find, the first executable
+// director of an absolute PATH entry, wherever it is run from.
+func TestLookDirectorOnPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binaries carry POSIX permission bits, not an executable extension")
+	}
+	root := t.TempDir()
+	write := func(dir string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(root, dir, "director")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	planted := write("checkout", 0o755)
+	good := write("good", 0o755)
+	plain := write("plain", 0o644)
+	t.Chdir(filepath.Dir(planted))
+	write("real/bin", 0o755)
+	write("bin", 0o755) // where linked/../bin points once the text is collapsed
+	if err := os.MkdirAll(filepath.Join(root, "real", "v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real", "v2"), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := filepath.Join(root, "linked") + "/../bin"
+	fifo := filepath.Join(root, "fifo", "director")
+	if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeFIFO(t, fifo)
+	if err := os.Chmod(fifo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, path, want string }{
+		{"absolute", filepath.Dir(good), good},
+		{"dot before absolute", ".:" + filepath.Dir(good), good},
+		{"not executable before absolute", filepath.Dir(plain) + ":" + filepath.Dir(good), good},
+		{"through a link and back up", viaLink, viaLink + "/director"},
+		{"not a regular file", filepath.Dir(fifo), ""},
+		{"only relative and empty", ".::", ""},
+		{"no PATH", "", ""},
+	} {
+		t.Setenv("PATH", tc.path)
+		if got, ok := lookDirectorOnPath(); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, ok, tc.want)
+		}
+		// The version scan lists every director a session could run, so it must hold
+		// the one the hooks do run and nothing they would skip. Without a working
+		// directory it leaves the relative entries out.
+		var scanned []string
+		for _, c := range binaryCandidates(doctorInputs{pathDirs: filepath.SplitList(tc.path)}) {
+			scanned = append(scanned, c.path)
+		}
+		if want := tc.want; (want == "") != (len(scanned) == 0) || (want != "" && scanned[0] != want) {
+			t.Errorf("%s: version scan = %v, want %q first", tc.name, scanned, want)
+		}
+	}
+}
+
 // notRunRow is the row doctor gives a candidate it reached through its working
 // directory and therefore did not run.
 func notRunRow(path, via, wd string) string {

@@ -12,14 +12,26 @@ set -u
 
 # Resolve the director binary: DIRECTOR_BIN override, else PATH, else the
 # symlink `director install` drops next to this shim (../bin/director).
+# PATH is walked by hand, absolute entries only: a relative or empty entry names
+# the session's directory, where a checkout can ship its own ./director, and
+# `command -v` searches it (in posix mode it even reports the hit as absolute).
 director_bin="${DIRECTOR_BIN:-}"
 if [ -z "$director_bin" ]; then
-  if command -v director >/dev/null 2>&1; then
-    director_bin="director"
-  else
-    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    director_bin="$here/../bin/director"
-  fi
+  director_bin="${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../bin/director"
+  set -f
+  IFS=:
+  for dir in ${PATH:-}; do
+    case "$dir" in
+      /*)
+        if [ -f "$dir/director" ] && [ -x "$dir/director" ]; then
+          director_bin="$dir/director"
+          break
+        fi
+        ;;
+    esac
+  done
+  unset IFS
+  set +f
 fi
 
 if [ ! -x "$director_bin" ] && ! command -v "$director_bin" >/dev/null 2>&1; then

@@ -87,11 +87,37 @@ var versionProbeTimeout = 2 * time.Second
 var (
 	doctorDirectorVersion                  = runDirectorVersion
 	doctorPathDirs                         = func() []string { return filepath.SplitList(os.Getenv("PATH")) }
-	doctorLookDirector                     = func() (string, bool) { p, e := exec.LookPath("director"); return p, e == nil }
+	doctorLookDirector                     = lookDirectorOnPath
 	doctorOpenCodeVersion                  = runOpenCodeVersion
 	doctorCodexExecpolicy execpolicyRunner = runCodexExecpolicyCheck
 	doctorUserHome                         = lookupUserHome
 )
+
+// lookDirectorOnPath is the PATH tier of the hooks: the first executable regular
+// file named director in an absolute PATH entry. A bare exec.LookPath stops at a
+// hit in the working directory, which the shims and the OpenCode plugin skip.
+func lookDirectorOnPath() (string, bool) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		p, err := exec.LookPath(directorIn(dir))
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// directorIn names the director of a PATH directory. The name is appended, not
+// joined: filepath.Join would collapse a `link/..` in the entry, which names
+// another directory than the one a PATH search opens.
+func directorIn(dir string) string {
+	return strings.TrimRight(dir, string(filepath.Separator)) + string(filepath.Separator) + "director"
+}
 
 // lookupUserHome is the home directory of the named user, for a `~name` PATH
 // entry. It reads the user database and runs nothing.
@@ -439,9 +465,9 @@ type binaryCandidate struct {
 // DIRECTOR_BIN path, and a relative shim fallback (a relative DIRECTOR_HOOKS_DIR,
 // or a relative HOME, makes in.binPath relative) name the working directory of
 // whatever process looks `director` up, so they are resolved against doctor's own
-// (in.workdir) and flagged on the candidate with a via: a hook resolves them
-// against its own directory, but they are what a shell started where doctor runs
-// would run. Without a working directory they are skipped, not guessed. A path
+// (in.workdir) and flagged on the candidate with a via: a hook takes no relative
+// PATH entry and resolves the other two against its own directory, but they are
+// what a shell started where doctor runs would run. Without a working directory they are skipped, not guessed. A path
 // is listed once (by its resolved file), under the spelling that came first,
 // except that an absolute spelling replaces a flagged one: the file is then
 // reached without the working directory, and its version can be asked for.
@@ -475,7 +501,7 @@ func binaryCandidates(in doctorInputs) []binaryCandidate {
 		if !ok {
 			continue
 		}
-		cands = append(cands, binaryCandidate{path: filepath.Join(dir, "director"), via: via})
+		cands = append(cands, binaryCandidate{path: directorIn(dir), via: via})
 	}
 	if in.binPath != "" {
 		switch {

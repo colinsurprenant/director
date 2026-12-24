@@ -52,7 +52,7 @@ var notCleared = map[string]string{
 	// a shell script lists every $NAME it sees and cannot tell these apart.
 	"BASH_SOURCE":  "a bash builtin array the shell sets to the script's own path; it is not read from the environment",
 	"director_bin": "a local the shims assign before they read it, from DIRECTOR_BIN (cleared) and the PATH lookup",
-	"here":         "a local the shims assign before they read it: the directory the shim lives in",
+	"dir":          "a local the shims assign before they read it: the PATH entry their lookup is at",
 }
 
 // wholeEnvUses names each file the scan finds using the environment as a whole

@@ -148,6 +148,8 @@ director brief
 > stale value exits 0 without ever trying `PATH` or the symlink. Unset, they fall back to `director`
 > on `PATH`, then to the symlink `install` drops next to them at `<hooks dir>/../bin/director`
 > (`~/.claude/director/bin/director` by default; a `DIRECTOR_HOOKS_DIR` override moves it too).
+> Only absolute `PATH` entries count: through a relative or empty one, a repository could supply its
+> own `./director`.
 > If the binary isn't found, the shims exit 0 (fail-safe) and
 > coordination silently no-ops: nothing breaks, but nothing coordinates. After rebuilding the binary,
 > re-run `director install` to refresh the shims. The same applies after **upgrading**: re-run
@@ -567,7 +569,7 @@ events (or may hold some, when doctor could not read every log), a binary that m
 
 | Symptom | Cause & fix |
 |---|---|
-| **Hooks don't seem to fire** | Confirm `director install` ran and `director` is on `PATH` (`command -v director`). Check the shims exist: `ls $DIRECTOR_HOOKS_DIR` (default `~/.claude/director/hooks`). Re-run `director install` after moving/rebuilding the binary. |
+| **Hooks don't seem to fire** | Confirm `director install` ran, then run `director doctor`: its `binary` row says which `director` the hooks resolve (`command -v director` can also find one through a relative `PATH` entry, which the hooks skip). Check the shims exist: `ls $DIRECTOR_HOOKS_DIR` (default `~/.claude/director/hooks`). Re-run `director install` after moving/rebuilding the binary. |
 | **Coordination silently does nothing** | The shims fail-safe to exit 0 when the binary is missing. Ensure `DIRECTOR_BIN` (or `PATH`, or the `~/.claude/director/bin/director` symlink a re-run of `director install` refreshes) resolves `director`. |
 | **Works in the terminal, dead in the desktop app** | Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)), so the shims' `PATH` tier misses. Re-run `director install` (it drops the `~/.claude/director/bin/director` symlink the shims fall back to), or pin the binary explicitly with `DIRECTOR_BIN` via `"env"` in `settings.json`. |
 | **State is in the wrong place** | All cross-repo state lives under `DIRECTOR_HUB` (default `~/.director`). If you set it for one command, set it for all: sessions and your CLI must agree. |

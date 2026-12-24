@@ -8,12 +8,21 @@ set -u
 
 director_bin="${DIRECTOR_BIN:-}"
 if [ -z "$director_bin" ]; then
-  if command -v director >/dev/null 2>&1; then
-    director_bin="director"
-  else
-    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    director_bin="$here/../bin/director"
-  fi
+  director_bin="${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../bin/director"
+  set -f
+  IFS=:
+  for dir in ${PATH:-}; do
+    case "$dir" in
+      /*)
+        if [ -f "$dir/director" ] && [ -x "$dir/director" ]; then
+          director_bin="$dir/director"
+          break
+        fi
+        ;;
+    esac
+  done
+  unset IFS
+  set +f
 fi
 
 if [ ! -x "$director_bin" ] && ! command -v "$director_bin" >/dev/null 2>&1; then
