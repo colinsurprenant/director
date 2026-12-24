@@ -350,6 +350,7 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"the name rides on every emit":                       "pass it on every emit: close-out finds a line's items by its name",
 		"continuing another line repeats its name":           "Continuing another workstream's position repeats that workstream's name.",
 		"full bodies one show away":                          "`director show <ulid>`",
+		"search before deciding or giving up":                "`director search <words>` finds entries across the whole log, notes included, each with its current status: search before you decide or conclude nothing is recorded.",
 		"handoff is the boundary suggestion":                 "suggest `/director:handoff`",
 		"handoff when context is filling up":                 "context filling up",
 		"a finished workstream gets complete, by name":       "When a workstream is finished, suggest `/director:complete <workstream>`",
@@ -368,6 +369,7 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"on a merged, clean worktree branch it runs `/director:complete` itself",
 		"your-resume-point-ulid",
 		"supersedes the named same-workstream handoffs",
+		"Pull an area's decisions before touching it",
 	} {
 		if strings.Contains(ctx, gone) {
 			t.Errorf("injected protocol still carries the retired wording %q:\n%s", gone, ctx)
@@ -2115,12 +2117,12 @@ func TestSessionStartBudgetShortensOpenItemsBeforeCollapsingBand(t *testing.T) {
 	ws := mustResolve(t, repo)
 
 	store := event.NewStore(hub, ws.RepoKey)
-	// 21 open-items × ~332 units ≈ 7K units of open-set on top of ~3.5K of
+	// 21 open-items × ~332 units ≈ 7K units of open-set on top of ~4.4K of
 	// fixed blocks and the 3-line unseen band: over the 10,000-unit budget at
-	// rung 1 (11,097 measured), under it once the headlines shorten at rung 2
-	// (8,388 measured, 1,612 units of headroom). The fixture is ASCII, so
-	// units == bytes; the payload moves ~1 unit per TMPDIR character (measured
-	// with a 49-character macOS TMPDIR).
+	// rung 1 (11,954 measured), under it once the headlines shorten at rung 2
+	// (9,245 measured, 755 units of headroom). The payload
+	// moves ~1 unit per TMPDIR character (measured with a 49-character macOS
+	// TMPDIR).
 	openBody := strings.Repeat("open loop ", 29) // 290 chars: whole at the normal cap, cut at the compact one
 	var ids []string
 	for i := 0; i < 21; i++ {
@@ -2208,17 +2210,17 @@ func TestSessionStartBudgetCollapsesUnseenBandOnLastRung(t *testing.T) {
 	if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindHandoff, Area: "hooks", Body: handoffBody}); err != nil {
 		t.Fatalf("seed handoff: %v", err)
 	}
-	// 24 open-items × ~332 units ≈ 8K units of open-set on top of ~3.7K of
+	// 21 open-items × ~332 units ≈ 7K units of open-set on top of ~5K of
 	// fixed blocks and the handoff, plus the 10-line unseen band (~2K): over
-	// the 10,000-unit budget at rung 1 (14,191 measured) and still at rung 2
-	// (11,095 measured, headlines shortened, band shown), under it once the
-	// band collapses too at rung 3 (9,087 measured, 913 units of headroom).
-	// The fixture is ASCII, so units == bytes; the payload moves ~1 unit per
-	// TMPDIR character (measured with a 49-character macOS TMPDIR).
+	// the 10,000-unit budget at rung 1 (14,053 measured) and still at rung 2
+	// (11,344 measured, headlines shortened, band shown), under it once the
+	// band collapses too at rung 3 (9,336 measured, 664 units of headroom).
+	// The payload moves ~1 unit per TMPDIR character (measured with a
+	// 49-character macOS TMPDIR).
 	openBody := strings.Repeat("open loop ", 29) // 290 chars: under the 300-rune normal cap
 	var ids []string
 	var escalateID string
-	for i := 0; i < 24; i++ {
+	for i := 0; i < 21; i++ {
 		p := event.EmitParams{Type: event.KindOpenItem, Area: "sync", Body: openBody}
 		if i == 5 {
 			p.Risk = event.RiskEscalate
@@ -2280,13 +2282,13 @@ func TestSessionStartBudgetSkipsShorteningWhenOpenItemsAlreadyShort(t *testing.T
 	if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindHandoff, Area: "hooks", Body: "resume point"}); err != nil {
 		t.Fatalf("seed handoff: %v", err)
 	}
-	// 100 short open-items × ~53 units ≈ 5.3K units of open-set on top of
-	// ~3.5K of fixed blocks and the 10-line unseen band (~2K): over the
-	// 10,000-unit budget at rung 1 (11,132 measured), under it once the band
-	// collapses at rung 3 (9,124 measured, 876 units of headroom). The fixture
-	// is ASCII, so units == bytes; the payload moves ~1 unit per TMPDIR
-	// character (measured with a 49-character macOS TMPDIR).
-	for i := 0; i < 100; i++ {
+	// 85 short open-items × ~53 units ≈ 4.5K units of open-set on top of
+	// ~4.7K of fixed blocks and the 10-line unseen band (~2K): over the
+	// 10,000-unit budget at rung 1 (11,194 measured), under it once the band
+	// collapses at rung 3 (9,186 measured, 814 units of headroom). The payload
+	// moves ~1 unit per TMPDIR character (measured with a 49-character macOS
+	// TMPDIR).
+	for i := 0; i < 85; i++ {
 		if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindOpenItem, Area: "sync", Body: "short loop"}); err != nil {
 			t.Fatalf("seed open-item %d: %v", i, err)
 		}
@@ -2305,8 +2307,8 @@ func TestSessionStartBudgetSkipsShorteningWhenOpenItemsAlreadyShort(t *testing.T
 	if !strings.Contains(ctx, "25 active decisions elided for size") {
 		t.Errorf("the unseen band should have collapsed:\n%.2000s", ctx)
 	}
-	if n := strings.Count(ctx, "short loop"); n != 100 {
-		t.Errorf("all 100 open-items must survive untouched, found %d", n)
+	if n := strings.Count(ctx, "short loop"); n != 85 {
+		t.Errorf("all 85 open-items must survive untouched, found %d", n)
 	}
 	health := readHealth(t, hub)
 	if !strings.Contains(health, "older decisions collapsed to count+pointer, newest 10 kept") || !strings.Contains(health, "then unseen decisions collapsed too") {

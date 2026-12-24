@@ -171,8 +171,13 @@ a bounded **digest** of current state. That block is your **authoritative curren
   next compaction. Perfect context that you ignore and rediscover is no better than no context.
 - The digest is an **INDEX**: every line is a capped headline, not the full text. The sanctioned
   deeper read is `director show <ulid>` — one event in full, one deterministic hop from any
-  headline. Before touching an area, pull the full bodies of its listed decisions rather than
-  guessing past a headline.
+  headline (a unique ULID prefix of 6 or more characters works). Before touching an area, pull the full bodies
+  of its decisions rather than guessing past a headline.
+- What the digest does not show, find with `director search <words>`: it covers the whole log,
+  notes and closed or superseded entries included, and labels each with its current status.
+  Without words, filters list newest first: `director search --area <area> --kind decision`.
+  Search before you decide, and before you conclude that nothing is recorded. Do not grep the
+  log file: a raw line does not say whether it was later closed or superseded.
 - **After a compaction**, a block over Director's injection budget opens with an
   `## After a compaction` list, whether the harness delivered it whole or as a preview. Do what it
   says: reading the block, and the handoff your summary names, is receiving state, not re-deriving

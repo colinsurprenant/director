@@ -78,7 +78,7 @@ Linux. On native Windows the CLI itself works (build and tests run in CI on `win
 `director install` refuses to run there: the hook shims are bash scripts, which Claude Code on
 native Windows cannot execute, so the ambient layer (session-start injection, heartbeats, boundary
 nudges) is not wired there yet. You can still use the manual verbs (`emit`, `render`, `brief`, `show`,
-`resolve`) from PowerShell.
+`search`, `resolve`) from PowerShell.
 
 **Single-machine note.** Director's hub lives on the machine you install it on; there is no
 cross-machine sync yet. If you work a repo from two machines (a laptop and a desktop, say), each keeps
@@ -450,9 +450,22 @@ director resolve <ulid>   # the ULID from emit/render/open-items/show; rejects i
 director show <ulid>      # read any event in full first — digest lines are capped headlines
 ```
 
+The digest shows only what is live, and never notes. To look through everything ever recorded, search:
+
+```bash
+director search cursor pagination             # any of the words, best match first
+director search --kind decision --area api    # no words: what the filters select, newest first
+director search cursor --live                 # leave out what is closed or superseded
+```
+
+Each hit carries its current status, so a superseded decision reads `superseded by <ulid>`. Words match
+inside longer words too, and the first 6 or more characters of a ULID find the entry and what refers to it.
+Ten hits are shown unless you pass `--limit`.
+
 For an integration, use `director render --json` to read the live semantic projection
 without parsing the text digest. Use `director show --json <ulid>` when the integration
-needs one current or historical event and its folded lifecycle. Both outputs carry a
+needs one current or historical event and its folded lifecycle, and `director search --json`
+to find events by word or filter. All three outputs carry a
 top-level `schema_version`; their nested events retain the durable event schema version.
 
 ---

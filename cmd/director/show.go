@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/colinsurprenant/director/internal/event"
@@ -36,13 +37,19 @@ func runShow(args []string) int {
 		}
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: director show [--project <repo-key>] [--json] <ulid>")
+		fmt.Fprintln(os.Stderr, "usage: director show [--project <repo-key>] [--json] <ulid or unique prefix>")
 		return 2
 	}
-	// Same input contract as resolve (internal/event/write.go): strict-parse and
-	// canonicalize the ULID, so a lowercase id matches and a malformed one is a
-	// usage error (exit 2) — not a misleading "no event" miss.
-	target, err := id.Parse(fs.Arg(0))
+	// A whole ULID is strict-parsed and canonicalized as resolve does it
+	// (internal/event/write.go), so a lowercase id matches and a malformed one is
+	// a usage error (exit 2) — not a misleading "no event" miss. Unlike resolve,
+	// show also takes a prefix: log entries cite ids that way, and a read that
+	// finds the wrong event does no harm.
+	parse, isPrefix := id.Parse, len(fs.Arg(0)) < ulidLen
+	if isPrefix {
+		parse = id.ParsePrefix
+	}
+	target, err := parse(fs.Arg(0))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "show: invalid ulid %q: %v\n", fs.Arg(0), err)
 		return 2
@@ -59,6 +66,19 @@ func runShow(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "show: %v\n", err)
 		return 1
+	}
+	if isPrefix {
+		matches := eventsWithPrefix(events, target)
+		if len(matches) > 1 {
+			fmt.Fprintf(os.Stderr, "show: %s matches %d events in %s, newest first:\n", target, len(matches), repoKey)
+			for _, ev := range matches[:min(len(matches), maxPrefixCandidates)] {
+				fmt.Fprintf(os.Stderr, "  %s\n", render.EventLine(ev, prefixCandidateRunes))
+			}
+			return 1
+		}
+		if len(matches) == 1 {
+			target = matches[0].ID
+		}
 	}
 	// The fold is what knows whether the record is still live, so it runs over
 	// the same set the lookup scans. The text form prints the fold's Retired
@@ -84,6 +104,29 @@ func runShow(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "show: no event %s in %s — ULIDs come from the digest, `director render`, or an emit; another project's event needs --project\n", target, repoKey)
 	return 1
+}
+
+// ulidLen is the length of a whole ULID; a shorter argument to show is a prefix.
+const ulidLen = 26
+
+// What an ambiguous prefix lists: how many of the events it matches, and how
+// much of each body.
+const (
+	maxPrefixCandidates  = 10
+	prefixCandidateRunes = 80
+)
+
+// eventsWithPrefix returns the events whose id starts with prefix, newest first,
+// one per id.
+func eventsWithPrefix(events []event.Event, prefix string) []event.Event {
+	var matches []event.Event
+	for _, ev := range events {
+		if strings.HasPrefix(ev.ID, prefix) {
+			matches = append(matches, ev)
+		}
+	}
+	slices.SortStableFunc(matches, func(a, b event.Event) int { return strings.Compare(b.ID, a.ID) })
+	return slices.CompactFunc(matches, func(a, b event.Event) bool { return a.ID == b.ID })
 }
 
 // formatEvent renders one event in full: a headline line mirroring the digest

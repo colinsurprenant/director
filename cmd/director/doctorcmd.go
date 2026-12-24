@@ -157,7 +157,7 @@ func runDoctor(args []string) int {
 	// nothing is broken; it's the platform limitation.
 	if installGOOS == "windows" {
 		fmt.Println("director doctor: native Windows is CLI-only — the hook shims are bash scripts, so the ambient layer (session-start injection, heartbeats, boundary nudges) is not wired here.")
-		fmt.Println("  The manual verbs (emit, render, brief, show, resolve) work natively; run under WSL with the Linux binary for the full hook-driven layer.")
+		fmt.Println("  The manual verbs (emit, render, brief, show, search, resolve) work natively; run under WSL with the Linux binary for the full hook-driven layer.")
 		fmt.Println("  Details: https://github.com/colinsurprenant/director/blob/main/docs/getting-started.md")
 		return 0
 	}
