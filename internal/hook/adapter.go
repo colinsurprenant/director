@@ -49,7 +49,7 @@ const maxHookStdinBytes = 8 << 20 // 8 MiB
 // fall back to the CLAUDE_CODE_SESSION_ID env var, and only then to
 // fleet.ManualUUID. This is the single uuid-resolution rule shared by every
 // handler; the CLI resolves no session id of its own (its register, heartbeat
-// and done verbs are retired).
+// and done verbs are gone).
 func sessionUUID(in Input) string {
 	if in.SessionID != "" {
 		return in.SessionID

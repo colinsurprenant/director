@@ -8,7 +8,7 @@ import (
 )
 
 // stderrguard.go guards the model-driven durable-write verbs (emit, resolve,
-// promote, done) against silenced failures. Incident 2026-08-27: a model ran a malformed emit as
+// promote) against silenced failures. Incident 2026-08-27: a model ran a malformed emit as
 // `director emit ... 2>/dev/null; <next command>` — the redirect swallowed the
 // rejection text and the `;` chain swallowed the exit code, so a refused write
 // against the system-of-record looked like a success in the session transcript.
@@ -24,14 +24,11 @@ import (
 // adopt also writes durable state but stays outside the guard on purpose: it is
 // a setup-time verb driven by the /director:adopt ceremony, not chained on the
 // model hot path, and its success stdout is multi-line prose rather than a
-// captured bare value. done IS guarded — /director:complete has the model run
-// it directly, the incident idiom applies verbatim — while its hook-invoked
-// fleet siblings (register, heartbeat) stay out: hooks swallow their output by
-// design, so duplication buys nothing there.
+// captured bare value.
 
 // failf reports a write-verb failure on stderr and, when stderr has been
-// redirected to the null device, on stdout as well. All emit/resolve/promote/
-// done failure paths route through it. (Flag-syntax errors printed by flag.Parse itself
+// redirected to the null device, on stdout as well. All emit/resolve/promote
+// failure paths route through it. (Flag-syntax errors printed by flag.Parse itself
 // bypass this; the guarded classes are the semantic rejections — bad type, bad
 // refs, unresolvable context, refused append.)
 func failf(format string, args ...any) {
