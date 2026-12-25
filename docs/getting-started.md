@@ -110,7 +110,7 @@ installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SET
   There is no manual copy step.
 - It merges four hooks into `~/.claude/settings.json` (`SessionStart`, `PostToolUse`, `Stop`, `SessionEnd`), each tagged
   `"_managedBy":"director"` so they coexist with GSD and any hand-rolled hooks. Re-running changes nothing.
-- It materializes the three slash commands: `/director:adopt` (informed adoption, see section 3),
+- It materializes the three slash commands: `/director:adopt` (informed adoption, see section 2),
   `/director:handoff` (the boundary command: pause a workstream and record the resume point) and
   `/director:complete <workstream>` (close out a finished workstream). More on the boundary pair in section 5.
 - It grants the hub write access in `sandbox.filesystem.allowWrite`. A sandboxed session may write only its
@@ -121,7 +121,8 @@ installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SET
 Verify it took. `director doctor` is the thorough check: it walks the same binary-resolution ladder
 the hooks walk and reports each link (binary, Claude Code hooks, Codex, OpenCode, and Copilot CLI hooks if
 present, the hub's sandbox write grant, hub), so a broken install becomes loud instead of a silent no-op. It exits non-zero when the install is broken,
-and warns (without failing) on a partial one, such as a terminal-only install the desktop app would miss.
+and warns (without failing) on a partial one, such as a terminal-only install the desktop app would miss, or on
+installed files that differ from the ones this binary carries.
 
 ```bash
 director doctor
@@ -136,6 +137,10 @@ director doctor
 ✓ Director is healthy: the hooks will fire and coordination is live.
   (For a repo's coordination state, run `director brief`.)
 ```
+
+With a binary you built from a clone, away from a release tag or with local changes, `doctor` adds a `binaries`
+warning that its compatibility is unverified and ends with "Director works, with caveats". That is expected: such
+a build carries no release version.
 
 `director brief` confirms the read side:
 
@@ -153,8 +158,9 @@ director brief
 > If the binary isn't found, the shims exit 0 (fail-safe) and
 > coordination silently no-ops: nothing breaks, but nothing coordinates. After rebuilding the binary,
 > re-run `director install` to refresh the shims. The same applies after **upgrading**: re-run
-> `director install` (the curl one-liner does it for you) — it also refreshes the installed
-> boundary commands, which a new release may have changed. Upgrading across v1.24.0, which
+> `director install` with every target you wired (the bare curl one-liner does it for Claude Code
+> only). It also refreshes the installed boundary commands and the OpenCode plugin, which a new
+> release may have changed: see [Upgrading to v1.25.0](../README.md#upgrading-to-v1250). Upgrading across v1.24.0, which
 > changes how a handoff retires positions, takes more than that: before you upgrade, read
 > [Upgrading to v1.24.0](../README.md#upgrading-to-v1240) (what to do first, and what a rollback costs).
 >
@@ -192,7 +198,8 @@ Codex-specific notes:
 - Ground truth injection and close-out work identically on Claude Code, Codex, and Copilot
   CLI, and equivalently on OpenCode (same injected state, different mechanism: its plugin injects on
   the first user message on OpenCode 1 and into the system prompt on OpenCode 2, neither of which has
-  a session-start hook; see "Using OpenCode?" below). The
+  a session-start hook; see "Using OpenCode?" below). Injecting again after a compaction is not verified on
+  Copilot CLI. The
   Stop emit-guard and the context-fill handoff nudge are Claude Code-only for now (they read CC's
   transcript format and stay safely inert on Codex, OpenCode, and Copilot CLI). The `SessionEnd` row
   reaper runs on Claude Code and Copilot CLI only: OpenCode has no session-end event, and Director does
@@ -424,9 +431,9 @@ director brief --project <repo-key>  # one project
 ```
 
 `brief` composes the outlook (from each CHARTER), the resume point(s) per workstream, the carried-forward
-open items, and recent decisions: the moving narrative between the stable CHARTER and the per-session
-handoff. It's fully deterministic: you read the same picture a fresh session reads.
-(`director status` is a deprecated alias of `brief`: it still answers and goes in the next release.)
+open items, and the active decisions: the moving narrative between the stable CHARTER and the per-session
+handoff. It's fully deterministic: you read the same picture a fresh session reads. When a resume point has not
+moved for 30 days or more while the project kept working, a line says so, and asks you to close it if it is finished.
 
 ```text
 # project: github.com-acme-acme-api
@@ -466,6 +473,7 @@ director search cursor --live                 # leave out what is closed or supe
 
 Each hit carries its current status, so a superseded decision reads `superseded by <ulid>`. Words match
 inside longer words too, and the first 6 or more characters of a ULID find the entry and what refers to it.
+`--area` matches the whole tag: a decision tagged `internal/api` is not in `--area api`, but the word `api` finds it.
 Ten hits are shown unless you pass `--limit`.
 
 For an integration, use `director render --json` to read the live semantic projection
@@ -502,11 +510,11 @@ meanings are reserved, and each acts on exactly what it names and nothing else:
   position it never named survives instead of being silently overwritten;
 - a `note` emitted with `--conclude <handoff-ulid,...>` **concludes** exactly those live handoffs (that is
   how `/director:complete` stops a finished workstream from offering a dead resume point). A note's
-  `--refs` may not name a handoff: `emit` refuses it and writes nothing, so cite the ULID in the note's
-  body instead;
+  `--refs` may not name a handoff, or an id this log does not hold: `emit` refuses it and writes nothing, so
+  cite the ULID in the note's body instead;
 - a `decision` emitted with `--supersedes <decision-ulid,...>` **replaces** exactly those active decisions
   (any workstream), dropping them from the digest. Its `--refs` are links and retire nothing: they may not
-  name a decision, so one that still holds is cited by ULID in the body.
+  name a decision, or an id this log does not hold, so one that still holds is cited by ULID in the body.
 
 A handoff without `--refs` is a **root**: a new position that retires nothing, beside whatever is already
 live. Flags go before the body: `emit` refuses its own flags placed after it (anything else there becomes
@@ -565,7 +573,7 @@ Most sessions need no name: their events land on the checkout's default workstre
 Start with **`director doctor`**: it checks the whole install chain (binary resolution, Claude Code,
 Codex, OpenCode (including whether an OpenCode 2 host can load the plugin), and Copilot CLI hooks, shims present, the hub's sandbox write grant, hub writable) and names the broken link, exiting non-zero when coordination
 would not fire, or when it finds a log from a newer director or, once the hub holds schema-2
-events (or may hold some, when doctor could not read every log), a binary that misreads them (before that, with every log read, such a binary is a warning); it also warns on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
+events (or may hold some, when doctor could not read every log), a binary that misreads them (before that, with every log read, such a binary is a warning); it also warns on installed files (shims, commands, skills, the plugin) that differ from the ones this binary carries, which re-running `director install` with the targets you wired fixes, on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
 
 | Symptom | Cause & fix |
 |---|---|
@@ -575,7 +583,7 @@ events (or may hold some, when doctor could not read every log), a binary that m
 | **State is in the wrong place** | All cross-repo state lives under `DIRECTOR_HUB` (default `~/.director`). If you set it for one command, set it for all: sessions and your CLI must agree. |
 | **A sandbox or CI clone gets the digest and the emit guard** | Identity is keyed by the origin URL, so any clone of an adopted repo (a review sandbox, a CI checkout, a dispatched agent's copy) is treated as that project. Export `DIRECTOR_DISABLE=1` where that agent or job is launched: every hook becomes a no-op (no digest, no emit guard, no fleet rows) and the CLI still works. All four integrations share one hook entry point, so all honor it; the variable reaching hooks from the launching shell is confirmed for Claude Code, for a Codex run that Codex starts itself, and for OpenCode 1 (on OpenCode 2 only with `--standalone`, or when set where the shared background server is started, and never on an `opencode run` that may start that service, or it applies to every later session: see "Using OpenCode?"; a shared Codex service passes its own environment, never the client's: see "Using OpenAI Codex?"), not yet for Copilot CLI. Director already stays out of subagents and `claude -p` runs by itself; the other unattended runs need this variable from their launcher (see "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of)). Don't pin it in `~/.claude/settings.json` `"env"`: that disables Director in every Claude Code session. |
 | **A session got no digest, and `director doctor` says Director stayed out of it** | By design: Director injects nothing into a subagent or a Claude Code print-mode run (`claude -p`), and `doctor` counts those starts. To get the injection, resume the session interactively. See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of). |
-| **`emit` refused a handoff, a note or a decision** | By design, and nothing was written: read its lines and take the first remedy unless you know a later one fits. The usual cases: a handoff whose `--refs` belong to a workstream other than this checkout's default needs `--workstream <that name>`; a handoff that only started from other positions drops them from `--refs` and cites their ULIDs in the body; a note's `--refs` may not name a handoff (cite it in the body, or `--conclude` it to close it out, if this session wrote it; ask before concluding another session's); each `--conclude` id must be a live handoff; a decision's `--refs` may not name a decision (cite it in the body if it still holds, `--supersedes` it if the new one replaces it whole). See "emit: the model write path" in [`../README.md`](../README.md#emit-the-model-write-path). |
+| **`emit` refused a handoff, a note or a decision** | By design, and nothing was written: read its lines and take the first remedy unless you know a later one fits. The usual cases: a handoff whose `--refs` belong to a workstream other than this checkout's default needs `--workstream <that name>`; a handoff that only started from other positions drops them from `--refs` and cites their ULIDs in the body; a note's `--refs` may not name a handoff (cite it in the body, or `--conclude` it to close it out, if this session wrote it; ask before concluding another session's); each `--conclude` id must be a live handoff; a decision's `--refs` may not name a decision (cite it in the body if it still holds, `--supersedes` it if the new one replaces it whole); each `--supersedes` id must be an active decision; and neither a note's nor a decision's `--refs` may name an id this log does not hold, such as another project's (cite it in the body). See "emit: the model write path" in [`../README.md`](../README.md#emit-the-model-write-path). |
 | **A hook seems broken** | Hooks are fail-safe by design: a failure never blocks a session, it logs. Read `$DIRECTOR_HUB/health/hook.log` (one line per outcome, `ok=false` marks failures). |
 | **`director _hook ...`** | Internal: invoked by the shims, never run by hand. |
 | **`adopt` imported nothing** | By design: the CLI registers only (identity + CHARTER stub). The import path is `/director:adopt` in an agent session: it triages the repo's real open loops and imports only what you confirm. |

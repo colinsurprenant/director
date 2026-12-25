@@ -278,61 +278,6 @@ func TestT3ResumeAcrossCompaction(t *testing.T) {
 	}
 }
 
-// TestC18RetiredVerbsAndStatusAlias (C18, through the built binary): register,
-// heartbeat and done each print their one line on stderr, exit 0 and write
-// nothing, whatever the session; status prints its deprecation line on stderr and
-// its stdout and exit code are brief's for the same arguments.
-func TestC18RetiredVerbsAndStatusAlias(t *testing.T) {
-	h := setup(t)
-	for _, c := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"register"}, "director register is retired: session presence is automatic now; nothing to do\n"},
-		{[]string{"heartbeat"}, "director heartbeat is retired: session presence is automatic now; nothing to do\n"},
-		{[]string{"done"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
-		{[]string{"done", "--workstream", "some-dead-sibling"}, "director done is retired: close out a finished workstream with the director close-out command, naming the workstream; the command's spelling depends on the harness\n"},
-	} {
-		out, errOut, code, err := execBinStreams(h, "", "sess-1", c.args...)
-		if err != nil {
-			t.Fatalf("exec %v: %v", c.args, err)
-		}
-		if code != 0 || out != "" || errOut != c.want {
-			t.Errorf("director %v: exit %d stdout %q stderr %q, want exit 0, no stdout, %q", c.args, code, out, errOut, c.want)
-		}
-	}
-	entries, err := os.ReadDir(h.hub)
-	if err != nil {
-		t.Fatalf("read the hub: %v", err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("the retired verbs wrote into the hub: %v", entries)
-	}
-	if _, err := os.Stat(filepath.Join(h.repo, ".director")); !os.IsNotExist(err) {
-		t.Errorf("the retired verbs resolved an identity and wrote .director/ in the checkout (stat err %v)", err)
-	}
-
-	h.run(t, "emit", "--type", "handoff", "--area", "x", "a position to brief")
-	h.run(t, "emit", "--type", "open-item", "--area", "x", "a loose end")
-	const deprecated = "director status is deprecated and now runs director brief (per project: director render)\n"
-	for _, args := range [][]string{nil, {"--project", "github.com-acme-widget"}, {"--project", "../escape"}} {
-		bOut, bErr, bCode, err := execBinStreams(h, "", "sess-1", append([]string{"brief"}, args...)...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sOut, sErr, sCode, err := execBinStreams(h, "", "sess-1", append([]string{"status"}, args...)...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sOut != bOut || sCode != bCode {
-			t.Errorf("status %v: exit %d stdout %q; brief: exit %d stdout %q (must match)", args, sCode, sOut, bCode, bOut)
-		}
-		if sErr != deprecated+bErr {
-			t.Errorf("status %v stderr = %q, want the deprecation line then brief's stderr %q", args, sErr, bErr)
-		}
-	}
-}
-
 // TestT4RenderBriefDeterminism (§13 t4): render and brief are byte-identical
 // across runs, and render --verify passes.
 func TestT4RenderBriefDeterminism(t *testing.T) {

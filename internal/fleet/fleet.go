@@ -65,7 +65,7 @@ const (
 	// is never counted as a live session.
 	AdoptUUID = "adopt"
 	// ManualUUID names a row no current verb writes either: `register` and
-	// `heartbeat` are retired stubs. IsSessionUUID skips it the same way. Hooks
+	// `heartbeat`, which did, are gone. IsSessionUUID skips it the same way. Hooks
 	// never register under it: a payload with no session id is skipped as a
 	// throwaway (isThrowawaySession), and the hook's own fallback to this id only
 	// names the row it excludes or archives.

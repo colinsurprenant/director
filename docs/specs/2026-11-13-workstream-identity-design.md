@@ -15,7 +15,7 @@ The design in one paragraph:
   - nothing sweeps.
 - v1 events fold as they do today, and their sweep marks never reach v2 positions.
 - (Deferred, §0.1) Sessions exist only in machine-local files that the fold never reads. They hold presence, the receipt generation and, on Codex only, a mute marker. Read receipts feed a pre-append warning.
-- Forced consolidation, "YOUR position" wording, the close-out nudge and the handoff auto-route are all removed. The fleet verbs are retired but still answer: `register`, `heartbeat` and `done` are stubs and `status` is an alias of `brief` (§4.7). The stubs, the alias and the fleet rows stay until the deferred removals (§0.1).
+- Forced consolidation, "YOUR position" wording, the close-out nudge and the handoff auto-route are all removed. The fleet verbs are retired but still answer: `register`, `heartbeat` and `done` are stubs and `status` is an alias of `brief` (§4.7). The stubs, the alias and the fleet rows stay until the deferred removals (§0.1). (Amended 2026-12-24: v1.25.0 removed the stubs and the alias; the fleet rows stay.)
 
 **Design decisions and their reasons** (each is settled):
 1. **No `concludes` field.** An era-2 note ref that names a handoff is an exact conclusion, because the CLI refuses every other note-ref-to-handoff shape (emit.go:439-450) and a note ref to an id the log does not hold (§4.1). The schema change is the version bump alone.
@@ -58,7 +58,7 @@ The maintainer cut this release to the core of the design on 2026-11-26. **This 
 - The Codex mute marker and its rules (§5.4). Every headless Codex run is muted only by its launcher.
 - The rest of the SessionStart payload: the banner suffix and the other-sessions note built from session files, the session-name hint, the size line.
 - The OpenCode plugin changes (§5.9).
-- The removals (§7). The fleet package stays, and the hooks keep writing and archiving fleet rows as they do at `b41c438`, except that a muted hook (§5.4) writes and archives no row (a subagent's PostToolUse on Claude Code and Codex alone refreshes its parent's row), and `adopt` writes none (WO2). `register`, `heartbeat` and `done` are already stubs, and `status` is already an alias of `brief` (WO2).
+- The removals (§7). The fleet package stays, and the hooks keep writing and archiving fleet rows as they do at `b41c438`, except that a muted hook (§5.4) writes and archives no row (a subagent's PostToolUse on Claude Code and Codex alone refreshes its parent's row), and `adopt` writes none (WO2). `register`, `heartbeat` and `done` are already stubs, and `status` is already an alias of `brief` (WO2). (Amended 2026-12-24: v1.25.0 removed these four verbs. The rest of §7 is still deferred.)
 
 **Dropped:**
 - The `DIRECTOR_DISABLE` refusals in the CLI. `DIRECTOR_DISABLE` stays hooks-only, as at `b41c438`.

@@ -14,7 +14,7 @@ Director records four kinds of event: `decision`, `open-item`, `handoff` and `no
 
 On top of that freeze sits a scope policy borrowed from CQRS (command-query responsibility segregation: one small, validated write path, and read models derived from what it wrote):
 
-- All future growth is read models: views, digests, filters and ceremonies over the existing log. They are cheap, safe and deterministic, because each one is recomputed from recorded state with no clock: `render` from the log alone, `brief` from the log plus the CHARTER file. Neither reads the fleet rows or the clock, and `director status` is a deprecated alias of `brief`, not a third view (see "The event model" in [section 8](08-crosscutting-concepts.md#the-event-model)).
+- All future growth is read models: views, digests, filters and ceremonies over the existing log. They are cheap, safe and deterministic, because each one is recomputed from recorded state with no clock: `render` from the log alone, `brief` from the log plus the CHARTER file. Neither reads the fleet rows or the clock (see "The event model" in [section 8](08-crosscutting-concepts.md#the-event-model)).
 - A feature that needs a new event kind is presumptively out of scope. It has to make the case for changing the product, not for adding a field.
 
 The rest of the surface is frozen with it: four event kinds, the boundary commands (`/director:adopt`, `/director:handoff` and `/director:complete`), and no new subsystems.
@@ -28,7 +28,7 @@ Three mechanisms already exist, and they are the scaling mechanisms:
 | Mechanism | What it keeps out of the digest |
 |---|---|
 | `director resolve` | A closed open-item (a close-marker retires it from the open-set) |
-| Supersession | A decision replaced by a later one (the later decision's `refs` retire it) |
+| Supersession | A decision replaced by a later one, through `director emit --supersedes` |
 | `director promote` | An aged but durable decision, once its rationale lives in a slow-layer doc such as these files or an ADR |
 
 Promotion is semantic snapshotting. It folds facts out of the fast read model into the slow layer along a relevance axis (is this still worth injecting?) instead of a time axis (how old is it?). Nothing is lost by any of the three: the events stay in the log, and `director show <ulid>` prints any of them (`--json` gives the complete record).

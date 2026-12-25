@@ -13,7 +13,7 @@ Director acts at four moments of a session, and again after a compaction. Each h
 | Start | registers the session's liveness row and injects the ground truth | `SessionStart` | `SessionStart` | `SessionStart` | `chat.message`, on the first user message | `session.hook("context")`, on the first model request |
 | Tool call done | refreshes the row; may add a nudge | `PostToolUse` | `PostToolUse` | `PostToolUse` | `tool.execute.after` | `tool.hook("execute.after")` |
 | Turn end | archives the row; on Claude Code the emit-guard can block | `Stop` | `Stop` | `Stop` | `session.idle` | `session.execution.succeeded` and `.failed` |
-| After a compaction | injects again | `SessionStart`, source `compact` | `SessionStart`, source `compact` | not verified | the system prompt, then the next user message | the next model request |
+| After a compaction | injects again; a block still over budget opens with the steps to take before other work | `SessionStart`, source `compact` | `SessionStart`, source `compact` | not verified | the system prompt, then the next user message | the next model request |
 | Session exit | archives a row that is still live | `SessionEnd` | not registered | `SessionEnd` | no such event | no such event |
 
 **Fail open.** A hook that cannot do its work leaves the session alone. A missing binary, an unreadable payload, a handler error or a timeout costs the injection or the bookkeeping, not the turn. The one answer meant to hold a session back is the emit-guard's block at turn end. One gap is known: when the OpenCode 1 half of the plugin meets a session it has not seen, it asks OpenCode about it without a time limit, so a lookup that never returned would hold the turn. The OpenCode 2 half has a deadline for the whole hook.

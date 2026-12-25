@@ -2,7 +2,7 @@
 // collapses the raw LOG into a resolved view, and the two views over it —
 // `render` (the machine/hook digest) and `brief` (the human re-orientation
 // narrative). status.go keeps the retired fleet-cockpit renderer, which no verb
-// calls, until its removal; `director status` is a deprecated alias of `brief`.
+// calls, until its removal.
 // Determinism is the contract these all uphold: the same event SET must produce
 // a byte-identical projection and digest regardless of read order, which is what
 // lets a fresh session trust the digest it is handed and lets `--verify` assert

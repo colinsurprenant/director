@@ -68,16 +68,10 @@ func run(args []string) int {
 		return runResolve(rest)
 	case "promote":
 		return runPromote(rest)
-	case "register", "heartbeat": // retired: presence is automatic (retired.go)
-		return runRetiredPresence(verb)
-	case "done": // retired: close-out is /director:complete
-		return runRetiredDone()
 	case "render": // projections (Phase 4)
 		return runRender(rest)
 	case "brief":
 		return runBrief(rest)
-	case "status": // deprecated alias of brief
-		return runStatusAlias(rest)
 	case "open-items":
 		return runOpenItems(rest)
 	case "show":
@@ -113,7 +107,9 @@ usage: director <command> [flags] [args]
 
 write path (model-emitted):
   emit        append a semantic event (decision|open-item|handoff|note)
-              (--workstream <name>: the event's workstream; default this checkout's)
+              (--workstream <name>: the event's workstream; default this checkout's;
+              --refs, --supersedes and --conclude name the events it links,
+              replaces or concludes)
   resolve     close an open-item by its ULID
   promote     fold decisions' rationale into a slow-layer doc:
               promote <ulid>... --to <doc> (a doc pointer stays in the digest)
@@ -131,7 +127,7 @@ projections:
   search      find events by word across the whole log, notes and closed items
               included, each with its current status (--kind, --area,
               --workstream and --live filter, and list newest first without
-              words; + --limit, --json, --project)
+              words; + --limit, default 10, --json, --project)
 
 adoption & install:
   adopt       register an existing repo (identity + CHARTER stub)
@@ -139,7 +135,8 @@ adoption & install:
               (--codex: Codex's hooks.json + $director-* agent skills;
                --opencode: managed plugin + /director-* custom commands;
                --copilot: Copilot's hooks file + $director-* agent skills;
-               targets combine, --all wires all four, bare = Claude Code)
+               --claude: Claude Code, the default when no target is named;
+               targets combine, --all wires all four)
   uninstall   remove only Director-managed hook entries (--codex / --opencode /
               --copilot: theirs; targets combine, --all for all four)
   doctor      check the install is healthy: hooks wired and the binary reachable
