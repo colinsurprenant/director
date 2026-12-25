@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/colinsurprenant/director/internal/event"
@@ -75,19 +74,14 @@ func runResolve(args []string) int {
 		failf("resolve: --to is empty; name where the work went, or leave the flag out\n")
 		return 2
 	}
-	// A close cannot be undone, so the two shapes in which an argument would be
-	// stored as a reason nobody wrote are refused: a second id with something after
-	// it (promote takes several ids; event.Resolve refuses one that is alone), and a
-	// "-" that is not alone, which would leave stdin unread.
+	// A close cannot be undone, so a second id with something after it is refused
+	// rather than stored as a reason nobody wrote (promote takes several ids;
+	// event.Resolve refuses one that is alone).
 	if len(rest) > 1 {
 		if _, err := id.Parse(strings.TrimSpace(rest[0])); err == nil {
 			failf("resolve: %s is a second ULID, not a reason: resolve closes one item at a time. To say what replaced the item, use --to.\n", rest[0])
 			return 2
 		}
-	}
-	if len(rest) > 1 && slices.Contains(rest, "-") {
-		failf("resolve: `-` reads the reason from stdin, so nothing can stand beside it\n")
-		return 2
 	}
 	reason, code := bodyArg("resolve", rest)
 	if code != 0 {

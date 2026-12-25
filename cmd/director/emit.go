@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,9 +23,6 @@ const (
 	stdinWhitespaceRoom = 4096
 	stdinReadLimit      = event.MaxBodyBytes + stdinWhitespaceRoom + 1
 )
-
-// flagShaped matches one argument written like a flag, with or without an =value.
-var flagShaped = regexp.MustCompile(`^(--?[A-Za-z][\w.-]*)(=|$)`)
 
 // runEmit is the model-facing write path: it derives the workstream, builds the
 // event from flags + body, and appends it (§5.3). It prints the new event's ULID
@@ -74,24 +71,11 @@ func runEmit(args []string) int {
 		failf("emit: %v\n", err)
 		return 2
 	}
-	// A flag emit does not have is body text after a positional body, and nothing is
-	// lost. Right after the stdin "-" it is refused: "- --to x" would be stored in place of
-	// the text waiting on stdin.
-	if next := fs.Arg(1); fs.Arg(0) == "-" && flagShaped.MatchString(next) && misplacedFlag(fs, next) == "" {
-		failf("emit: %s after the stdin `-` is not a flag of emit; nothing was written\n", flagShaped.FindStringSubmatch(next)[1])
-		return 2
-	}
-	// Words before a final "-" are not a body either: the "-" says the text is on
-	// stdin. They get there when a flag's value is empty and unquoted, as in
-	// `--area $A --to x -`: --area takes "--to", and "x -" would be stored.
-	if n := fs.NArg(); n > 1 && fs.Arg(n-1) == "-" {
-		failf("emit: %q stands before the stdin `-`, so nothing was written: the body is on stdin or in the arguments, not both (an empty flag value shifts the words after it)\n", strings.Join(fs.Args()[:n-1], " "))
-		return 2
-	}
 	// Go's flag parsing stops at the first non-flag, so a flag written after the
 	// body ("emit --type note - --conclude H") lands in fs.Args() and would be
 	// swallowed into the body (or, after a "-", leave stdin unread), with exit 0
-	// and the flag's effect silently lost. Only a token that IS one of this
+	// and the flag's effect silently lost (bodyArg refuses what else stands beside a
+	// "-"). Only a token that IS one of this
 	// FlagSet's flags is refused: a quoted body that merely contains "--refs" is
 	// one token and passes.
 	for _, tok := range fs.Args() {
@@ -342,12 +326,17 @@ func runEmit(args []string) int {
 // spaces, or stdin when the only one is "-". It is trimmed, and empty when there is
 // none. A failure is reported under the verb's name and comes back as the exit code.
 func bodyArg(verb string, pos []string) (body string, code int) {
+	// Whatever stands beside a "-" would be stored and the text on stdin dropped, with
+	// exit 0. It gets there by a mistyped or removed flag, or by an empty unquoted flag
+	// value, which shifts the words after it, so what it looks like says nothing.
+	if len(pos) > 1 && slices.Contains(pos, "-") {
+		failf("%s: `-` reads the text from stdin, so nothing can stand beside it; nothing was written. Take it out, or put the whole text on stdin. A flag with an empty value shifts the words after it, which can leave one there.\n", verb)
+		return "", 2
+	}
 	if len(pos) != 1 || pos[0] != "-" {
 		return strings.TrimSpace(strings.Join(pos, " ")), 0
 	}
-	// A lone "-" is the reserved stdin sentinel, matched structurally so
-	// "- foo" stays a literal positional body. Stdin is the protocol's
-	// transport: a quoted heredoc reaches here verbatim, where a
+	// Stdin is the protocol's transport: a quoted heredoc reaches here verbatim, where a
 	// double-quoted argument has already had $VAR, backticks and $( )
 	// expanded by the shell. The cap is judged on the trimmed body,
 	// exactly as the positional path is, so a heredoc's trailing newline
