@@ -268,8 +268,8 @@ func TestRunEmitBodyFromStdin(t *testing.T) {
 	os.Stdin = r
 	emitCapture(t, "--type", "note", "--area", "x", "-")
 
-	// A text that begins with a dash is a literal body after a "--", which ends the
-	// flags; stdin is left unread.
+	// After a "--", which ends the flags, "- foo" as one argument is a literal body,
+	// and stdin is left unread.
 	r, w = mustPipe(t)
 	if _, err := w.WriteString("stdin must be ignored\n"); err != nil {
 		t.Fatal(err)
