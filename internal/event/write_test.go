@@ -183,7 +183,7 @@ func TestResolveClosesOpenItem(t *testing.T) {
 		t.Fatalf("Emit open-item: %v", err)
 	}
 
-	marker, err := Resolve(store, testWorkstream, open.ID)
+	marker, _, err := Resolve(store, testWorkstream, open.ID, ResolveParams{Reason: "shipped"})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestResolveUnknownTarget(t *testing.T) {
 	store := NewStore(t.TempDir(), "resolve-unknown-repo")
 	invented := mustID(t) // valid ULID, never appended
 
-	_, err := Resolve(store, testWorkstream, invented)
+	_, _, err := Resolve(store, testWorkstream, invented, ResolveParams{Reason: "shipped"})
 	if !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("Resolve(invented) error = %v, want ErrTargetNotFound", err)
 	}
@@ -227,7 +227,7 @@ func TestResolveUnknownTarget(t *testing.T) {
 // TestResolveMalformedTarget rejects a non-ULID target before touching the log.
 func TestResolveMalformedTarget(t *testing.T) {
 	store := NewStore(t.TempDir(), "resolve-malformed-repo")
-	if _, err := Resolve(store, testWorkstream, "not-a-ulid"); err == nil {
+	if _, _, err := Resolve(store, testWorkstream, "not-a-ulid", ResolveParams{Reason: "shipped"}); err == nil {
 		t.Fatal("Resolve(malformed) = nil error, want error")
 	}
 }
@@ -241,7 +241,7 @@ func TestResolveNonOpenItem(t *testing.T) {
 		t.Fatalf("Emit note: %v", err)
 	}
 
-	_, err = Resolve(store, testWorkstream, note.ID)
+	_, _, err = Resolve(store, testWorkstream, note.ID, ResolveParams{Reason: "shipped"})
 	if !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("Resolve(note id) error = %v, want ErrTargetNotFound", err)
 	}
@@ -550,11 +550,11 @@ func TestResolveDoubleClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit open-item: %v", err)
 	}
-	if _, err := Resolve(store, testWorkstream, open.ID); err != nil {
+	if _, _, err := Resolve(store, testWorkstream, open.ID, ResolveParams{Reason: "shipped"}); err != nil {
 		t.Fatalf("first Resolve: %v", err)
 	}
 
-	_, err = Resolve(store, testWorkstream, open.ID)
+	_, _, err = Resolve(store, testWorkstream, open.ID, ResolveParams{Reason: "again"})
 	if !errors.Is(err, ErrAlreadyResolved) {
 		t.Fatalf("second Resolve error = %v, want ErrAlreadyResolved", err)
 	}

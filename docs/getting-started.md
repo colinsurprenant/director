@@ -459,9 +459,14 @@ moved for 30 days or more while the project kept working, a line says so, and as
 What is waiting on *you* is an open item with `--risk escalate` (`[risk:escalate]` above); it also counts as a need-you in the banner every new session opens with. When one is yours to decide, make the call in the session, then close the loop:
 
 ```bash
-director resolve <ulid>   # the ULID from emit/render/open-items/show; rejects invented/closed ids
-director show <ulid>      # read any event in full first — digest lines are capped headlines
+director show <ulid>                    # read it in full first: digest lines are capped headlines
+director resolve <ulid> "done in #41"   # the ULID from emit/render/open-items/show, and how it ended
 ```
+
+The reason stays with the item: `director show` prints it, and `director search` finds the item by it. A
+close ends every point the item holds, and there is no reopen, so `resolve` prints the whole item back:
+anything in it that is not finished becomes an open item of its own. `--to` says where the work went when
+it moved, was replaced or was dropped.
 
 The digest shows only what is live, and never notes. To look through everything ever recorded, search:
 

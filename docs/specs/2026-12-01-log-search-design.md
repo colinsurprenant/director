@@ -77,7 +77,12 @@ confidence. A bare `--` ends the flags, for a word that starts with a dash.
 - All four kinds are searched, and the promote-marker (a `decision`) with them. A
   close-marker without a body, which is every one `director resolve` writes, is left
   out: the item it closed already reads `closed by <ulid>`, and being almost empty it
-  would outrank every real match on a workstream or area name.
+  would outrank every real match on a workstream or area name. (Amended 2026-12-25: a
+  close now says why the item ended, [ADR 0007](../adr/0007-a-close-says-how-the-item-ended.md).
+  The marker is still never a hit. What it says is searched as part of the item it
+  closed, and printed under it, which makes that hit three lines. A record in the JSON
+  also carries `reason` and `resolved_to`. The marker's id, and a destination that is
+  a ULID, are matched by their beginning, like the ids above.)
 - An event is a hit when it passes the filters and matches at least one term.
 - With no terms, at least one of `--kind`, `--area`, `--workstream` or `--live` is
   required, and the result is every event passing the filters, newest first. This is the

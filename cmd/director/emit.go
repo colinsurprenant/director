@@ -83,33 +83,9 @@ func runEmit(args []string) int {
 			return 2
 		}
 	}
-	body := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if pos := fs.Args(); len(pos) == 1 && pos[0] == "-" {
-		// A lone "-" is the reserved stdin sentinel, matched structurally so
-		// "- foo" stays a literal positional body. Stdin is the protocol's
-		// transport: a quoted heredoc reaches here verbatim, where a
-		// double-quoted argument has already had $VAR, backticks and $( )
-		// expanded by the shell. The cap is judged on the trimmed body,
-		// exactly as the positional path is, so a heredoc's trailing newline
-		// does not shrink it; the read therefore goes stdinWhitespaceRoom
-		// bytes past the cap, so that trimming runs on the whole input and
-		// nothing is cut before it. It stops one byte beyond that, so an
-		// endless producer is never buffered whole, and an input that
-		// reaches that byte is refused: a cut body is never stored.
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, stdinReadLimit))
-		if err != nil {
-			failf("emit: read body from stdin: %v\n", err)
-			return 2
-		}
-		if len(raw) >= stdinReadLimit {
-			failf("emit: stdin exceeds %d bytes: a body is capped at %d bytes, with at most %d bytes of whitespace around it\n", stdinReadLimit-1, event.MaxBodyBytes, stdinWhitespaceRoom)
-			return 2
-		}
-		body = strings.TrimSpace(string(raw))
-		if len(body) > event.MaxBodyBytes {
-			failf("emit: stdin body exceeds %d bytes\n", event.MaxBodyBytes)
-			return 2
-		}
+	body, code := bodyArg("emit", fs.Args())
+	if code != 0 {
+		return code
 	}
 	if typ == "" || body == "" {
 		failf("emit: --type and a body are required\n")
@@ -343,6 +319,41 @@ func runEmit(args []string) int {
 		hook.LogHealthQuietly(hub, healthEventEmit, healthDetail(l, ws.RepoKey, ev.ID))
 	}
 	return 0
+}
+
+// bodyArg is the text a write verb was given: its trailing arguments joined with
+// spaces, or stdin when the only one is "-". It is trimmed, and empty when there is
+// none. A failure is reported under the verb's name and comes back as the exit code.
+func bodyArg(verb string, pos []string) (body string, code int) {
+	if len(pos) != 1 || pos[0] != "-" {
+		return strings.TrimSpace(strings.Join(pos, " ")), 0
+	}
+	// A lone "-" is the reserved stdin sentinel, matched structurally so
+	// "- foo" stays a literal positional body. Stdin is the protocol's
+	// transport: a quoted heredoc reaches here verbatim, where a
+	// double-quoted argument has already had $VAR, backticks and $( )
+	// expanded by the shell. The cap is judged on the trimmed body,
+	// exactly as the positional path is, so a heredoc's trailing newline
+	// does not shrink it; the read therefore goes stdinWhitespaceRoom
+	// bytes past the cap, so that trimming runs on the whole input and
+	// nothing is cut before it. It stops one byte beyond that, so an
+	// endless producer is never buffered whole, and an input that
+	// reaches that byte is refused: a cut body is never stored.
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, stdinReadLimit))
+	if err != nil {
+		failf("%s: read body from stdin: %v\n", verb, err)
+		return "", 2
+	}
+	if len(raw) >= stdinReadLimit {
+		failf("%s: stdin exceeds %d bytes: a body is capped at %d bytes, with at most %d bytes of whitespace around it\n", verb, stdinReadLimit-1, event.MaxBodyBytes, stdinWhitespaceRoom)
+		return "", 2
+	}
+	body = strings.TrimSpace(string(raw))
+	if len(body) > event.MaxBodyBytes {
+		failf("%s: stdin body exceeds %d bytes\n", verb, event.MaxBodyBytes)
+		return "", 2
+	}
+	return body, 0
 }
 
 // healthDetail is a health-log record's detail: the printed line, then the

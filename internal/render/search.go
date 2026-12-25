@@ -51,6 +51,7 @@ type SearchHit struct {
 	Event        event.Event
 	Lifecycle    Lifecycle
 	LifecycleErr error // why Lifecycle is empty, when LifecycleOf could not place the event
+	Closing      Closing
 }
 
 func (h SearchHit) live() bool {
@@ -88,17 +89,18 @@ func SearchTerms(args []string) []string {
 // then order near-ties differently. The one exception is Fold's: events that
 // share an id, which Store.Append refuses to write, keep their order in the log.
 //
-// A close-marker without a body is not searched. It says nothing its open-item's
-// "closed by" label does not, and being almost empty it would outrank every real
-// match on a workstream or area name.
+// A close-marker is not a hit of its own. What it says about an open-item is
+// searched as part of that item, which is what a reader is after, and being almost
+// empty the marker would outrank every real match on a workstream or area name.
 func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
+	said := closingsOf(events)
 	docs := make([]searchDoc, 0, len(events))
 	var totalLen int64
 	for _, ev := range events {
-		if isCloseMarker(ev) && ev.Body == "" {
+		if isCloseMarker(ev) {
 			continue
 		}
-		d := newSearchDoc(ev)
+		d := newSearchDoc(ev, proj.Retired[ev.ID], said)
 		totalLen += int64(len(d.text))
 		docs = append(docs, d)
 	}
@@ -122,7 +124,7 @@ func Search(proj Projection, events []event.Event, q SearchQuery) SearchResult {
 		if !q.passes(d.ev) {
 			continue
 		}
-		hit := SearchHit{Event: d.ev}
+		hit := SearchHit{Event: d.ev, Closing: d.closing}
 		for i, term := range q.Terms {
 			count := d.count(term)
 			if count == 0 {
@@ -172,15 +174,29 @@ func sameName(a, b string) bool {
 
 // searchDoc is an event as the terms see it.
 type searchDoc struct {
-	ev   event.Event
-	text string   // the body and the tags that name something, lower case
-	ids  []string // the event's own id and its refs
+	ev      event.Event
+	closing Closing
+	text    string   // the body, the tags that name something and what a close says, lower case
+	ids     []string // the event's own id, its refs, and for a closed item its close-marker and an id its work went to
 }
 
-func newSearchDoc(ev event.Event) searchDoc {
+func newSearchDoc(ev event.Event, r Retirement, said closings) searchDoc {
 	// The newline keeps a term from matching across two fields.
 	text := strings.Join([]string{ev.Body, ev.Area, ev.Workstream, ev.PromotedTo, ev.AddressedTo}, "\n")
-	return searchDoc{ev: ev, text: strings.ToLower(text), ids: append([]string{ev.ID}, ev.Refs...)}
+	ids := append([]string{ev.ID}, ev.Refs...)
+	if ev.Type == event.KindOpenItem && r.Verb == VerbClosed {
+		ids = append(ids, r.By)
+	}
+	c := said.of(ev, r)
+	if c.Reason != "" {
+		text += "\n" + c.Reason
+	}
+	if to, err := id.Parse(c.To); err == nil {
+		ids = append(ids, to)
+	} else if c.To != "" {
+		text += "\n" + c.To
+	}
+	return searchDoc{ev: ev, closing: c, text: strings.ToLower(text), ids: ids}
 }
 
 // count is how often term occurs in d. The ids are matched only by a term that
@@ -265,6 +281,9 @@ func SearchText(res SearchResult) string {
 		if s := snippet(ev.Body, hit.Matched, events); s != "" {
 			fmt.Fprintf(&b, "  %s\n", s)
 		}
+		if hit.Closing.Reason != "" {
+			fmt.Fprintf(&b, "  reason: %s\n", snippet(hit.Closing.Reason, hit.Matched, events))
+		}
 	}
 	b.WriteString("\n`director show <ulid>` prints one in full.\n")
 	return b.String()
@@ -284,11 +303,7 @@ func (h SearchHit) label() string {
 	if r.By == "" {
 		return h.Lifecycle.State
 	}
-	label := fmt.Sprintf("%s by %s", r.Verb, NoControl(r.By))
-	if r.Verb == VerbPromoted && r.PromotedTo != "" {
-		label += " to " + NoControl(r.PromotedTo)
-	}
-	return label
+	return RetirementLabel(r, h.Closing)
 }
 
 // snippet is the part of body around the rarest matched term it holds (events

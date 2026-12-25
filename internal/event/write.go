@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/colinsurprenant/director/internal/id"
 )
@@ -26,10 +27,17 @@ import (
 var (
 	// ErrTargetNotFound is returned when the resolve target is not present in the
 	// log as an original open-item — the "unknown/invented id" case.
-	ErrTargetNotFound = errors.New("resolve: target is not a known open-item")
+	ErrTargetNotFound = errors.New("target is not a known open-item")
 	// ErrAlreadyResolved is returned when a close-marker for the target already
 	// exists — the double-close case.
-	ErrAlreadyResolved = errors.New("resolve: target is already closed")
+	ErrAlreadyResolved = errors.New("target is already closed")
+	// ErrReasonRequired is returned when nothing says why the item ended.
+	ErrReasonRequired = errors.New("a close needs a reason")
+	// ErrInvalidReason is returned for a reason that cannot be stored as one.
+	ErrInvalidReason = errors.New("invalid reason")
+	// ErrInvalidDestination is returned when --to names nothing a reader could
+	// follow from the closed item.
+	ErrInvalidDestination = errors.New("invalid destination")
 )
 
 // Promote rejection causes, same sentinel pattern as Resolve's: each maps to a
@@ -172,53 +180,84 @@ func CommitEmit(store *Store, ev Event) error {
 	return store.Append(ev)
 }
 
+// ResolveParams says how an open-item ended (docs/adr/0007).
+type ResolveParams struct {
+	// Reason is why the item is no longer an open loop. Required.
+	Reason string
+	// To is where the work went, when it moved, was replaced or was dropped: the
+	// ULID of a decision or of an open open-item in the same log, a URL, or a
+	// repo-relative path. Empty when the item simply ended.
+	To string
+}
+
+// resolvedToPrefix starts the line of a close-marker's body that carries
+// ResolveParams.To. The reason follows on the next line.
+const resolvedToPrefix = "resolved-to: "
+
 // Resolve closes an open-item by appending a close-marker that refs target. Per
 // §15.6 the model copies a CLI-surfaced ULID and never invents one, so Resolve
 // validates hard: target must parse, must already exist as an original open
 // open-item, and must not already be closed. On success it appends a marker of
-// the locked shape (type: open-item, status: closed, refs: [target] — §17) and
-// returns it. Rejections come back as ErrTargetNotFound / ErrAlreadyResolved. A
-// log that holds an event from a newer director is refused before the target is
-// looked at (*NewerSchemaError): this build cannot tell what the newer events did
-// to the item.
-func Resolve(store *Store, workstreamID, target string) (Event, error) {
+// the locked shape (type: open-item, status: closed, refs: [target] — §17) whose
+// body says how the item ended, and returns the marker with the item it closed.
+// Rejections come back as ErrTargetNotFound / ErrAlreadyResolved, then
+// ErrReasonRequired / ErrInvalidReason / ErrInvalidDestination, these with the item,
+// so that the caller can show what was about to be closed. A log that holds an event from a
+// newer director is refused before the target is looked at (*NewerSchemaError):
+// this build cannot tell what the newer events did to the item. As in PrepareEmit,
+// the errors carry no verb prefix: the caller that prints them names the verb once.
+func Resolve(store *Store, workstreamID, target string, p ResolveParams) (marker, item Event, err error) {
 	canonical, err := id.Parse(target)
 	if err != nil {
-		return Event{}, fmt.Errorf("resolve: invalid target id %q: %w", target, err)
+		return Event{}, Event{}, fmt.Errorf("%w: %q is not a whole ULID", ErrTargetNotFound, target)
 	}
 
 	events, err := store.ReadAll()
 	if err != nil {
-		return Event{}, fmt.Errorf("resolve: read log: %w", err)
+		return Event{}, Event{}, fmt.Errorf("read log: %w", err)
 	}
 	if n := NewerCount(events); n > 0 {
-		return Event{}, &NewerSchemaError{N: n}
+		return Event{}, Event{}, &NewerSchemaError{N: n}
 	}
 
-	// One pass over history: confirm the target is a real open-item and detect a
-	// prior close-marker. id.Parse already canonicalized both sides, so the
-	// comparison is exact (a lowercase/typo'd ref cannot slip through — §15.6).
-	foundOpenItem := false
-	for _, ev := range events {
-		// An original open-item: the open-item line itself (status open or empty),
-		// not a close-marker. Close-markers carry status=closed.
-		if ev.ID == canonical && ev.Type == KindOpenItem && ev.Status != StatusClosed {
-			foundOpenItem = true
-		}
-		// A prior close-marker referencing the target → already resolved.
-		if ev.Type == KindOpenItem && ev.Status == StatusClosed && refsContain(ev.Refs, canonical) {
-			return Event{}, fmt.Errorf("%w: %s", ErrAlreadyResolved, canonical)
-		}
+	// id.Parse already canonicalized the target, so the comparison is exact (a
+	// lowercase/typo'd ref cannot slip through — §15.6).
+	item, open, found := findOpenItem(events, canonical)
+	if !found {
+		return Event{}, Event{}, fmt.Errorf("%w: %s", ErrTargetNotFound, canonical)
 	}
-	if !foundOpenItem {
-		return Event{}, fmt.Errorf("%w: %s", ErrTargetNotFound, canonical)
+	if !open {
+		return Event{}, Event{}, fmt.Errorf("%w: %s", ErrAlreadyResolved, canonical)
+	}
+
+	reason := strings.TrimSpace(p.Reason)
+	if reason == "" {
+		return Event{}, item, ErrReasonRequired
+	}
+	if strings.HasPrefix(reason, resolvedToPrefix) {
+		return Event{}, item, fmt.Errorf("%w: it starts with %q, which is how a destination is stored; pass that with --to", ErrInvalidReason, resolvedToPrefix)
+	}
+	// An id alone does not say why, and the likeliest way to get one here is a second
+	// id meant as a second item to close.
+	if _, err := id.Parse(reason); err == nil {
+		return Event{}, item, fmt.Errorf("%w: %s is only a ULID; say why the item ended, and name what replaced it with --to (a close takes one item at a time)", ErrInvalidReason, reason)
+	}
+	body := reason
+	if to := strings.TrimSpace(p.To); to != "" {
+		if to, err = checkDestination(events, canonical, to); err != nil {
+			return Event{}, item, err
+		}
+		body = resolvedToPrefix + to + "\n" + reason
+	}
+	if len(body) > MaxBodyBytes {
+		return Event{}, item, fmt.Errorf("%w: with its destination it is %d bytes, exceeds the %d-byte cap", ErrInvalidReason, len(body), MaxBodyBytes)
 	}
 
 	markerID, err := id.New()
 	if err != nil {
-		return Event{}, fmt.Errorf("resolve: mint marker id: %w", err)
+		return Event{}, item, fmt.Errorf("mint marker id: %w", err)
 	}
-	marker := Event{
+	marker = Event{
 		ID:            markerID,
 		SchemaVersion: SchemaVersion,
 		Type:          KindOpenItem,
@@ -226,14 +265,98 @@ func Resolve(store *Store, workstreamID, target string) (Event, error) {
 		Status:        StatusClosed,
 		Refs:          []string{canonical},
 		TS:            time.Now().UTC().Format(time.RFC3339),
+		Body:          body,
 	}
 	if err := marker.Validate(); err != nil {
-		return Event{}, fmt.Errorf("resolve: %w", err)
+		return Event{}, item, err
 	}
 	if err := store.Append(marker); err != nil {
-		return Event{}, fmt.Errorf("resolve: %w", err)
+		return Event{}, item, err
 	}
-	return marker, nil
+	return marker, item, nil
+}
+
+// findOpenItem looks an original open-item up by its canonical id: the open-item
+// line itself (status open or empty), never a close-marker, which carries status
+// closed. open is false once a close-marker refs it.
+func findOpenItem(events []Event, canonical string) (item Event, open, found bool) {
+	open = true
+	for _, ev := range events {
+		if ev.Type != KindOpenItem {
+			continue
+		}
+		if ev.Status == StatusClosed {
+			if refsContain(ev.Refs, canonical) {
+				open = false
+			}
+		} else if ev.ID == canonical && !found { // the first line of a reused id, as show takes it
+			item, found = ev, true
+		}
+	}
+	return item, open && found, found
+}
+
+// checkDestination vets where an item's work went and returns it as it is stored,
+// an id in canonical form. An id has to name something a reader can follow in
+// this log: a decision (the item was answered or dropped by it) or another
+// open-item that is still open (the item was replaced by it). Anything else is an
+// address, held to destinationProblem.
+func checkDestination(events []Event, target, to string) (string, error) {
+	canonical, err := id.Parse(to)
+	if err != nil {
+		if problem := destinationProblem(to); problem != "" {
+			return "", fmt.Errorf("%w: %s", ErrInvalidDestination, problem)
+		}
+		return to, nil
+	}
+	if canonical == target {
+		return "", fmt.Errorf("%w: %s is the item being closed", ErrInvalidDestination, canonical)
+	}
+	for _, ev := range events {
+		if ev.ID == canonical && ev.Type == KindDecision {
+			return canonical, nil
+		}
+	}
+	if _, open, found := findOpenItem(events, canonical); found {
+		if !open {
+			return "", fmt.Errorf("%w: %s is a closed open-item; name the one that carries the work now", ErrInvalidDestination, canonical)
+		}
+		return canonical, nil
+	}
+	return "", fmt.Errorf("%w: this log holds no decision or open-item %s", ErrInvalidDestination, canonical)
+}
+
+// destinationProblem says what keeps to, which is not a ULID, from being one address,
+// or "". An address has to look like one: a list of ids, a mistyped id, the start of
+// one or a word would all do as a file name, be stored unchecked and lead nowhere, and
+// no rule can tell every such slip from a name. So it needs a "/", a ":" or an
+// extension, and holds no space, which also keeps a sentence out. The rest is
+// addressProblem.
+func destinationProblem(to string) string {
+	ext := strings.LastIndexByte(to, '.')
+	switch {
+	case strings.IndexFunc(to, func(r rune) bool { return unicode.IsSpace(r) || IsControlRune(r) }) >= 0:
+		return fmt.Sprintf("%q holds a space or a control character; pass one ULID, URL or repo-relative path, and put the rest in the reason", to)
+	case !strings.ContainsAny(to, "/:") && (ext < 0 || ext == len(to)-1):
+		return fmt.Sprintf("%q is neither a whole ULID nor an address; copy one id in full, or pass a URL or a repo-relative path (docs/why.md, TODO.md, ./Makefile), and name anything else in the reason", to)
+	}
+	return addressProblem(to)
+}
+
+// CloseReason splits a close-marker's body into why the item ended and where its
+// work went. The first line is a destination only when it has the prefix and the
+// shape of an id or of an address (destinationProblem); any other body is all reason.
+// The shape is all it can check: a marker written by hand can name an id this log does
+// not hold, which Resolve refuses to write.
+func (e Event) CloseReason() (reason, to string) {
+	first, rest, _ := strings.Cut(e.Body, "\n")
+	if addr, ok := strings.CutPrefix(first, resolvedToPrefix); ok {
+		addr = strings.TrimSpace(addr)
+		if _, err := id.Parse(addr); err == nil || destinationProblem(addr) == "" {
+			return strings.TrimSpace(rest), addr
+		}
+	}
+	return strings.TrimSpace(e.Body), ""
 }
 
 // Promote folds aged-but-durable decision rationale out of the fast read model
@@ -368,15 +491,24 @@ func Promote(store *Store, workstreamID string, targets []string, doc string) (E
 	return marker, nil
 }
 
-// checkPortableAddress enforces the one shape rule on promoted_to: the address
+// checkPortableAddress is addressProblem as Promote reports it.
+func checkPortableAddress(doc string) error {
+	if problem := addressProblem(doc); problem != "" {
+		return fmt.Errorf("%w: %s", ErrInvalidDoc, problem)
+	}
+	return nil
+}
+
+// addressProblem enforces the one shape rule on an address a marker stores
+// (promoted_to, a close's destination) and says what breaks it, or "": the address
 // must travel with the log (multi-machine sync, succession). Checks are
 // host-independent — a log written on macOS is read on Linux and vice versa —
 // so Unix roots, Windows drive letters, and UNC paths are all rejected
 // regardless of the OS running the binary. What the doc contains is the
 // human's business, not Director's.
-func checkPortableAddress(doc string) error {
-	reject := func(why string) error {
-		return fmt.Errorf("%w: %q is %s; use a portable address (repo-relative path or URL)", ErrInvalidDoc, doc, why)
+func addressProblem(doc string) string {
+	reject := func(why string) string {
+		return fmt.Sprintf("%q is %s; use a portable address (repo-relative path or URL)", doc, why)
 	}
 	for _, r := range doc {
 		if r < 0x20 || r == 0x7f {
@@ -384,7 +516,7 @@ func checkPortableAddress(doc string) error {
 		}
 	}
 	if len(doc) > MaxPromotedToBytes {
-		return fmt.Errorf("%w: destination is %d bytes, exceeds the %d-byte cap", ErrInvalidDoc, len(doc), MaxPromotedToBytes)
+		return fmt.Sprintf("destination is %d bytes, exceeds the %d-byte cap", len(doc), MaxPromotedToBytes)
 	}
 	switch {
 	case strings.HasPrefix(doc, "/"):
@@ -409,7 +541,7 @@ func checkPortableAddress(doc string) error {
 			return reject("a repo-escaping path")
 		}
 	}
-	return nil
+	return ""
 }
 
 func isASCIILetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

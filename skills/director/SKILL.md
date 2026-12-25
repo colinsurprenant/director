@@ -137,14 +137,28 @@ not the one you expect, your cwd drifted and the event landed in the wrong log.
 
 ## 3. Closing open-items — resolve discipline
 
-When an open-item is handled, close it:
+When an open-item has ended, close it and say how it ended:
 
 ```
-director resolve <ulid>
+director resolve <ulid> - <<'DIRECTOR_EOF'
+done: PR #41, merged 2026-07-02
+DIRECTOR_EOF
 ```
 
-This appends a close-marker (an `open-item`-typed marker with `status: closed`). Critical:
+This appends a close-marker (an `open-item`-typed marker with `status: closed`) that carries the
+reason. Critical:
 
+- **Account for every point.** An item often holds several, and the digest shows only its headline:
+  a close ends all of them, and there is no reopen. Read it in full (`director show <ulid>`), then emit
+  each unfinished point as its own open-item, with the item's own area, risk and `--workstream`:
+  otherwise it lands on your checkout's workstream and an escalate one stops waiting on the human.
+  Close only once every one of those emits has printed its ULID. `resolve` prints the whole item back:
+  if you see a point you missed, emit it right away.
+- **The reason is what a later session has to go on**: done and where (a PR, a commit), or no longer
+  wanted and who decided. Without one `resolve` refuses, writes nothing and prints the item.
+- **`--to <where>`** (before the `-`) when the work moved, was replaced or was dropped: the ULID of
+  the decision or of the open-item that carries it now, a URL, or a repo path. "Superseded" without
+  the id of what superseded it is not a reason: name the item, and check that it holds every point.
 - The `<ulid>` **must** be one the CLI surfaced to you — `emit` printed it when the item was
   created; `render` and `open-items --all` list open-items with their ids. **Copy it.**
 - **Never invent, guess, or reconstruct a ULID.** `resolve` validates the target and rejects

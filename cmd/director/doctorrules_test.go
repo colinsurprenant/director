@@ -171,7 +171,7 @@ func TestDoctorCodexExecpolicyProbes(t *testing.T) {
 	wantRules := []string{filepath.Join(in.codexRulesDir, "a.rules"), filepath.Join(in.codexRulesDir, "b.rules")}
 	wantCmds := [][]string{
 		{"director", "emit", "--type", "note", "-"},
-		{"director", "resolve", "01ARZ3NDEKTSV4RRFFQ69G5FAV"},
+		{"director", "resolve", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "-"},
 		{"director", "promote", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "--to", "docs/decisions.md"},
 	}
 	if !reflect.DeepEqual(runner.commands, wantCmds) {

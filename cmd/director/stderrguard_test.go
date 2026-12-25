@@ -147,3 +147,15 @@ func TestSuppressedStderrSuccessKeepsBareULID(t *testing.T) {
 		t.Fatalf("stdout %q is not a bare ULID: %v", stdout, err)
 	}
 }
+
+// A close without a reason answers with the item, and discarding stderr, the idiom
+// that hid refused writes before, does not hide it.
+func TestResolveRefusalSurvivesDiscardedStderr(t *testing.T) {
+	newLogFixture(t)
+	item, _ := emitCapture(t, "--type", "open-item", "--area", "x", longItem)
+	var code int
+	stdout := captureStdoutNullStderr(t, func() { code = runResolve([]string{item}) })
+	if code != 2 || !strings.Contains(stdout, "nobody remembers") {
+		t.Errorf("exit %d, stdout %q, want 2 and the item", code, stdout)
+	}
+}

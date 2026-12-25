@@ -732,7 +732,7 @@ func TestResolvePromoteRefuseANewerLog(t *testing.T) {
 
 	// Without the newer events both still work.
 	g := newLogFixture(t)
-	if _, stderr := captureStreams(t, func() { code = runResolve([]string{g.item}) }); code != 0 {
+	if _, stderr := captureStreams(t, func() { code = runResolve([]string{g.item, "shipped"}) }); code != 0 {
 		t.Errorf("resolve on a current log: exit = %d, stderr = %q; want 0", code, stderr)
 	}
 	if _, stderr := captureStreams(t, func() { code = runPromote([]string{g.dec, "--to", "docs/decisions.md"}) }); code != 0 {
