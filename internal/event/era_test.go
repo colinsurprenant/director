@@ -53,7 +53,7 @@ func TestWriterStampIsSchemaV2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	if _, err := Resolve(store, "stamp", item.ID); err != nil {
+	if _, _, err := Resolve(store, "stamp", item.ID, ResolveParams{Reason: "shipped"}); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
 	stored, err := store.ReadAll()

@@ -59,8 +59,14 @@ func TestResolveAndPromoteRefuseANewerLog(t *testing.T) {
 	before := readLog(t, store)
 
 	for name, call := range map[string]func() (Event, error){
-		"Resolve":             func() (Event, error) { return Resolve(store, testWorkstream, item) },
-		"Resolve, bad target": func() (Event, error) { return Resolve(store, testWorkstream, mustID(t)) },
+		"Resolve": func() (Event, error) {
+			m, _, err := Resolve(store, testWorkstream, item, ResolveParams{})
+			return m, err
+		},
+		"Resolve, bad target": func() (Event, error) {
+			m, _, err := Resolve(store, testWorkstream, mustID(t), ResolveParams{})
+			return m, err
+		},
 		"Promote":             func() (Event, error) { return Promote(store, testWorkstream, []string{dec}, "docs/x.md") },
 		"Promote, bad target": func() (Event, error) { return Promote(store, testWorkstream, []string{mustID(t)}, "docs/x.md") },
 	} {
@@ -87,7 +93,7 @@ func TestResolveAndPromoteRefuseANewerLog(t *testing.T) {
 	}
 
 	current, citem, cdec := seedWithNewer(t, 0)
-	if _, err := Resolve(current, testWorkstream, citem); err != nil {
+	if _, _, err := Resolve(current, testWorkstream, citem, ResolveParams{Reason: "shipped"}); err != nil {
 		t.Errorf("Resolve on a current log: %v", err)
 	}
 	if _, err := Promote(current, testWorkstream, []string{cdec}, "docs/x.md"); err != nil {

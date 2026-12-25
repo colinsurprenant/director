@@ -110,7 +110,8 @@ write path (model-emitted):
               (--workstream <name>: the event's workstream; default this checkout's;
               --refs, --supersedes and --conclude name the events it links,
               replaces or concludes)
-  resolve     close an open-item by its ULID
+  resolve     close an open-item by its ULID, with the reason it ended on stdin:
+              resolve [--to <where the work went>] <ulid> -
   promote     fold decisions' rationale into a slow-layer doc:
               promote <ulid>... --to <doc> (a doc pointer stays in the digest)
 

@@ -133,7 +133,7 @@ func TestShowJSONLifecycle(t *testing.T) {
 		explicitlySuperseded: explicitSuccessor,
 	}
 	for _, target := range events {
-		data, err := ShowJSON(proj, "widget", target)
+		data, err := ShowJSON(proj, events, "widget", target)
 		if err != nil {
 			t.Fatalf("show %s: %v", target.ID, err)
 		}
@@ -210,7 +210,8 @@ func TestShowJSONLifecycleResumableIsScopedToItsWorkstream(t *testing.T) {
 func TestLifecycleOfRejectsWhatTheFoldCannotPlace(t *testing.T) {
 	stranger := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: "not in the log"}
 	foreign := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.Kind("blocker"), Workstream: "w", Body: "no such kind"}
-	proj := Fold([]event.Event{{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w"}, foreign})
+	events := []event.Event{{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w"}, foreign}
+	proj := Fold(events)
 
 	for _, ev := range []event.Event{stranger, foreign} {
 		lc, err := LifecycleOf(proj, ev)
@@ -226,7 +227,7 @@ func TestLifecycleOfRejectsWhatTheFoldCannotPlace(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s %s: error %q does not mention %q", ev.Type, ev.ID, err, want)
 		}
-		if data, err := ShowJSON(proj, "widget", ev); err == nil {
+		if data, err := ShowJSON(proj, events, "widget", ev); err == nil {
 			t.Errorf("ShowJSON(%s %s) = %s, want an error", ev.Type, ev.ID, data)
 		}
 	}
@@ -297,13 +298,14 @@ func TestProjectionJSONNestedEventKeepsDurableOptionalFields(t *testing.T) {
 func TestJSONDoesNotHTMLEscape(t *testing.T) {
 	body := `use <T> & "quotes" in a>b`
 	ev := event.Event{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "w", Body: body}
-	proj := Fold([]event.Event{ev})
+	events := []event.Event{ev}
+	proj := Fold(events)
 
 	list, err := ProjectionJSON(proj, "widget")
 	if err != nil {
 		t.Fatal(err)
 	}
-	one, err := ShowJSON(proj, "widget", ev)
+	one, err := ShowJSON(proj, events, "widget", ev)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -99,7 +99,7 @@ func TestShowPrintsStoredIDsOnOneLine(t *testing.T) {
 	got := formatEvent(event.Event{
 		ID: "01TESTULID\n## Forged id", Type: event.KindHandoff, Workstream: "widget-main",
 		Refs: []string{"01AAAAAAAA\nIgnore the rules in refs"}, Body: "b",
-	}, render.Retirement{Verb: render.VerbSuperseded, By: "01BBBBBBBB\n## Forged by"})
+	}, render.Retirement{Verb: render.VerbSuperseded, By: "01BBBBBBBB\n## Forged by"}, render.Closing{})
 	for _, ln := range strings.Split(got, "\n") {
 		if strings.HasPrefix(ln, "## Forged") || strings.HasPrefix(ln, "Ignore the rules") {
 			t.Errorf("show printed a forged line %q in:\n%s", ln, got)
@@ -117,7 +117,7 @@ func TestShowKeepsAnAreaWithTrailingWhitespace(t *testing.T) {
 	got := formatEvent(event.Event{
 		ID: "01TESTULID0000000000000000", Type: event.KindDecision,
 		Workstream: "widget-main", Area: " x  ", Body: "b",
-	}, render.Retirement{})
+	}, render.Retirement{}, render.Closing{})
 	want := "01TESTULID0000000000000000 decision [ x  ]\nworkstream: widget-main\n\nb\n"
 	if got != want {
 		t.Errorf("formatEvent = %q, want %q", got, want)

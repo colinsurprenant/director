@@ -27,7 +27,7 @@ Three mechanisms already exist, and they are the scaling mechanisms:
 
 | Mechanism | What it keeps out of the digest |
 |---|---|
-| `director resolve` | A closed open-item (a close-marker retires it from the open-set) |
+| `director resolve` | A closed open-item (a close-marker retires it from the open-set, and says how it ended) |
 | Supersession | A decision replaced by a later one, through `director emit --supersedes` |
 | `director promote` | An aged but durable decision, once its rationale lives in a slow-layer doc such as these files or an ADR |
 

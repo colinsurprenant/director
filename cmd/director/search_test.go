@@ -180,7 +180,7 @@ func TestResolveRefusesPrefix(t *testing.T) {
 	}
 
 	var code int
-	_, stderr := captureStreams(t, func() { code = run([]string{"resolve", item.ID[:12]}) })
+	_, stderr := captureStreams(t, func() { code = run([]string{"resolve", item.ID[:12], "shipped"}) })
 	if code == 0 || stderr == "" {
 		t.Errorf("resolve of a prefix: exit %d, stderr %q, want a refusal", code, stderr)
 	}

@@ -90,7 +90,7 @@ func runShow(args []string) int {
 	for _, ev := range events {
 		if ev.ID == target {
 			if jsonOutput {
-				out, err := render.ShowJSON(proj, repoKey, ev)
+				out, err := render.ShowJSON(proj, events, repoKey, ev)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "show: %v\n", err)
 					return 1
@@ -98,7 +98,7 @@ func runShow(args []string) int {
 				fmt.Print(string(out))
 				return 0
 			}
-			fmt.Print(formatEvent(ev, proj.Retired[ev.ID]))
+			fmt.Print(formatEvent(ev, proj.Retired[ev.ID], render.ClosingOf(proj, events, ev)))
 			return 0
 		}
 	}
@@ -133,12 +133,13 @@ func eventsWithPrefix(events []event.Event, prefix string) []event.Event {
 // grammar (so the two are visually relatable), the remaining metadata, then the
 // untruncated body verbatim. Every field is printed AS RECORDED — a resolved
 // open-item still shows [status:open], because that is what the log says. The
-// one derived addition is the trailing `lifecycle:` line, which the fold (not
-// this function) decides: it is what corrects the recorded status for a reader
-// who followed a pointer here, and it is absent for an active event, whose
+// derived additions are the trailing `lifecycle:` line, which the fold (not
+// this function) decides, and the `reason:` line a close adds to it: they correct
+// the recorded status for a reader
+// who followed a pointer here, and are absent for an active event, whose
 // output is byte-for-byte the as-recorded record. On a valid log its verb is the
 // lifecycle string `show --json` carries for the same event.
-func formatEvent(ev event.Event, retirement render.Retirement) string {
+func formatEvent(ev event.Event, retirement render.Retirement, closing render.Closing) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s", render.NoControl(ev.ID), ev.Type)
 	if ev.Status != "" {
@@ -163,11 +164,12 @@ func formatEvent(ev event.Event, retirement render.Retirement) string {
 	}
 	// Last header line, so it sits beside the [status:...] tag it corrects.
 	if retirement.By != "" {
-		fmt.Fprintf(&b, "lifecycle: %s by %s", retirement.Verb, render.NoControl(retirement.By))
-		if retirement.Verb == render.VerbPromoted && retirement.PromotedTo != "" {
-			fmt.Fprintf(&b, " to %s", retirement.PromotedTo)
+		fmt.Fprintf(&b, "lifecycle: %s\n", render.RetirementLabel(retirement, closing))
+		// On one line, whatever the close holds: a line break in it could forge the
+		// header lines around it.
+		if closing.Reason != "" {
+			fmt.Fprintf(&b, "reason: %s\n", render.NoControl(closing.Reason))
 		}
-		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(ev.Body)

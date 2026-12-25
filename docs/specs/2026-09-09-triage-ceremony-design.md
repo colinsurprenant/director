@@ -321,3 +321,11 @@ Decision `01M7VH6YTADFQTPY2FSNHKRW02` replaces `01M3ZAMPCPE12K5MEGHMSDAX91` and 
 - **The "not in this build" paragraph in [Work breakdown](#work-breakdown).** The `/director:promote` command and the remedy text on the decisions-elided line are still not part of the triage build. They now wait for the hand pass, not for the ingest dogfood. The paragraph's last sentence, that triage's own promotion-candidates line ships with the triage build, no longer holds either: that line waits with the other two.
 
 Eleven of the decisions cited in this spec's header were promoted to this file on 2026-11-20 UTC (marker `01M7VH752Q2ANEE0AS3XK28BXY`, whose `refs` list them).
+
+### `resolve --to` no longer waits for triage
+
+Added 2026-12-25. `resolve --to` is built on its own, with a reason that every close needs ([ADR 0007](../adr/0007-a-close-says-how-the-item-ended.md), decision `01MAQ1HBN5FBVN3ADF2CWMQPX7`). It changes these passages:
+
+- **Work item 6 in [Work breakdown](#work-breakdown)** is done, in another shape on the read side: the fold does not carry the destination, a lookup beside it does. A body that does not start with `resolved-to: ` is no longer ignored on read: it is the reason.
+- **The command examples in [The four dispositions](#the-four-dispositions).** Every `director resolve` there now needs its reason, on stdin or as an argument. DONE says where the work happened.
+- **`--to` in the CLI.** It is checked as described, and the start of a ULID is refused as well, because it would pass as a file name.

@@ -168,7 +168,7 @@ func TestSearchJSONRecordMatchesShow(t *testing.T) {
 	events := searchLog()
 	proj := Fold(events)
 	for _, hit := range search(events, SearchQuery{Workstream: "api-main"}).Hits {
-		shown, err := ShowJSON(proj, "widget", hit.Event)
+		shown, err := ShowJSON(proj, events, "widget", hit.Event)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +176,7 @@ func TestSearchJSONRecordMatchesShow(t *testing.T) {
 		if err := json.Unmarshal(shown, &want); err != nil {
 			t.Fatal(err)
 		}
-		got, _ := json.Marshal(eventState(hit.Lifecycle, hit.Event))
+		got, _ := json.Marshal(eventState(hit.Lifecycle, hit.Closing, hit.Event))
 		wantRecord, _ := json.Marshal(want.Record)
 		if string(got) != string(wantRecord) {
 			t.Errorf("record of %s:\n%s\nshow has:\n%s", hit.Event.ID, got, wantRecord)

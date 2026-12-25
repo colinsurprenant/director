@@ -95,6 +95,9 @@ func TestRunShowJSONIncludesFoldedLifecycle(t *testing.T) {
 	if got.Record.Lifecycle != "closed" {
 		t.Errorf("lifecycle = %q, want closed", got.Record.Lifecycle)
 	}
+	if got.Record.Reason != "resolved" {
+		t.Errorf("reason = %q, want the close-marker's body", got.Record.Reason)
+	}
 	if got.Record.Event.Body != target.Body {
 		t.Error("show --json changed or truncated the event body")
 	}
@@ -105,7 +108,7 @@ func TestRunShowJSONIncludesFoldedLifecycle(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("default show exit = %d stderr = %q", code, stderr)
 	}
-	want := formatEvent(target, render.Retirement{By: marker.ID, Verb: render.VerbClosed})
+	want := formatEvent(target, render.Retirement{By: marker.ID, Verb: render.VerbClosed}, render.Closing{Reason: "resolved"})
 	if stdout != want {
 		t.Errorf("default show changed:\n--- want ---\n%s\n--- got ---\n%s", want, stdout)
 	}
@@ -121,7 +124,7 @@ func TestFormatEvent(t *testing.T) {
 		ID: "01TESTULID0000000000000000", Type: event.KindOpenItem, Status: event.StatusOpen,
 		Workstream: "widget-main", Area: "sync", Risk: event.RiskEscalate,
 		Refs: []string{"01REF00000000000000000000A"}, TS: "2026-07-03T12:00:00Z", Body: body,
-	}, render.Retirement{})
+	}, render.Retirement{}, render.Closing{})
 
 	for _, want := range []string{
 		"01TESTULID0000000000000000 open-item [status:open] [sync] [risk:escalate]",
@@ -151,7 +154,7 @@ func TestFormatEventPromoteMarker(t *testing.T) {
 		Workstream: "widget-main", PromotedTo: "docs/why-director.md",
 		Refs: []string{"01REF00000000000000000000A"}, TS: "2026-07-06T12:00:00Z",
 		Body: "promoted → docs/why-director.md (1 decision)",
-	}, render.Retirement{})
+	}, render.Retirement{}, render.Closing{})
 	for _, want := range []string{
 		"decision [status:promoted]",
 		"promoted_to: docs/why-director.md",
@@ -171,7 +174,7 @@ func TestFormatEventPromotedWithoutTarget(t *testing.T) {
 	got := formatEvent(event.Event{
 		ID: "01TESTULID0000000000000000", Type: event.KindDecision,
 		Workstream: "widget-main", TS: "2026-07-06T12:00:00Z", Body: "old rationale",
-	}, render.Retirement{By: "01MARKER000000000000000000", Verb: render.VerbPromoted})
+	}, render.Retirement{By: "01MARKER000000000000000000", Verb: render.VerbPromoted}, render.Closing{})
 
 	want := "01TESTULID0000000000000000 decision\nworkstream: widget-main\n" +
 		"ts: 2026-07-06T12:00:00Z\nlifecycle: promoted by 01MARKER000000000000000000\n\nold rationale\n"
@@ -278,7 +281,7 @@ func TestShowLifecycleLine(t *testing.T) {
 		want string
 	}{
 		{"resolved open-item is closed", ids.openResolved, fmt.Sprintf(
-			"%s open-item [status:open]\nworkstream: widget-main\nts: %s\nlifecycle: closed by %s\n\nwill be resolved\n",
+			"%s open-item [status:open]\nworkstream: widget-main\nts: %s\nlifecycle: closed by %s\nreason: closed: shipped\n\nwill be resolved\n",
 			ids.openResolved, lifecycleTS, ids.closeMarker)},
 		{"decision superseded by a later decision", ids.decSuperseded, fmt.Sprintf(
 			"%s decision\nworkstream: widget-main\nts: %s\nlifecycle: superseded by %s\n\nsuperseded decision\n",
@@ -409,7 +412,7 @@ func TestShowTextUnchangedWhereJSONRejects(t *testing.T) {
 			if code != 0 || stderr != "" {
 				t.Errorf("exit = %d stderr = %q, want exit 0 and nothing on stderr", code, stderr)
 			}
-			if want := formatEvent(tt.ev, retired[tt.ev.ID]); stdout != want {
+			if want := formatEvent(tt.ev, retired[tt.ev.ID], render.Closing{}); stdout != want {
 				t.Errorf("stdout:\n%q\nwant what the pre-JSON path prints:\n%q", stdout, want)
 			}
 			if got := strings.Contains(stdout, "lifecycle:"); got != (tt.wantLine != "") || !strings.Contains(stdout, tt.wantLine) {
