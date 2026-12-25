@@ -75,16 +75,23 @@ func TestResolveDestination(t *testing.T) {
 	l := newResolveLog(t)
 	before := l.count(t)
 	for name, to := range map[string]string{
-		"the item itself":         l.item,
-		"a closed item":           l.closed,
-		"a note":                  l.note,
-		"a handoff":               l.handoff,
-		"an id not in the log":    "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"the start of an id":      l.decision[:10],
-		"an absolute path":        "/Users/me/notes.md",
-		"a home path":             "~/notes.md",
-		"a path out of the repo":  "../other/TODO.md",
-		"an address on two lines": "docs/a.md\nlifecycle: closed by nobody",
+		"the item itself":           l.item,
+		"a closed item":             l.closed,
+		"a note":                    l.note,
+		"a handoff":                 l.handoff,
+		"an id not in the log":      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"the start of an id":        l.decision[:10],
+		"an absolute path":          "/Users/me/notes.md",
+		"a home path":               "~/notes.md",
+		"a path out of the repo":    "../other/TODO.md",
+		"an address on two lines":   "docs/a.md\nlifecycle: closed by nobody",
+		"two ids":                   l.decision + "," + l.other,
+		"two ids and a space":       l.decision + ", " + l.other,
+		"an id in quotes":           `"` + l.decision + `"`,
+		"an id and a full stop":     l.decision + ".",
+		"an id with a wrong letter": l.decision[:25] + "U",
+		"an id one letter short":    l.decision[:25],
+		"a sentence":                "the vendor, ask Bob",
 	} {
 		_, item, err := Resolve(l.store, testWorkstream, l.item, ResolveParams{Reason: "moved", To: to})
 		if !errors.Is(err, ErrInvalidDestination) {
@@ -94,9 +101,16 @@ func TestResolveDestination(t *testing.T) {
 			t.Errorf("--to %s: the refusal came without the item", name)
 		}
 	}
-	// The stored form of a destination is not a way around the checks above.
-	if _, _, err := Resolve(l.store, testWorkstream, l.item, ResolveParams{Reason: "resolved-to: /etc/passwd"}); !errors.Is(err, ErrInvalidDestination) {
-		t.Errorf("a reason in the stored form of a destination: %v, want ErrInvalidDestination", err)
+	// The stored form of a destination is not a way around the checks above, and a
+	// destination counts against the room a reason has.
+	for name, p := range map[string]ResolveParams{
+		"in the stored form of a destination": {Reason: "resolved-to: /etc/passwd"},
+		"too long":                            {Reason: strings.Repeat("a", MaxBodyBytes+1)},
+		"too long with its destination":       {Reason: strings.Repeat("a", MaxBodyBytes), To: "docs/a.md"},
+	} {
+		if _, item, err := Resolve(l.store, testWorkstream, l.item, p); !errors.Is(err, ErrInvalidReason) || item.ID != l.item {
+			t.Errorf("a reason %s: item %q, error %v, want the item and ErrInvalidReason", name, item.ID, err)
+		}
 	}
 	if after := l.count(t); after != before {
 		t.Fatalf("refused closes changed the log: %d events, was %d", after, before)
@@ -109,7 +123,8 @@ func TestResolveDestination(t *testing.T) {
 		"a URL":               {"https://github.com/o/r/issues/7", "https://github.com/o/r/issues/7"},
 		"a path":              {" BACKLOG.md#parser ", "BACKLOG.md#parser"},
 		"README, all of whose letters are ULID letters": {"README", "README"},
-		"nothing": {"", ""},
+		"a file whose name starts like an id":           {"0007-why.md", "0007-why.md"},
+		"nothing":                                       {"", ""},
 	} {
 		l := l
 		ev, err := Emit(l.store, testWorkstream, EmitParams{Type: KindOpenItem, Area: "x", Body: "one more"})
@@ -141,6 +156,9 @@ func TestCloseReasonOfAnyBody(t *testing.T) {
 		{"resolved-to: \nmoved", "resolved-to: \nmoved", ""},
 		{"resolved-to: /etc/passwd\nmoved", "resolved-to: /etc/passwd\nmoved", ""},
 		{"resolved-to: docs/a\x1b[2J.md\nmoved", "resolved-to: docs/a\x1b[2J.md\nmoved", ""},
+		{"resolved-to: the vendor, ask Bob", "resolved-to: the vendor, ask Bob", ""},
+		{"resolved-to: docs/a.md\u2028ts: never\nmoved", "resolved-to: docs/a.md\u2028ts: never\nmoved", ""},
+		{"resolved-to: docs/a.md\r\nmoved\r\n", "moved", "docs/a.md"},
 		{"moved\nresolved-to: docs/a.md", "moved\nresolved-to: docs/a.md", ""},
 		{"Resolved-To: docs/a.md\nmoved", "Resolved-To: docs/a.md\nmoved", ""},
 	} {

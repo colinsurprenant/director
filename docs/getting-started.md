@@ -466,7 +466,7 @@ director resolve <ulid> "done in #41"   # the ULID from emit/render/open-items/s
 The reason stays with the item: `director show` prints it, and `director search` finds the item by it. A
 close ends every point the item holds, and there is no reopen, so `resolve` prints the whole item back:
 anything in it that is not finished becomes an open item of its own. `--to` says where the work went when
-it moved or was replaced.
+it moved, was replaced or was dropped.
 
 The digest shows only what is live, and never notes. To look through everything ever recorded, search:
 

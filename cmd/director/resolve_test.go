@@ -33,14 +33,14 @@ const longItem = "(1) the main point, settled long ago " + "and then a good deal
 // headline meets the other points before anything is closed.
 func TestResolveWithoutAReasonShowsTheItem(t *testing.T) {
 	newLogFixture(t)
-	item, _ := emitCapture(t, "--type", "open-item", "--area", "x", longItem)
+	item, _ := emitCapture(t, "--type", "open-item", "--area", "billing", "--risk", "escalate", "--workstream", "line-a", longItem)
 	before := projectLog(t)
 	for _, args := range [][]string{{item}, {item, "-"}, {item, ""}, {"--to", "docs/a.md", item}} {
 		stdout, stderr, code := resolveRun(t, " \n", args...)
 		if code != 2 || stdout != "" {
 			t.Errorf("resolve %v: exit %d, stdout %q, want 2 and nothing", args, code, stdout)
 		}
-		for _, want := range []string{"resolve: a close needs a reason; nothing was written", item, longItem, "usage: director resolve", "--to names where the work went"} {
+		for _, want := range []string{"resolve: a close needs a reason; nothing was written", item + " [risk:escalate] [billing] on line-a: " + longItem, "usage: director resolve", "--to names where the work went"} {
 			if !strings.Contains(stderr, want) {
 				t.Errorf("resolve %v: stderr lacks %q:\n%s", args, want, stderr)
 			}
@@ -126,6 +126,12 @@ func TestResolveFlagPlaces(t *testing.T) {
 		"after the reason":     {[]string{id, "dropped", "--to", f.dec}, "flag --to comes after the reason"},
 		"twice":                {[]string{"--to", f.dec, id, "--to", f.dec, "dropped"}, "--to given twice"},
 		"empty":                {[]string{"--to", "", id, "dropped"}, "--to is empty"},
+		"only spaces":          {[]string{"--to", "  ", id, "dropped"}, "--to is empty"},
+		"a second id":          {[]string{id, f.dec}, "is a second ULID, not a reason"},
+		"a second id, stdin":   {[]string{id, f.dec, "-"}, "is a second ULID, not a reason"},
+		"a dash and words":     {[]string{id, "-", "done"}, "nothing can stand beside it"},
+		"words and a dash":     {[]string{id, "done", "-"}, "nothing can stand beside it"},
+		"too long":             {[]string{id, strings.Repeat("a", event.MaxBodyBytes+1)}, "invalid reason"},
 		"without its value":    {[]string{id, "--to", "-"}, "--to is missing its value"},
 		"no id at all":         {nil, "usage: director resolve"},
 		"only a flag":          {[]string{"--to", f.dec}, "usage: director resolve"},
@@ -156,7 +162,7 @@ func TestCloseReasonCannotForgeAHeader(t *testing.T) {
 	}
 	marker := event.Event{
 		ID: mintID(t), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusClosed,
-		Workstream: "w", Refs: []string{item}, Body: "resolved-to: docs/a.md\u2028lifecycle: active\nfine\nts: never\n\x1b[2Jbody",
+		Workstream: "w", Refs: []string{item}, Body: "resolved-to: docs/a.md\nfine\nts: never\u2028lifecycle: active\n\x1b[2Jbody",
 	}
 	if err := event.NewStore(hub, ws.RepoKey).Append(marker); err != nil {
 		t.Fatal(err)

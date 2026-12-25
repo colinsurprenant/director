@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/colinsurprenant/director/internal/id"
 )
@@ -32,6 +33,8 @@ var (
 	ErrAlreadyResolved = errors.New("target is already closed")
 	// ErrReasonRequired is returned when nothing says why the item ended.
 	ErrReasonRequired = errors.New("a close needs a reason")
+	// ErrInvalidReason is returned for a reason that cannot be stored as one.
+	ErrInvalidReason = errors.New("invalid reason")
 	// ErrInvalidDestination is returned when --to names nothing a reader could
 	// follow from the closed item.
 	ErrInvalidDestination = errors.New("invalid destination")
@@ -198,8 +201,8 @@ const resolvedToPrefix = "resolved-to: "
 // the locked shape (type: open-item, status: closed, refs: [target] — §17) whose
 // body says how the item ended, and returns the marker with the item it closed.
 // Rejections come back as ErrTargetNotFound / ErrAlreadyResolved, then
-// ErrReasonRequired / ErrInvalidDestination, these two with the item, so that the
-// caller can show what was about to be closed. A log that holds an event from a
+// ErrReasonRequired / ErrInvalidReason / ErrInvalidDestination, these with the item,
+// so that the caller can show what was about to be closed. A log that holds an event from a
 // newer director is refused before the target is looked at (*NewerSchemaError):
 // this build cannot tell what the newer events did to the item. As in PrepareEmit,
 // the errors carry no verb prefix: the caller that prints them names the verb once.
@@ -232,7 +235,7 @@ func Resolve(store *Store, workstreamID, target string, p ResolveParams) (marker
 		return Event{}, item, ErrReasonRequired
 	}
 	if strings.HasPrefix(reason, resolvedToPrefix) {
-		return Event{}, item, fmt.Errorf("%w: a reason cannot start with %q, which is how a destination is stored; pass it with --to", ErrInvalidDestination, resolvedToPrefix)
+		return Event{}, item, fmt.Errorf("%w: it starts with %q, which is how a destination is stored; pass that with --to", ErrInvalidReason, resolvedToPrefix)
 	}
 	body := reason
 	if to := strings.TrimSpace(p.To); to != "" {
@@ -240,6 +243,9 @@ func Resolve(store *Store, workstreamID, target string, p ResolveParams) (marker
 			return Event{}, item, err
 		}
 		body = resolvedToPrefix + to + "\n" + reason
+	}
+	if len(body) > MaxBodyBytes {
+		return Event{}, item, fmt.Errorf("%w: with its destination it is %d bytes, exceeds the %d-byte cap", ErrInvalidReason, len(body), MaxBodyBytes)
 	}
 
 	markerID, err := id.New()
@@ -278,7 +284,7 @@ func findOpenItem(events []Event, canonical string) (item Event, open, found boo
 			if refsContain(ev.Refs, canonical) {
 				open = false
 			}
-		} else if ev.ID == canonical {
+		} else if ev.ID == canonical && !found { // the first line of a reused id, as show takes it
 			item, found = ev, true
 		}
 	}
@@ -289,17 +295,18 @@ func findOpenItem(events []Event, canonical string) (item Event, open, found boo
 // an id in canonical form. An id has to name something a reader can follow in
 // this log: a decision (the item was answered or dropped by it) or another
 // open-item that is still open (the item was replaced by it). Anything else is an
-// address, held to promote's rule for one.
+// address, held to destinationProblem.
 func checkDestination(events []Event, target, to string) (string, error) {
 	canonical, err := id.Parse(to)
 	if err != nil {
-		// The start of an id is a legal file name, so it would pass as a path and
-		// lead nowhere. Every ULID minted before the year 3084 starts with 0,
-		// and a word of six letters from the same alphabet (README) does not.
-		if _, err := id.ParsePrefix(to); err == nil && strings.HasPrefix(to, "0") {
-			return "", fmt.Errorf("%w: %q looks like the start of a ULID; pass the whole id", ErrInvalidDestination, to)
+		// A list of ids, a mistyped one or the start of one is a legal file name, so
+		// it would be stored as a path and lead nowhere.
+		for _, piece := range strings.FieldsFunc(to, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) }) {
+			if meantAsID(piece) {
+				return "", fmt.Errorf("%w: %q is not one whole ULID; pass one, copied in full, and name any other in the reason", ErrInvalidDestination, to)
+			}
 		}
-		if problem := addressProblem(to); problem != "" {
+		if problem := destinationProblem(to); problem != "" {
 			return "", fmt.Errorf("%w: %s", ErrInvalidDestination, problem)
 		}
 		return to, nil
@@ -321,14 +328,42 @@ func checkDestination(events []Event, target, to string) (string, error) {
 	return "", fmt.Errorf("%w: this log holds no decision or open-item %s", ErrInvalidDestination, canonical)
 }
 
+// meantAsID reports whether s, which is not a ULID, was probably meant as one: six or
+// more letters and digits and nothing else, the first a 0, as in every ULID minted
+// before the year 3084. A word such as README does not start with 0, and a file name
+// such as 0007-why.md holds more than letters and digits.
+func meantAsID(s string) bool {
+	s = strings.Trim(s, "\"'`.,;:()[]<>")
+	if len(s) < id.MinPrefix || s[0] != '0' {
+		return false
+	}
+	for _, r := range s {
+		if r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// destinationProblem says what keeps to from being one address, or "". It is
+// addressProblem plus one rule: an address holds no space, so a sentence is never
+// taken for one.
+func destinationProblem(to string) string {
+	if strings.IndexFunc(to, func(r rune) bool { return unicode.IsSpace(r) || IsControlRune(r) }) >= 0 {
+		return fmt.Sprintf("%q holds a space or a control character; pass one ULID, URL or repo-relative path, and put the rest in the reason", to)
+	}
+	return addressProblem(to)
+}
+
 // CloseReason splits a close-marker's body into why the item ended and where its
-// work went. The first line is a destination only when it has the prefix and holds
-// an address Resolve would store; any other body is all reason, so one written by
-// hand is shown as text and never as a pointer.
+// work went. The first line is a destination only when it has the prefix and the
+// shape of an address (destinationProblem); any other body is all reason. The shape
+// is all it can check: a marker written by hand can name an id this log does not
+// hold, which Resolve refuses to write.
 func (e Event) CloseReason() (reason, to string) {
 	first, rest, _ := strings.Cut(e.Body, "\n")
 	if addr, ok := strings.CutPrefix(first, resolvedToPrefix); ok {
-		if addr = strings.TrimSpace(addr); addr != "" && addressProblem(addr) == "" {
+		if addr = strings.TrimSpace(addr); addr != "" && destinationProblem(addr) == "" {
 			return strings.TrimSpace(rest), addr
 		}
 	}

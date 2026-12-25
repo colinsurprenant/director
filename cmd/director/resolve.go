@@ -5,8 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/colinsurprenant/director/internal/event"
+	"github.com/colinsurprenant/director/internal/id"
 	"github.com/colinsurprenant/director/internal/render"
 )
 
@@ -64,8 +67,21 @@ func runResolve(args []string) int {
 			return 2
 		}
 	}
-	if toFlag.set && to == "" {
+	if toFlag.set && strings.TrimSpace(to) == "" {
 		failf("resolve: --to is empty; name where the work went, or leave the flag out\n")
+		return 2
+	}
+	// A close cannot be undone, so the two shapes in which an argument would be
+	// stored as a reason nobody wrote are refused: a second id (promote takes
+	// several), and a "-" that is not alone, which would leave stdin unread.
+	if len(rest) > 0 {
+		if _, err := id.Parse(rest[0]); err == nil {
+			failf("resolve: %s is a second ULID, not a reason: resolve closes one item at a time. To say what replaced the item, use --to.\n", rest[0])
+			return 2
+		}
+	}
+	if len(rest) > 1 && slices.Contains(rest, "-") {
+		failf("resolve: `-` reads the reason from stdin, so nothing can stand beside it\n")
 		return 2
 	}
 	reason, code := bodyArg("resolve", rest)
@@ -96,20 +112,28 @@ func runResolve(args []string) int {
 		return 2
 	default:
 		failf("resolve: %v\n", err)
-		// A rejected target or destination is the user's mistake (exit 2), not a
-		// system fault.
-		if errors.Is(err, event.ErrTargetNotFound) || errors.Is(err, event.ErrAlreadyResolved) || errors.Is(err, event.ErrInvalidDestination) {
+		// A rejected target, reason or destination is the user's mistake (exit 2), not
+		// a system fault.
+		if errors.Is(err, event.ErrTargetNotFound) || errors.Is(err, event.ErrAlreadyResolved) ||
+			errors.Is(err, event.ErrInvalidReason) || errors.Is(err, event.ErrInvalidDestination) {
 			return 2
 		}
 		return 1
 	}
 	fmt.Println(marker.ID)
-	fmt.Fprintf(os.Stderr, "closes %s\nThat is every point in it, and there is no reopen: if one is not finished, emit it now as its own open-item.\n", itemInFull(item))
+	fmt.Fprintf(os.Stderr, "closes %s\nThat is every point in it, and there is no reopen: if one is not finished, emit it now as its own open-item, with the tags above.\n", itemInFull(item))
 	return 0
 }
 
-// itemInFull is an open-item on one line with nothing cut: its id, kind, date and
-// whole body.
+// itemInFull is an open-item on one line with nothing cut. Its tags are there
+// because a point that is emitted again needs the same ones, an escalate above all.
 func itemInFull(item event.Event) string {
-	return render.EventLine(item, len(item.Body))
+	tags := ""
+	if item.Risk != "" {
+		tags += " [risk:" + string(item.Risk) + "]"
+	}
+	if item.Area != "" {
+		tags += " [" + item.Area + "]"
+	}
+	return render.NoControl(fmt.Sprintf("%s%s on %s: %s", item.ID, tags, item.Workstream, item.Body))
 }

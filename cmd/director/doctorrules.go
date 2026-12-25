@@ -27,7 +27,7 @@ type codexProbe struct {
 
 var codexProbes = []codexProbe{
 	{"director emit", []string{"director", "emit", "--type", "note", "-"}},
-	{"director resolve", []string{"director", "resolve", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}},
+	{"director resolve", []string{"director", "resolve", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "-"}},
 	{"director promote", []string{"director", "promote", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "--to", "docs/decisions.md"}},
 }
 
