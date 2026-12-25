@@ -138,15 +138,21 @@ type doctorInputs struct {
 	userHome func(name string) (string, bool) // the home directory of the named user; nil expands no `~name` entry
 }
 
+const doctorUsage = `usage: director doctor
+Checks that the install is wired and the hooks will fire, one line per check, each problem
+with its remedy. Exits 1 when something is broken.
+`
+
 // runDoctor is the CLI wrapper: resolve the environment, diagnose, print, and
 // return non-zero when the install is not healthy so it is usable in a script.
 func runDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), doctorUsage) }
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: director doctor")
+		fmt.Fprint(os.Stderr, doctorUsage)
 		return 2
 	}
 
@@ -592,7 +598,7 @@ func opencodeHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	if !present {
 		return check{}, false, false
 	}
-	if msg := opencodePluginShapeFailure(in, data, nil); msg != "" {
+	if msg := opencodePluginShapeFailure(in, data); msg != "" {
 		return check{"opencode hooks", levelFail, msg}, true, true
 	}
 	baked := false
@@ -685,10 +691,10 @@ func runOpenCodeVersion() string {
 // text (a default export at the start of a line, opencodeDefaultExport), not a
 // version pin on Director: the plugin this binary embeds carries that export, so a
 // re-install is the fix and the check passes once it has run.
-// Any inability to tell (no probe, opencode missing or unparsable, an unreadable
-// plugin) skips the check: it adds failures only on positive evidence.
-func opencodePluginShapeFailure(in doctorInputs, plugin []byte, readErr error) string {
-	if in.opencodeVersion == nil || readErr != nil {
+// Any inability to tell (no probe, opencode missing or unparsable) skips the check:
+// it adds failures only on positive evidence.
+func opencodePluginShapeFailure(in doctorInputs, plugin []byte) string {
+	if in.opencodeVersion == nil {
 		return ""
 	}
 	version, major, ok := parseOpenCodeVersion(in.opencodeVersion())

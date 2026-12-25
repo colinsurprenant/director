@@ -12,6 +12,11 @@ import (
 	"github.com/colinsurprenant/director/internal/identity"
 )
 
+const adoptUsage = `usage: director adopt [<dir>]
+Registers the git repository at <dir> (default: the current directory) and writes a CHARTER
+stub to fill in. Running it again keeps an edited CHARTER.
+`
+
 // runAdopt registers an existing repo (§6): derive the stable identity and
 // scaffold a CHARTER stub. That is ALL the CLI does — deterministic, no analysis. The informed pass (CHARTER proposal +
 // triaged open-loop import) is the model-orchestrated /director:adopt command
@@ -19,6 +24,7 @@ import (
 // this. dir defaults to the current directory.
 func runAdopt(args []string) int {
 	fs := flag.NewFlagSet("adopt", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), adoptUsage) }
 
 	// Pull the optional <dir> positional out before flag parsing so a stray flag
 	// in any position (e.g. the removed --scan) fails loudly as unknown instead of
@@ -27,6 +33,11 @@ func runAdopt(args []string) int {
 	seenDir := false
 	flags := make([]string, 0, len(args))
 	for _, a := range args {
+		if a == "" {
+			// An unset shell variable must not adopt the current directory.
+			fmt.Fprintln(os.Stderr, "adopt: empty directory name; leave the argument out for the current directory")
+			return 2
+		}
 		if !strings.HasPrefix(a, "-") {
 			if seenDir {
 				fmt.Fprintf(os.Stderr, "adopt: unexpected argument %q (usage: director adopt [<dir>])\n", a)

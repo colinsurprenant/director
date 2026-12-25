@@ -307,11 +307,10 @@ func escalateTag(r event.Risk) string {
 
 // oneLine collapses a body to a single line so a multi-line note can't break the
 // one-entry-per-line digest grammar that diffs and the byte-identical gate rely on.
+// Every other control character becomes a space too: a terminal escape sequence in a
+// body must not reach the terminal, or the injected block, through a list line.
 func oneLine(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(NoControl(strings.ReplaceAll(s, "\r\n", " ")))
 }
 
 // Per-line digest caps (§15.5), in runes. Sized to context economy, not to the

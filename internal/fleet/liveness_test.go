@@ -327,7 +327,7 @@ func TestLivenessEmptyFleet(t *testing.T) {
 
 // TestLivenessSkipsCorruptRow is M2: one corrupt row (bad JSON or unparseable
 // heartbeat) must be skipped-and-counted, not abort the whole list — a single bad
-// file can never blind the cockpit. The good rows still list; skipped reflects the
+// file can never hide the fleet. The good rows still list; skipped reflects the
 // bad ones.
 func TestLivenessSkipsCorruptRow(t *testing.T) {
 	hub := t.TempDir()
@@ -357,7 +357,7 @@ func TestLivenessSkipsCorruptRow(t *testing.T) {
 
 // TestListFleetPathAsFileErrors: a <hub>/fleet that exists as a regular FILE is
 // a broken surface, not an empty fleet — List must error so the failure can land
-// in health/ instead of silently blinding the cockpit. Pinned as its own test
+// in health/ instead of silently hiding the fleet. Pinned as its own test
 // because the not-exist classification of ReadDir's error differs across
 // platforms (unix ENOTDIR vs Windows ERROR_PATH_NOT_FOUND): only a genuinely
 // absent dir may read as empty.

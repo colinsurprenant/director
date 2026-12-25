@@ -28,7 +28,7 @@
 //   - area: the "[area]" tag of a decision line of the digest.
 //
 // Everything else an event prints is safe: the body goes through oneLine (which
-// turns CR, LF and CRLF into spaces) and headline, the date through dateTag (which
+// turns every control character into a space) and headline, the date through dateTag (which
 // keeps only a validated YYYY-MM-DD), the risk is compared with a constant, and
 // the remaining fields (refs, status, type, addressed_to, promoted_to) are not
 // printed by either view.

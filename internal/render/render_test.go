@@ -760,3 +760,76 @@ func TestDigestNewerSchemaLine(t *testing.T) {
 		t.Errorf("the line must carry the projection's count:\n%s", Digest(more, "widget"))
 	}
 }
+
+// TestListLinesHoldNoControlCharacters: a stored body is free text, and a terminal
+// escape sequence in one must not get through any line that lists it. Each body has a
+// name of its own, so a line that is missing shows.
+func TestListLinesHoldNoControlCharacters(t *testing.T) {
+	const raw = " one\r\ntwo\tthree\x1b[2J\u2028four"
+	const flat = " one two three [2J four"
+	ev := func(n int, kind event.Kind, ws, name string) event.Event {
+		e := event.Event{ID: sid(n), SchemaVersion: event.SchemaVersion, Type: kind, Workstream: ws, Body: name + raw}
+		if kind == event.KindOpenItem {
+			e.Status = event.StatusOpen
+		}
+		return e
+	}
+	events := []event.Event{
+		ev(1, event.KindOpenItem, "w", "item"),
+		ev(2, event.KindDecision, "w", "decision"),
+		ev(3, event.KindHandoff, "w", "handoff"),
+		ev(4, event.KindOpenItem, "x", "related"),
+	}
+	proj := Fold(events)
+	hub := t.TempDir()
+	store := event.NewStore(hub, "k")
+	for _, e := range events {
+		if err := store.Append(e); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	brief, err := BriefProject(hub, "k")
+	if err != nil {
+		t.Fatalf("BriefProject: %v", err)
+	}
+	for view, tc := range map[string]struct {
+		out    string
+		bodies []string
+	}{
+		"digest":           {Digest(proj, "k"), []string{"item", "decision", "handoff", "related"}},
+		"brief":            {brief, []string{"item", "decision", "handoff", "related"}},
+		"open-items":       {OpenItemsFor(proj, "w"), []string{"item"}},
+		"open-items --all": {OpenItemsAll(proj), []string{"item", "related"}},
+		"closeout":         {OpenItemsCloseout(events, proj, "w", "w"), []string{"item", "related"}},
+		"one event's line": {EventLine(events[0], 100), []string{"item"}},
+	} {
+		if strings.ContainsAny(tc.out, "\x1b\t\r\u2028") {
+			t.Errorf("%s passes a control character on: %q", view, tc.out)
+		}
+		for _, name := range tc.bodies {
+			if !strings.Contains(tc.out, name+flat) {
+				t.Errorf("%s lacks the %s's body flattened: %q", view, name, tc.out)
+			}
+		}
+	}
+}
+
+// TestLifecycleErrorsHoldNoControlCharacters: search --json prints these errors, and
+// the id in them comes from a log line nothing validated.
+func TestLifecycleErrorsHoldNoControlCharacters(t *testing.T) {
+	const id = "id\x1b[2J"
+	reused := Projection{Retired: map[string]Retirement{id: {By: sid(1), Verb: VerbPromoted}}}
+	for name, tc := range map[string]struct {
+		proj Projection
+		kind event.Kind
+	}{
+		"unknown kind":       {Projection{}, "odd"},
+		"in no set":          {Projection{}, event.KindNote},
+		"another kind's end": {reused, event.KindNote},
+	} {
+		_, err := LifecycleOf(tc.proj, event.Event{ID: id, Type: tc.kind, Workstream: "w"})
+		if err == nil || strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "id [2J") {
+			t.Errorf("%s: error %q, want one that names the id flattened", name, err)
+		}
+	}
+}

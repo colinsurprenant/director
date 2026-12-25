@@ -111,7 +111,7 @@ const emitGuardReason = "Director emit-guard: this turn looks like it produced a
 // handleStop runs the emit-guard and, ONLY when the stop is actually allowed,
 // marks the fleet row done (bookkeeping). Archival is bound to the allow paths
 // because a blocked stop leaves the session RUNNING: archiving there would drop a
-// still-live session from the cockpit and make the next (real) Stop hit
+// still-live session from its siblings' count and make the next (real) Stop hit
 // row-not-found. Bookkeeping failures degrade gracefully (log + continue); the
 // guard is the only path that can emit a block, and only on a confident detection.
 func handleStop(in Input, out io.Writer, hub string) error {
@@ -165,7 +165,7 @@ func handleStop(in Input, out io.Writer, hub string) error {
 	}
 
 	// Blocking: the session keeps running, so we must NOT archive its fleet row —
-	// the live row stays so the cockpit keeps showing the session and the eventual
+	// the live row stays so siblings keep counting the session and the eventual
 	// allow path does the bookkeeping.
 	if err := writeStopBlock(out, reason); err != nil {
 		return fmt.Errorf("write stop block: %w", err)

@@ -96,5 +96,9 @@ func ParsePrefix(s string) (string, error) {
 			return "", fmt.Errorf("%q is not a ULID character", r)
 		}
 	}
+	// 26 characters of 5 bits are 130 for a 128-bit id, so the first is 0 to 7.
+	if s[0] > '7' {
+		return "", fmt.Errorf("no ULID starts with %q", s[0])
+	}
 	return strings.ToUpper(s), nil
 }

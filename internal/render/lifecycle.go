@@ -75,13 +75,13 @@ func LifecycleOf(proj Projection, ev event.Event) (Lifecycle, error) {
 			live = StateRecorded
 		}
 	default:
-		return Lifecycle{}, fmt.Errorf("render: event %s has type %q, which the fold does not project", ev.ID, ev.Type)
+		return Lifecycle{}, fmt.Errorf("render: event %s has type %q, which the fold does not project", NoControl(ev.ID), ev.Type)
 	}
 	lc := Lifecycle{State: live}
 	if live == "" {
 		r, ok := proj.Retired[ev.ID]
 		if !ok {
-			return Lifecycle{}, fmt.Errorf("render: %s %s is in none of the projection's live sets and has no retirement entry", ev.Type, ev.ID)
+			return Lifecycle{}, fmt.Errorf("render: %s %s is in none of the projection's live sets and has no retirement entry", ev.Type, NoControl(ev.ID))
 		}
 		lc = Lifecycle{State: r.Verb, Retirement: r}
 	}
@@ -89,7 +89,7 @@ func LifecycleOf(proj Projection, ev event.Event) (Lifecycle, error) {
 	// event another kind's verb (an open-item reported superseded). That is
 	// the fold and the log disagreeing, not a label to pass along.
 	if !slices.Contains(vocabulary[ev.Type], lc.State) {
-		return Lifecycle{}, fmt.Errorf("render: %s %s is %q, which is not a lifecycle of that kind (an id reused across kinds?)", ev.Type, ev.ID, lc.State)
+		return Lifecycle{}, fmt.Errorf("render: %s %s is %q, which is not a lifecycle of that kind (an id reused across kinds?)", ev.Type, NoControl(ev.ID), lc.State)
 	}
 	return lc, nil
 }

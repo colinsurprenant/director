@@ -30,11 +30,9 @@ func runRender(args []string) int {
 		fmt.Fprintf(os.Stderr, "render: %v\n", err)
 		return 2
 	}
-	if project != "" {
-		if err := validProjectKey(project); err != nil {
-			fmt.Fprintf(os.Stderr, "render: %v\n", err)
-			return 2
-		}
+	if err := checkProjectFlag(fs, project); err != nil {
+		fmt.Fprintf(os.Stderr, "render: %v\n", err)
+		return 2
 	}
 	// Go's flag package stops at the first positional, so a flag after one
 	// (`render extra --json`) would be silently ignored and the text digest
@@ -122,11 +120,9 @@ func runBrief(args []string) int {
 		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
 		return 2
 	}
-	if project != "" {
-		if err := validProjectKey(project); err != nil {
-			fmt.Fprintf(os.Stderr, "brief: %v\n", err)
-			return 2
-		}
+	if err := checkProjectFlag(fs, project); err != nil {
+		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
+		return 2
 	}
 	// Go's flag package stops at the first positional, so `brief my-repo-key` or
 	// `brief x --project k` would print the whole-hub brief and exit 0.
@@ -265,6 +261,18 @@ func projectTarget(project string) (hub, repoKey string, err error) {
 		return "", "", err
 	}
 	return hub, ws.RepoKey, nil
+}
+
+// checkProjectFlag validates --project when it was given. An empty value (an unset
+// shell variable) is refused rather than read as no flag at all: that would answer
+// for this checkout, or for every project, as if it were the one asked about.
+func checkProjectFlag(fs *flag.FlagSet, project string) error {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "project" })
+	if !given {
+		return nil
+	}
+	return validProjectKey(project)
 }
 
 // validProjectKey rejects a --project value that is not a canonical repo-key.
