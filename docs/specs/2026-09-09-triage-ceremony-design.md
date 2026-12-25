@@ -328,4 +328,4 @@ Added 2026-12-25. `resolve --to` is built on its own, with a reason that every c
 
 - **Work item 6 in [Work breakdown](#work-breakdown)** is done, in another shape on the read side: the fold does not carry the destination, a lookup beside it does. A body that does not start with `resolved-to: ` is no longer ignored on read: it is the reason.
 - **The command examples in [The four dispositions](#the-four-dispositions).** Every `director resolve` there now needs its reason, on stdin or as an argument. DONE says where the work happened.
-- **`--to` in the CLI.** It is checked as described, and the start of a ULID is refused as well, because it would pass as a file name.
+- **`--to` in the CLI.** It is checked as described, and has to look like an address when it is not a whole ULID, because a mistyped id would pass as a file name.

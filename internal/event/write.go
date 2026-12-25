@@ -299,13 +299,6 @@ func findOpenItem(events []Event, canonical string) (item Event, open, found boo
 func checkDestination(events []Event, target, to string) (string, error) {
 	canonical, err := id.Parse(to)
 	if err != nil {
-		// A list of ids, a mistyped one or the start of one is a legal file name, so
-		// it would be stored as a path and lead nowhere.
-		for _, piece := range strings.FieldsFunc(to, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) }) {
-			if meantAsID(piece) {
-				return "", fmt.Errorf("%w: %q is not one whole ULID; pass one, copied in full, and name any other in the reason", ErrInvalidDestination, to)
-			}
-		}
 		if problem := destinationProblem(to); problem != "" {
 			return "", fmt.Errorf("%w: %s", ErrInvalidDestination, problem)
 		}
@@ -328,42 +321,33 @@ func checkDestination(events []Event, target, to string) (string, error) {
 	return "", fmt.Errorf("%w: this log holds no decision or open-item %s", ErrInvalidDestination, canonical)
 }
 
-// meantAsID reports whether s, which is not a ULID, was probably meant as one: six or
-// more letters and digits and nothing else, the first a 0, as in every ULID minted
-// before the year 3084. A word such as README does not start with 0, and a file name
-// such as 0007-why.md holds more than letters and digits.
-func meantAsID(s string) bool {
-	s = strings.Trim(s, "\"'`.,;:()[]<>")
-	if len(s) < id.MinPrefix || s[0] != '0' {
-		return false
-	}
-	for _, r := range s {
-		if r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			return false
-		}
-	}
-	return true
-}
-
-// destinationProblem says what keeps to from being one address, or "". It is
-// addressProblem plus one rule: an address holds no space, so a sentence is never
-// taken for one.
+// destinationProblem says what keeps to, which is not a ULID, from being one address,
+// or "". An address has to look like one: a list of ids, a mistyped id, the start of
+// one or a word would all do as a file name, be stored unchecked and lead nowhere, and
+// no rule can tell every such slip from a name. So it needs a "/", a ":" or an
+// extension, and holds no space, which also keeps a sentence out. The rest is
+// addressProblem.
 func destinationProblem(to string) string {
-	if strings.IndexFunc(to, func(r rune) bool { return unicode.IsSpace(r) || IsControlRune(r) }) >= 0 {
+	ext := strings.LastIndexByte(to, '.')
+	switch {
+	case strings.IndexFunc(to, func(r rune) bool { return unicode.IsSpace(r) || IsControlRune(r) }) >= 0:
 		return fmt.Sprintf("%q holds a space or a control character; pass one ULID, URL or repo-relative path, and put the rest in the reason", to)
+	case !strings.ContainsAny(to, "/:") && (ext < 0 || ext == len(to)-1):
+		return fmt.Sprintf("%q is neither a whole ULID nor an address; copy one id in full, or pass a URL or a repo-relative path (docs/why.md, TODO.md, ./Makefile), and name anything else in the reason", to)
 	}
 	return addressProblem(to)
 }
 
 // CloseReason splits a close-marker's body into why the item ended and where its
 // work went. The first line is a destination only when it has the prefix and the
-// shape of an address (destinationProblem); any other body is all reason. The shape
-// is all it can check: a marker written by hand can name an id this log does not
-// hold, which Resolve refuses to write.
+// shape of an id or of an address (destinationProblem); any other body is all reason.
+// The shape is all it can check: a marker written by hand can name an id this log does
+// not hold, which Resolve refuses to write.
 func (e Event) CloseReason() (reason, to string) {
 	first, rest, _ := strings.Cut(e.Body, "\n")
 	if addr, ok := strings.CutPrefix(first, resolvedToPrefix); ok {
-		if addr = strings.TrimSpace(addr); addr != "" && destinationProblem(addr) == "" {
+		addr = strings.TrimSpace(addr)
+		if _, err := id.Parse(addr); err == nil || destinationProblem(addr) == "" {
 			return strings.TrimSpace(rest), addr
 		}
 	}

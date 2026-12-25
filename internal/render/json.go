@@ -22,8 +22,8 @@ const JSONSchemaVersion = 1
 // latest-wins rule has no ref to follow). They are empty for a live event, and
 // so omitted, which is every record `render --json` lists. PromotedTo is the
 // promote-marker's doc pointer, distinct from a marker's own Event.PromotedTo.
-// Reason and ResolvedTo are what the close of an open-item says about it; a close
-// from before resolve asked for a reason has neither.
+// Reason and ResolvedTo are what the close of an open-item says about it; a
+// close-marker without a body, as resolve wrote them before, has neither.
 type EventState struct {
 	Lifecycle  string      `json:"lifecycle"`
 	RetiredBy  string      `json:"retired_by,omitempty"`

@@ -149,8 +149,10 @@ This appends a close-marker (an `open-item`-typed marker with `status: closed`) 
 reason. Critical:
 
 - **Account for every point.** An item often holds several, and the digest shows only its headline:
-  a close ends all of them, and there is no reopen. Read it in full (`director show <ulid>`), emit
-  each unfinished point as its own open-item first, then close. `resolve` prints the whole item back:
+  a close ends all of them, and there is no reopen. Read it in full (`director show <ulid>`), then emit
+  each unfinished point as its own open-item, with the item's own area, risk and `--workstream`:
+  otherwise it lands on your checkout's workstream and an escalate one stops waiting on the human.
+  Close only once every one of those emits has printed its ULID. `resolve` prints the whole item back:
   if you see a point you missed, emit it right away.
 - **The reason is what a later session has to go on**: done and where (a PR, a commit), or no longer
   wanted and who decided. Without one `resolve` refuses, writes nothing and prints the item.

@@ -19,12 +19,12 @@ So a missing reason makes a wrong close hard to find, and a reason alone does no
 
 1. **A close needs a reason.** `director resolve [--to <where>] <ulid> -` reads it on stdin, as `emit` reads a body (a plain argument works too). Without one, `resolve` refuses, writes nothing, and prints the item in full.
 2. **A close prints the item it closed**, in full on stderr, and says that a point which is not finished has to be emitted as its own open-item now. There is no reopen. This is on every close, not only on the refusal: a session that always passes a reason would otherwise never see it.
-3. **`--to` names where the work went**, when it moved, was replaced or was dropped: the ULID of a decision or of an open open-item in the same log, a URL, or a repo-relative path. A ULID is checked to exist, and a list of them, the start of one or a mistyped one is refused, because each would pass as a file name. A URL or a path is checked for shape only, as `promote --to` is, and holds no space.
+3. **`--to` names where the work went**, when it moved, was replaced or was dropped: the ULID of a decision or of an open open-item in the same log, a URL, or a repo-relative path. A ULID is checked to exist. Anything else has to look like an address, with a `/`, a `:` or an extension and no space, because a list of ids, a mistyped id or a word would otherwise pass as a file name and lead nowhere. Beyond that a URL or a path is checked for shape only, as `promote --to` is.
 4. **The closed item leads to both.** `show` prints the destination on its lifecycle line and the reason under it, `search` finds a closed item by the words of its reason and prints it, and the JSON records carry `reason` and `resolved_to`.
 
 The reason is the close-marker's body, which the event schema has always allowed. With `--to`, the body starts with a line `resolved-to: <where>`. The event schema does not change, and neither does the fold: it still decides only that an item is closed and by which marker. What the marker says is looked up when the item is shown, so nothing in a reason can change what is open.
 
-On read, the first line counts as a destination only when it has that prefix and the shape of an address, and what `show` and `search` print about a closed item is stripped of line breaks and control characters. A body written by hand therefore cannot forge a header line there. It can still name an id the log does not hold: that is checked when `resolve` writes, not on read. `show` on the marker itself prints its body as recorded, as it does for every event.
+On read, the first line counts as a destination only when it has that prefix and the shape of an id or an address, and what `show` and `search` print about a closed item is stripped of line breaks and control characters. A body written by hand therefore cannot forge a header line there. It can still name an id the log does not hold: that is checked when `resolve` writes, not on read. `show` on the marker itself prints its body as recorded, as it does for every event.
 
 ## Alternatives considered
 
@@ -41,7 +41,7 @@ On read, the first line counts as a destination only when it has that prefix and
 - A session on the older protocol text gets one refusal, which shows the form to use. Nothing is lost, and nothing is written.
 - Each close costs one more line to write, and about 170 tokens to read for an item of median length.
 - An older `director` closes the item too. It shows no reason, and v1.25.0's `search` lists a close-marker that has a body as a hit of its own.
-- Closes already in a log have no reason, and `show` says nothing about it.
+- A close written before this holds no reason unless something other than `resolve` gave its marker a body, and `show` says nothing about it.
 - `--to` was designed for the triage ceremony and leaves that build ([its spec](../specs/2026-09-09-triage-ceremony-design.md), work item 6).
 - Two sessions that close one item at the same moment can both succeed, as before. The lower marker stands, so the other one's reason is reachable only by its own id.
 

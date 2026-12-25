@@ -11,7 +11,7 @@ import (
 // decides only THAT an item is closed and by which marker; the words are read from
 // that marker when an item is shown, so nothing in them can change what is open.
 type Closing struct {
-	Reason string // why the item ended; empty on a close from before resolve asked
+	Reason string // why the item ended; empty when the marker has no body
 	To     string // where its work went, when the close names a place
 }
 

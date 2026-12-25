@@ -177,19 +177,24 @@ type searchDoc struct {
 	ev      event.Event
 	closing Closing
 	text    string   // the body, the tags that name something and what a close says, lower case
-	ids     []string // the event's own id, its refs, and for a closed item its close-marker
+	ids     []string // the event's own id, its refs, and for a closed item its close-marker and an id its work went to
 }
 
 func newSearchDoc(ev event.Event, r Retirement, said closings) searchDoc {
 	// The newline keeps a term from matching across two fields.
 	text := strings.Join([]string{ev.Body, ev.Area, ev.Workstream, ev.PromotedTo, ev.AddressedTo}, "\n")
-	c := said.of(ev, r)
-	if c != (Closing{}) {
-		text += "\n" + c.Reason + "\n" + c.To
-	}
 	ids := append([]string{ev.ID}, ev.Refs...)
 	if ev.Type == event.KindOpenItem && r.Verb == VerbClosed {
 		ids = append(ids, r.By)
+	}
+	c := said.of(ev, r)
+	if c.Reason != "" {
+		text += "\n" + c.Reason
+	}
+	if to, err := id.Parse(c.To); err == nil {
+		ids = append(ids, to)
+	} else if c.To != "" {
+		text += "\n" + c.To
 	}
 	return searchDoc{ev: ev, closing: c, text: strings.ToLower(text), ids: ids}
 }

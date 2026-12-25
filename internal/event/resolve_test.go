@@ -75,23 +75,27 @@ func TestResolveDestination(t *testing.T) {
 	l := newResolveLog(t)
 	before := l.count(t)
 	for name, to := range map[string]string{
-		"the item itself":           l.item,
-		"a closed item":             l.closed,
-		"a note":                    l.note,
-		"a handoff":                 l.handoff,
-		"an id not in the log":      "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-		"the start of an id":        l.decision[:10],
-		"an absolute path":          "/Users/me/notes.md",
-		"a home path":               "~/notes.md",
-		"a path out of the repo":    "../other/TODO.md",
-		"an address on two lines":   "docs/a.md\nlifecycle: closed by nobody",
-		"two ids":                   l.decision + "," + l.other,
-		"two ids and a space":       l.decision + ", " + l.other,
-		"an id in quotes":           `"` + l.decision + `"`,
-		"an id and a full stop":     l.decision + ".",
-		"an id with a wrong letter": l.decision[:25] + "U",
-		"an id one letter short":    l.decision[:25],
-		"a sentence":                "the vendor, ask Bob",
+		"the item itself":                l.item,
+		"a closed item":                  l.closed,
+		"a note":                         l.note,
+		"a handoff":                      l.handoff,
+		"an id not in the log":           "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		"the start of an id":             l.decision[:10],
+		"an absolute path":               "/Users/me/notes.md",
+		"a home path":                    "~/notes.md",
+		"a path out of the repo":         "../other/TODO.md",
+		"an address on two lines":        "docs/a.md\nlifecycle: closed by nobody",
+		"two ids":                        l.decision + "," + l.other,
+		"two ids and a space":            l.decision + ", " + l.other,
+		"an id in quotes":                `"` + l.decision + `"`,
+		"an id and a full stop":          l.decision + ".",
+		"an id with a wrong letter":      l.decision[:25] + "U",
+		"an id one letter short":         l.decision[:25],
+		"an id without its first letter": l.decision[1:],
+		"an id with an O for its zero":   "O" + l.decision[1:],
+		"the very start of an id":        l.decision[:5],
+		"a word":                         "README",
+		"a sentence":                     "the vendor, ask Bob",
 	} {
 		_, item, err := Resolve(l.store, testWorkstream, l.item, ResolveParams{Reason: "moved", To: to})
 		if !errors.Is(err, ErrInvalidDestination) {
@@ -117,14 +121,15 @@ func TestResolveDestination(t *testing.T) {
 	}
 
 	for name, c := range map[string]struct{ to, want string }{
-		"a decision":          {l.decision, l.decision},
-		"an id in lower case": {strings.ToLower(l.decision), l.decision},
-		"an open item":        {l.other, l.other},
-		"a URL":               {"https://github.com/o/r/issues/7", "https://github.com/o/r/issues/7"},
-		"a path":              {" BACKLOG.md#parser ", "BACKLOG.md#parser"},
-		"README, all of whose letters are ULID letters": {"README", "README"},
-		"a file whose name starts like an id":           {"0007-why.md", "0007-why.md"},
-		"nothing":                                       {"", ""},
+		"a decision":                          {l.decision, l.decision},
+		"an id in lower case":                 {strings.ToLower(l.decision), l.decision},
+		"an open item":                        {l.other, l.other},
+		"a URL":                               {"https://github.com/o/r/issues/7", "https://github.com/o/r/issues/7"},
+		"a path":                              {" BACKLOG.md#parser ", "BACKLOG.md#parser"},
+		"a file without an extension":         {"./Makefile", "./Makefile"},
+		"a file at the root":                  {"TODO.md", "TODO.md"},
+		"a file whose name starts like an id": {"0007-why.md", "0007-why.md"},
+		"nothing":                             {"", ""},
 	} {
 		l := l
 		ev, err := Emit(l.store, testWorkstream, EmitParams{Type: KindOpenItem, Area: "x", Body: "one more"})
@@ -153,6 +158,8 @@ func TestCloseReasonOfAnyBody(t *testing.T) {
 		{"closed", "closed", ""},
 		{"resolved-to: docs/a.md\nmoved", "moved", "docs/a.md"},
 		{"resolved-to: docs/a.md", "", "docs/a.md"},
+		{"resolved-to: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nmoved", "moved", "01ARZ3NDEKTSV4RRFFQ69G5FAV"},
+		{"resolved-to: nowhere\nmoved", "resolved-to: nowhere\nmoved", ""},
 		{"resolved-to: \nmoved", "resolved-to: \nmoved", ""},
 		{"resolved-to: /etc/passwd\nmoved", "resolved-to: /etc/passwd\nmoved", ""},
 		{"resolved-to: docs/a\x1b[2J.md\nmoved", "resolved-to: docs/a\x1b[2J.md\nmoved", ""},

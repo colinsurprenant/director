@@ -52,6 +52,21 @@ func TestSearchFindsAClosedItemByItsClose(t *testing.T) {
 	}
 }
 
+// A destination that is an id is matched like every other id, by its beginning: its
+// letters are random, and a short word would turn up inside them by chance.
+func TestSearchMatchesADestinationIDByItsBeginning(t *testing.T) {
+	to := "01KQAZWSX0EDCRFVTGBYHNVJMK"
+	events := append(searchLog(),
+		event.Event{ID: sid(20), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "api-main", Body: "rotate the signing key"},
+		event.Event{ID: sid(21), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "api-main", Refs: []string{sid(20)}, Body: "resolved-to: " + to + "\nmoved"},
+	)
+	for word, want := range map[string][]string{to: {sid(20)}, to[:10]: {sid(20)}, "qazw": {}, "crfvtg": {}} {
+		if got := hitIDs(search(events, SearchQuery{}, word)); !slices.Equal(got, want) {
+			t.Errorf("%q: hits %v, want %v", word, got, want)
+		}
+	}
+}
+
 // The fold decides that an item is closed, and by which marker; what the marker
 // says is looked up. An id reused across kinds, or a marker that does not name the
 // item, must not lend one event another's words.

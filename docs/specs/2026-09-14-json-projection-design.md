@@ -106,8 +106,8 @@ stays inside `event`.
 (Amended 2026-12-25.) A closed open-item also carries what its close says about it
 ([ADR 0007](../adr/0007-a-close-says-how-the-item-ended.md)): `reason`, why it ended, and
 `resolved_to`, where its work went, when the close names a place. Both are omitted when
-there is nothing to say, which includes every close written before `resolve` asked for a
-reason. They are new optional fields, so `schema_version` stays 1.
+there is nothing to say, as on a close-marker without a body, which is what `resolve`
+wrote before it asked for a reason. They are new optional fields, so `schema_version` stays 1.
 
 The top-level `schema_version` versions these disposable read envelopes. The nested
 event's `schema_version` continues to version its durable log record. Consumers must
