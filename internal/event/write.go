@@ -209,7 +209,7 @@ const resolvedToPrefix = "resolved-to: "
 func Resolve(store *Store, workstreamID, target string, p ResolveParams) (marker, item Event, err error) {
 	canonical, err := id.Parse(target)
 	if err != nil {
-		return Event{}, Event{}, fmt.Errorf("invalid target id %q: %w", target, err)
+		return Event{}, Event{}, fmt.Errorf("%w: %q is not a whole ULID", ErrTargetNotFound, target)
 	}
 
 	events, err := store.ReadAll()

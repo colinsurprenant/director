@@ -107,7 +107,9 @@ stays inside `event`.
 ([ADR 0007](../adr/0007-a-close-says-how-the-item-ended.md)): `reason`, why it ended, and
 `resolved_to`, where its work went, when the close names a place. Both are omitted when
 there is nothing to say, as on a close-marker without a body, which is what `resolve`
-wrote before it asked for a reason. They are new optional fields, so `schema_version` stays 1.
+wrote before it asked for a reason. They are new optional fields, so `schema_version` stays 1. `show`'s text form prints the
+same two things for such an item, on its `lifecycle:` line and a `reason:` line, so what this
+document says about unchanged text output no longer covers a close that says something.
 
 The top-level `schema_version` versions these disposable read envelopes. The nested
 event's `schema_version` continues to version its durable log record. Consumers must

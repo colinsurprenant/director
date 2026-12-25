@@ -134,6 +134,8 @@ func TestResolveFlagPlaces(t *testing.T) {
 		"words and a dash":     {[]string{id, "done", "-"}, "nothing can stand beside it"},
 		"too long":             {[]string{id, strings.Repeat("a", event.MaxBodyBytes+1)}, "invalid reason"},
 		"without its value":    {[]string{id, "--to", "-"}, "--to is missing its value"},
+		"a malformed id":       {[]string{"not-a-ulid", "dropped"}, "\"not-a-ulid\" is not a whole ULID"},
+		"the start of an id":   {[]string{id[:10], "dropped"}, "is not a whole ULID"},
 		"no id at all":         {nil, "usage: director resolve"},
 		"only a flag":          {[]string{"--to", f.dec}, "usage: director resolve"},
 		"a destination unseen": {[]string{"--to", "01ARZ3NDEKTSV4RRFFQ69G5FAV", id, "dropped"}, "invalid destination: this log holds no decision or open-item"},
