@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -22,6 +23,9 @@ const (
 	stdinWhitespaceRoom = 4096
 	stdinReadLimit      = event.MaxBodyBytes + stdinWhitespaceRoom + 1
 )
+
+// flagShaped matches one argument written like a flag, with or without an =value.
+var flagShaped = regexp.MustCompile(`^(--?[A-Za-z][\w.-]*)(=|$)`)
 
 // runEmit is the model-facing write path: it derives the workstream, builds the
 // event from flags + body, and appends it (§5.3). It prints the new event's ULID
@@ -53,11 +57,10 @@ const (
 //     health log about the event.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
-	var typ, area, risk, to, refs, supersedes, conclude, workstream string
+	var typ, area, risk, refs, supersedes, conclude, workstream string
 	fs.StringVar(&typ, "type", "", "event kind: decision|open-item|handoff|note")
 	fs.StringVar(&area, "area", "", "subsystem/path tag")
 	fs.StringVar(&risk, "risk", "", "low|escalate (decisions and open-items)")
-	fs.StringVar(&to, "to", "", "addressed-to handle (optional)")
 	// The id lists are once-only: the stdlib string flag keeps the LAST value, so a
 	// repeated --conclude would silently drop the first handoff.
 	fs.Var(&onceValue{name: "refs", dst: &refs, list: true}, "refs", "comma-separated ULIDs this event references. On a handoff: the position(s) it replaces, all of one workstream. On a decision or a note it is a link and retires nothing: a decision's refs may not name a decision (see --supersedes), a note's may not name a handoff (see --conclude), and neither may name an id this log does not hold.")
@@ -69,6 +72,13 @@ func runEmit(args []string) int {
 	}
 	if err := flagAsValue(fs, args); err != nil {
 		failf("emit: %v\n", err)
+		return 2
+	}
+	// A flag emit does not have is body text after a positional body, and nothing is
+	// lost. Right after the stdin "-" it is refused: "- --to x" would be stored in place of
+	// the text waiting on stdin.
+	if next := fs.Arg(1); fs.Arg(0) == "-" && flagShaped.MatchString(next) && misplacedFlag(fs, next) == "" {
+		failf("emit: %s after the stdin `-` is not a flag of emit; nothing was written\n", flagShaped.FindStringSubmatch(next)[1])
 		return 2
 	}
 	// Go's flag parsing stops at the first non-flag, so a flag written after the
@@ -167,7 +177,7 @@ func runEmit(args []string) int {
 	// occur, never by reading an error string. The stored refs are --refs followed
 	// by --supersedes or --conclude, as below.
 	kind := event.Kind(typ)
-	params := event.EmitParams{Type: kind, Area: area, Risk: event.Risk(risk), AddressedTo: to, Body: body}
+	params := event.EmitParams{Type: kind, Area: area, Risk: event.Risk(risk), Body: body}
 	probe := params
 	storedRefs := append(append(append([]string(nil), refList...), supersedesList...), concludeList...)
 	probe.Refs = storedRefs

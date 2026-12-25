@@ -94,6 +94,7 @@ const emitProtocol = "## Director protocol\n" +
 	"You coordinate with other sessions only through the LOG (digested below), written only via the `director` CLI, never by editing a log file. Emit in the turn a fact arises: state not written during a turn is lost on compaction. An emit records a fact; it commits you to nothing and needs no approval.\n" +
 	"- a decision you make: `director emit --type decision --area <area> - <<'DIRECTOR_EOF'` + what + why\n" +
 	"- a loop you defer: `director emit --type open-item --area <area> --risk <low|escalate> - <<'DIRECTOR_EOF'` + the loop\n" +
+	"- a message for another session: an open-item emitted from that project's repo; for the human: one with `--risk escalate`. Never a note (no digest shows it) or a handoff body (cut short). Resolving it with a reason answers it\n" +
 	"- each natural boundary of work that will resume: `director emit --type handoff --area <area> --refs <position-ulid[,...]> - <<'DIRECTOR_EOF'` + task · next · hypotheses · dead ends. `--refs` names exactly the position(s) this handoff replaces, each read in full first (`director show`); your next handoff replaces your own previous one. A position you only started from is not replaced: cite its ULID in the body. Only the first handoff of new work omits `--refs`. Starting a task needs no event.\n" +
 	"- `--workstream <name>` puts an event on a named workstream (default: this checkout's). One of several long-running lines in this project? Choose your line's name before your first emit (a short name for what it does) and pass it on every emit: close-out finds a line's items by its name. Continuing another workstream's position repeats that workstream's name.\n" +
 	"- an open-item that ended: read it in full (`director show <ulid>`); emit each unfinished point as its own open-item, with the item's area, risk and `--workstream`; only once those printed their ULIDs, `director resolve <ulid> - <<'DIRECTOR_EOF'` + why: done and where, or dropped and by whom. `--to <ulid|address>` before the `-` names what it moved to, was replaced by or was dropped for. A close ends every point and there is no reopen\n" +
@@ -118,7 +119,7 @@ const emitProtocol = "## Director protocol\n" +
 // agent write the log. %s is the project dir, already
 // shell-quoted (ShellSingleQuote) so a hub path with spaces or an apostrophe
 // survives the shell it is pasted into.
-const codexAddDirNote = "If `director emit` asks for approval, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it may also add elsewhere in the hub is optional, and emit ignores its failure); never add an execpolicy allow rule for director.\n"
+const codexAddDirNote = "If `director emit` asks for approval in this project, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it may also add elsewhere in the hub is optional, and emit ignores its failure); never add an execpolicy allow rule for director.\n"
 
 // ShellSingleQuote returns s as one POSIX shell word: wrapped in single quotes,
 // with each embedded single quote written as close-quote, backslash-quote,

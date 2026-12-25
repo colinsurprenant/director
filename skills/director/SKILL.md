@@ -83,7 +83,7 @@ the body.
 | `decision` | a choice + what it affects (carries `--risk low\|escalate`) | `director emit --type decision --area auth --risk low -` + `Use ULID not UUID for event ids — sortable, matches log fold` |
 | `open-item` | an open loop / follow-up / deferred item — the canonical home for "documented, not dropped" | `director emit --type open-item --area render -` + `Resolve cross-machine ULID tie-break before multi-machine sync` |
 | `handoff` | current task · next action · hypotheses · dead ends (positional snapshot at a boundary) | `director emit --type handoff --area store --refs <the position(s) this replaces> -` + `Done: NDJSON append. Next: wire emit dispatch. Hypothesis: O_APPEND is line-atomic on POSIX. Dead end: fsync-per-line, 30x too slow` |
-| `note` | FYI / context for a parallel or future session; a finished task's outcome (a review verdict, an investigation result) | `director emit --type note --to @next-on-hooks --area hooks -` + `settings.json merge is _managedBy-tagged — don't strip GSD entries` |
+| `note` | context to be read on demand: a finished task's outcome (a review verdict, an investigation result), evidence behind a decision. No digest shows it, so it is not a message (see below) | `director emit --type note --area hooks -` + `Reviewed PR #41: no blocking findings, verdict on the PR` |
 
 Three reserved meanings, all load-bearing:
 
@@ -107,6 +107,27 @@ Routing rule: an **open loop you carry forward** → an `open-item` event (its o
 **Durable structured knowledge** (intent, architecture, a decision's full rationale) → the living
 docs (CHARTER, README, ADRs), with the `decision`/`open-item` body holding a short pointer, not
 the full content.
+
+### A message for another session is an open-item
+
+The digest a session starts from shows no `note` at all, and only the first 500 characters of a handoff.
+So when something must reach someone, write an `open-item`:
+
+- **For another session**: an open-item in that session's project. An emit lands in the log of the repo
+  it is run from, so for another project run it from a checkout of that repo, without your own line's
+  `--workstream`, and check the project in the routing line it prints.
+- **For the human**: an open-item with `--risk escalate` (next section). A question or an approval left
+  only in a handoff body or a note does not reach them.
+
+Say who it is for and what you need first: the digest cuts an open-item at 300 characters or fewer. The
+item stays in every digest of that project until someone resolves it. That is the cost, so keep `note` for
+what can wait until someone goes looking for it.
+
+A session gets the digest when it starts and after a compaction: one that is already running does not see
+the item before that, so do not wait for a reply, and take what is urgent to the human. Resolving the item
+with a reason is the answer back. A resolved item leaves the digest, so if you need the answer, keep the
+item's ULID and project in your handoff and read it with `director show <ulid>`, or from another repo
+`director show --project <repo-key> <ulid>`.
 
 ### "Stuck, needs a human" — there is no `blocker` kind
 

@@ -146,6 +146,8 @@ ts: <iso, display-only>
 - **Open-items** (open loops / follow-ups / deferred — the canonical home for "documented, not dropped", §17) carry a stable id; closing is a new marker entry (`type: open-item, status: closed, refs: [<id>]`). The renderer flags orphan/double closes. The `risk: escalate` subset is the "needs a human" signal that feeds the cockpit's Needs-you band (§15.6) — this absorbs the earlier `blocker` kind.
 - **Cross-session messages** are just `addressed-to` log lines — no separate inbox in v1.
 
+  > **Amended 2026-12-25.** `emit --to`, which set `addressed-to`, is removed: no event of 11,455 in 28 real logs used it, and no digest showed who an event was addressed to. A message another session must see is an `open-item` in that session's project, one for the human is an `open-item` with `risk: escalate`, and resolving it with a reason is the answer back. The stored field stays readable.
+
 ### 5.3 The `director` CLI (the write path + render)
 
 Single tiny tool; the **only** sanctioned writer of log/fleet surfaces.

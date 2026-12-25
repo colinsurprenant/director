@@ -82,12 +82,11 @@ func (e *NewerSchemaError) Is(target error) bool { return target == ErrNewerSche
 // version, workstream, timestamp, and (for open-items) the initial open status
 // are stamped by Emit, not the caller.
 type EmitParams struct {
-	Type        Kind
-	Area        string
-	Risk        Risk
-	AddressedTo string
-	Refs        []string
-	Body        string
+	Type Kind
+	Area string
+	Risk Risk
+	Refs []string
+	Body string
 }
 
 // Emit mints a ULID, builds the event from p, validates it, and appends it. It
@@ -132,7 +131,6 @@ func newEmitEvent(newID, workstreamID string, p EmitParams) Event {
 		Workstream:    workstreamID,
 		Area:          p.Area,
 		Risk:          p.Risk,
-		AddressedTo:   p.AddressedTo,
 		Refs:          p.Refs,
 		TS:            time.Now().UTC().Format(time.RFC3339),
 		Body:          p.Body,
