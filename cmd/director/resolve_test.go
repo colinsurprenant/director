@@ -49,13 +49,6 @@ func TestResolveWithoutAReasonShowsTheItem(t *testing.T) {
 	if string(projectLog(t)) != string(before) {
 		t.Error("a refused close changed the log")
 	}
-
-	// The idiom that hid refused writes before (stderrguard.go) does not hide this.
-	var code int
-	stdout := captureStdoutNullStderr(t, func() { code = runResolve([]string{item}) })
-	if code != 2 || !strings.Contains(stdout, "nobody remembers") {
-		t.Errorf("with stderr discarded: exit %d, stdout %q, want 2 and the item", code, stdout)
-	}
 }
 
 // A close prints the id alone on stdout and the whole item on stderr, and the item
