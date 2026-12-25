@@ -15,8 +15,8 @@ type Closing struct {
 	To     string // where its work went, when the close names a place
 }
 
-// closings maps the id of every close-marker that says something to what it says.
-// Of two markers that share an id, a pathological log, the first in it stands.
+// closings maps the id of every close-marker to what it says. Of two markers that
+// share an id, a pathological log, the first in it stands, as it does for show.
 type closings map[string]closingMarker
 
 type closingMarker struct {
@@ -27,7 +27,7 @@ type closingMarker struct {
 func closingsOf(events []event.Event) closings {
 	m := make(closings)
 	for _, ev := range events {
-		if !isCloseMarker(ev) || ev.Body == "" {
+		if !isCloseMarker(ev) {
 			continue
 		}
 		if _, seen := m[ev.ID]; !seen {

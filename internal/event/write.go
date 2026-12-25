@@ -237,6 +237,11 @@ func Resolve(store *Store, workstreamID, target string, p ResolveParams) (marker
 	if strings.HasPrefix(reason, resolvedToPrefix) {
 		return Event{}, item, fmt.Errorf("%w: it starts with %q, which is how a destination is stored; pass that with --to", ErrInvalidReason, resolvedToPrefix)
 	}
+	// An id alone does not say why, and the likeliest way to get one here is a second
+	// id meant as a second item to close.
+	if _, err := id.Parse(reason); err == nil {
+		return Event{}, item, fmt.Errorf("%w: %s is only a ULID; say why the item ended, and name what replaced it with --to (a close takes one item at a time)", ErrInvalidReason, reason)
+	}
 	body := reason
 	if to := strings.TrimSpace(p.To); to != "" {
 		if to, err = checkDestination(events, canonical, to); err != nil {

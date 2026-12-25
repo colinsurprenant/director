@@ -91,6 +91,12 @@ func TestClosingOf(t *testing.T) {
 		}
 	}
 
+	// Two markers share an id: the first stands, even when only the second speaks.
+	reused := append(searchLog(), event.Event{ID: sid(12), Type: event.KindOpenItem, Status: event.StatusClosed, Workstream: "api-main", Refs: []string{sid(4)}, Body: "a later line"})
+	if got := ClosingOf(Fold(reused), reused, byID[sid(4)]); got != (Closing{}) {
+		t.Errorf("a reused marker id lent a closing from its second line: %+v", got)
+	}
+
 	decision := event.Event{ID: sid(20), Type: event.KindDecision}
 	if got := closingsOf(events).of(decision, proj.Retired[sid(20)]); got != (Closing{}) {
 		t.Errorf("a decision that shares the id of a closed item got its closing: %+v", got)

@@ -40,7 +40,7 @@ func TestResolveWithoutAReasonShowsTheItem(t *testing.T) {
 		if code != 2 || stdout != "" {
 			t.Errorf("resolve %v: exit %d, stdout %q, want 2 and nothing", args, code, stdout)
 		}
-		for _, want := range []string{"resolve: a close needs a reason; nothing was written", item + " [risk:escalate] [billing] on line-a: " + longItem, "usage: director resolve", "--to names where the work went"} {
+		for _, want := range []string{"resolve: a close needs a reason; nothing was written", item + " [risk:escalate] [billing] on line-a: " + longItem, "there is no reopen, so first emit each point that is not finished", "--workstream shown here", "usage: director resolve", "--to names where the work went"} {
 			if !strings.Contains(stderr, want) {
 				t.Errorf("resolve %v: stderr lacks %q:\n%s", args, want, stderr)
 			}
@@ -69,7 +69,7 @@ func TestResolveSaysHowTheItemEnded(t *testing.T) {
 	if code != 0 || marker == "" || strings.ContainsAny(marker, " \n") {
 		t.Fatalf("resolve: exit %d, stdout %q, stderr %q, want 0 and a bare id", code, stdout, stderr)
 	}
-	for _, want := range []string{"closes " + item, longItem, "there is no reopen"} {
+	for _, want := range []string{"closes " + item, longItem, "there is no reopen: now emit each point that is not finished", "--workstream shown here"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("the echo lacks %q:\n%s", want, stderr)
 		}
@@ -127,7 +127,8 @@ func TestResolveFlagPlaces(t *testing.T) {
 		"twice":                {[]string{"--to", f.dec, id, "--to", f.dec, "dropped"}, "--to given twice"},
 		"empty":                {[]string{"--to", "", id, "dropped"}, "--to is empty"},
 		"only spaces":          {[]string{"--to", "  ", id, "dropped"}, "--to is empty"},
-		"a second id":          {[]string{id, f.dec}, "is a second ULID, not a reason"},
+		"a second id":          {[]string{id, f.dec}, "is only a ULID; say why the item ended"},
+		"a second id, spaces":  {[]string{id, " " + f.dec + " "}, "is only a ULID; say why the item ended"},
 		"a second id, stdin":   {[]string{id, f.dec, "-"}, "is a second ULID, not a reason"},
 		"a dash and words":     {[]string{id, "-", "done"}, "nothing can stand beside it"},
 		"words and a dash":     {[]string{id, "done", "-"}, "nothing can stand beside it"},

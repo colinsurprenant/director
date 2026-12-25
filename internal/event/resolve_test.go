@@ -109,6 +109,7 @@ func TestResolveDestination(t *testing.T) {
 	// destination counts against the room a reason has.
 	for name, p := range map[string]ResolveParams{
 		"in the stored form of a destination": {Reason: "resolved-to: /etc/passwd"},
+		"only an id, in lower case":           {Reason: strings.ToLower(l.decision)},
 		"too long":                            {Reason: strings.Repeat("a", MaxBodyBytes+1)},
 		"too long with its destination":       {Reason: strings.Repeat("a", MaxBodyBytes), To: "docs/a.md"},
 	} {

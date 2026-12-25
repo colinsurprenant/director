@@ -22,6 +22,10 @@ wanted, and who decided. --to names where the work went when it moved, was repla
 was dropped: the ULID of a decision or of an open open-item, a URL, or a repo path.
 `
 
+// refile is what both answers ask for. The workstream is in it because an emit
+// without one lands on the checkout's own, where the item's close-out does not look.
+const refile = "emit each point that is not finished as its own open-item, with the area, risk and --workstream shown here"
+
 // runResolve closes an open-item by appending a close-marker that says how it ended
 // (§5.3, §17, docs/adr/0007). The target must be a ULID the CLI previously surfaced:
 // Resolve rejects invented, non-open-item, and already-closed targets (§15.6). It
@@ -72,10 +76,11 @@ func runResolve(args []string) int {
 		return 2
 	}
 	// A close cannot be undone, so the two shapes in which an argument would be
-	// stored as a reason nobody wrote are refused: a second id (promote takes
-	// several), and a "-" that is not alone, which would leave stdin unread.
-	if len(rest) > 0 {
-		if _, err := id.Parse(rest[0]); err == nil {
+	// stored as a reason nobody wrote are refused: a second id with something after
+	// it (promote takes several ids; event.Resolve refuses one that is alone), and a
+	// "-" that is not alone, which would leave stdin unread.
+	if len(rest) > 1 {
+		if _, err := id.Parse(strings.TrimSpace(rest[0])); err == nil {
 			failf("resolve: %s is a second ULID, not a reason: resolve closes one item at a time. To say what replaced the item, use --to.\n", rest[0])
 			return 2
 		}
@@ -108,7 +113,7 @@ func runResolve(args []string) int {
 		failf("resolve: %s\n", newerSchemaRefusal(n))
 		return 1
 	case errors.Is(err, event.ErrReasonRequired):
-		failf("resolve: %v; nothing was written. Read the item, then close it with one:\n%s\n%s%s", err, itemInFull(item), resolveUsage, resolveHelp)
+		failf("resolve: %v; nothing was written. This is the item in full. A close ends every point in it and there is no reopen, so first %s.\n%s\n%s%s", err, refile, itemInFull(item), resolveUsage, resolveHelp)
 		return 2
 	default:
 		failf("resolve: %v\n", err)
@@ -121,12 +126,13 @@ func runResolve(args []string) int {
 		return 1
 	}
 	fmt.Println(marker.ID)
-	fmt.Fprintf(os.Stderr, "closes %s\nThat is every point in it, and there is no reopen: if one is not finished, emit it now as its own open-item, with the tags above.\n", itemInFull(item))
+	fmt.Fprintf(os.Stderr, "closes %s\nThat is every point in it, and there is no reopen: now %s.\n", itemInFull(item), refile)
 	return 0
 }
 
 // itemInFull is an open-item on one line with nothing cut. Its tags are there
-// because a point that is emitted again needs the same ones, an escalate above all.
+// because a point that is emitted again needs the same ones (refile), an escalate
+// above all.
 func itemInFull(item event.Event) string {
 	tags := ""
 	if item.Risk != "" {
