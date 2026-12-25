@@ -95,6 +95,41 @@ func TestEmitRefusesAFlagValueThatIsAFlag(t *testing.T) {
 		}
 	})
 
+	// Whatever put the words there, storing them would drop the text on stdin.
+	t.Run("words before the stdin dash", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--area", "--to", "alice", "-"},
+			{"--workstream", "--to", "alice", "-"},
+			{"--area", "--bogus", "alice", "-"},
+			{"some", "words", "-"},
+			{"-", "-"},
+		} {
+			r, w := mustPipe(t)
+			if _, err := w.WriteString("the real body\n"); err != nil {
+				t.Fatal(err)
+			}
+			w.Close()
+			orig := os.Stdin
+			os.Stdin = r
+			code, stderr := emitRefused(t, append([]string{"--type", "note"}, args...)...)
+			os.Stdin = orig
+			rest, err := io.ReadAll(r)
+			if code != 2 || !strings.Contains(stderr, "stands before the stdin `-`") || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("emit %q: exit %d stderr %q, want exit 2 and one line", args, code, stderr)
+			}
+			if err != nil || string(rest) != "the real body\n" {
+				t.Errorf("emit %q: stdin after the refusal = %q (%v), want it untouched", args, rest, err)
+			}
+		}
+		// A dash inside a positional body is text.
+		id, _ := emitCapture(t, "--type", "note", "one", "-", "two")
+		for _, e := range readLog(t) {
+			if e.ID == id && e.Body != "one - two" {
+				t.Errorf("stored body %q, want the dash kept", e.Body)
+			}
+		}
+	})
+
 	t.Run("every string flag refuses every flag of emit and every bare value", func(t *testing.T) {
 		var values []string
 		for _, f := range emitStringFlags {

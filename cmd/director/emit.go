@@ -81,6 +81,13 @@ func runEmit(args []string) int {
 		failf("emit: %s after the stdin `-` is not a flag of emit; nothing was written\n", flagShaped.FindStringSubmatch(next)[1])
 		return 2
 	}
+	// Words before a final "-" are not a body either: the "-" says the text is on
+	// stdin. They get there when a flag's value is empty and unquoted, as in
+	// `--area $A --to x -`: --area takes "--to", and "x -" would be stored.
+	if n := fs.NArg(); n > 1 && fs.Arg(n-1) == "-" {
+		failf("emit: %q stands before the stdin `-`, so nothing was written: the body is on stdin or in the arguments, not both (an empty flag value shifts the words after it)\n", strings.Join(fs.Args()[:n-1], " "))
+		return 2
+	}
 	// Go's flag parsing stops at the first non-flag, so a flag written after the
 	// body ("emit --type note - --conclude H") lands in fs.Args() and would be
 	// swallowed into the body (or, after a "-", leave stdin unread), with exit 0

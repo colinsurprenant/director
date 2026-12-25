@@ -529,8 +529,8 @@ Three meanings are reserved, and each acts on exactly what it names and nothing 
   name a decision, or an id this log does not hold, so one that still holds is cited by ULID in the body.
 
 A handoff without `--refs` is a **root**: a new position that retires nothing, beside whatever is already
-live. Flags go before the body: `emit` refuses its own flags placed after it, and anything
-written like a flag right after the `-` (anything else there becomes body text), and refuses `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
+live. Flags go before the body: `emit` refuses its own flags placed after it, anything
+written like a flag right after the `-`, and words before a final `-` (anything else there becomes body text). It also refuses `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
 (empty, for example from an unset shell variable) is refused on every event type, exit 2 and nothing
 written, with `emit: --refs needs at least one ULID`. A write whose effect depends
 on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs` or `--supersedes`) is
