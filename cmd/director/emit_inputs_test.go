@@ -18,7 +18,7 @@ import (
 // exits 1.
 
 // emitStringFlags are the flags of `emit`; each takes a value.
-var emitStringFlags = []string{"type", "area", "risk", "to", "refs", "conclude", "workstream"}
+var emitStringFlags = []string{"type", "area", "risk", "refs", "conclude", "workstream"}
 
 // notFlagValues are the values every string flag refuses besides its command's
 // own flags: the bare dashes and the help spellings.
@@ -66,6 +66,53 @@ func TestEmitRefusesAFlagValueThatIsAFlag(t *testing.T) {
 		}
 	})
 
+	// A "-" says the text is on stdin, so whatever stands beside it is a mistake, and
+	// storing it would drop that text with exit 0.
+	t.Run("anything beside the stdin dash", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-", "--to", "x"}, // a flag of resolve and promote
+			{"-", "--to=x"},
+			{"-", "--work_stream", "x"},
+			{"-", "--_to", "x"},
+			{"-", "--"},
+			{"-", "-"},
+			{"-", ""},
+			{"-", "foo"},
+			{"one", "-", "two"},
+			{"some", "words", "-"},
+			{"--area", "--to", "alice", "-"}, // `--area $A --to alice -` with A empty
+			{"--area", "--to", "alice", "-", ""},
+			{"--workstream", "--to", "alice", "-"},
+			{"--area", "--bogus", "alice", "-"},
+		} {
+			r, w := mustPipe(t)
+			if _, err := w.WriteString("the real body\n"); err != nil {
+				t.Fatal(err)
+			}
+			w.Close()
+			orig := os.Stdin
+			os.Stdin = r
+			code, stderr := emitRefused(t, append([]string{"--type", "note"}, args...)...)
+			os.Stdin = orig
+			rest, err := io.ReadAll(r)
+			if code != 2 || !strings.HasPrefix(stderr, "emit: `-` reads the text from stdin, so nothing can stand beside it; nothing was written.") || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("emit %q: exit %d stderr %q, want exit 2 and one line", args, code, stderr)
+			}
+			if err != nil || string(rest) != "the real body\n" {
+				t.Errorf("emit %q: stdin after the refusal = %q (%v), want it untouched", args, rest, err)
+			}
+		}
+		// Quoted, a text with a dash inside is one argument.
+		for _, text := range []string{"one - two", "some words -"} {
+			id, _ := emitCapture(t, "--type", "note", text)
+			for _, e := range readLog(t) {
+				if e.ID == id && e.Body != text {
+					t.Errorf("stored body %q, want %q", e.Body, text)
+				}
+			}
+		}
+	})
+
 	t.Run("every string flag refuses every flag of emit and every bare value", func(t *testing.T) {
 		var values []string
 		for _, f := range emitStringFlags {
@@ -102,10 +149,10 @@ func TestEmitRefusesAFlagValueThatIsAFlag(t *testing.T) {
 				t.Errorf("--workstream %q stored the event on %q", name, got)
 			}
 		}
-		id, _ := emitCapture(t, "--type", "note", "--area", "-x", "--to", "-someone", "a note with dashed tags")
+		id, _ := emitCapture(t, "--type", "note", "--area", "-x", "a note with a dashed tag")
 		for _, e := range readLog(t) {
-			if e.ID == id && (e.Area != "-x" || e.AddressedTo != "-someone") {
-				t.Errorf("stored area %q and to %q, want the dashed values kept", e.Area, e.AddressedTo)
+			if e.ID == id && e.Area != "-x" {
+				t.Errorf("stored area %q, want the dashed value kept", e.Area)
 			}
 		}
 	})
@@ -343,7 +390,7 @@ func TestFlagAsValueChecksEveryOccurrence(t *testing.T) {
 			{"--type", "note", "--area=--risk", "a body"},
 			{"--type", "note", "--area=--", "a body"},
 			{"--type", "note", "--area", "--", "a body"},
-			{"--type", "note", "--to", "x", "--area", "--help", "--to", "y", "a body"},
+			{"--type", "note", "--risk", "x", "--area", "--help", "--risk", "y", "a body"},
 		} {
 			code, stderr := emitRefused(t, args...)
 			if code != 2 || !strings.HasPrefix(stderr, "emit: --area is missing its value") || strings.Count(stderr, "\n") != 1 {

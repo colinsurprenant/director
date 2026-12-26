@@ -54,7 +54,7 @@ const (
 	KindDecision Kind = "decision"  // a choice + what it affects
 	KindOpenItem Kind = "open-item" // open loop / follow-up / deferred (open→closed)
 	KindHandoff  Kind = "handoff"   // current task · next action · hypotheses · dead ends
-	KindNote     Kind = "note"      // FYI / context for a parallel or future session; a finished task's outcome
+	KindNote     Kind = "note"      // context to be read on demand; a finished task's outcome
 )
 
 // Risk tags decisions and marks the "needs a human" subset of open-items (§17).
@@ -88,8 +88,8 @@ type Event struct {
 	Area          string   `json:"area,omitempty"`
 	Risk          Risk     `json:"risk,omitempty"`
 	Status        Status   `json:"status,omitempty"`
-	AddressedTo   string   `json:"addressed_to,omitempty"`
-	PromotedTo    string   `json:"promoted_to,omitempty"` // promote-markers only: the doc the rationale moved into
+	AddressedTo   string   `json:"addressed_to,omitempty"` // no writer sets it any more; kept so a line that has it still reads
+	PromotedTo    string   `json:"promoted_to,omitempty"`  // promote-markers only: the doc the rationale moved into
 	Refs          []string `json:"refs,omitempty"`
 	TS            string   `json:"ts,omitempty"` // display-only; ULID is the ordering key (§10)
 	Body          string   `json:"body,omitempty"`

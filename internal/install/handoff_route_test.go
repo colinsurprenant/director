@@ -129,6 +129,8 @@ func TestHandoffCeremonySurvivesEveryHarness(t *testing.T) {
 				"line named before any emit":         "**Name the line first.** Before you emit anything",
 				"every emit carries the name":        "goes on EVERY emit below as `--workstream <name>`",
 				"items land on the default":          "An item emitted without it lands on the checkout default",
+				"what waits for me is an escalate":   "its own open-item with `--risk escalate`, which the next session's banner counts",
+				"a message is never a note":          "an open-item in that session's project (an emit lands in the log of the repo it is run from; leave out this line's `--workstream` there), never a note",
 				"handoff template names its flags":   "director emit --type handoff --area <area> [--workstream <name>] [--refs <position-ulid[,...]>] -",
 				"refs name exactly what is replaced": "`--refs` names exactly the position(s) this handoff replaces",
 				"a root retires nothing":             "A root retires nothing: every other session's position stays live.",

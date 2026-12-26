@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -53,11 +54,10 @@ const (
 //     health log about the event.
 func runEmit(args []string) int {
 	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
-	var typ, area, risk, to, refs, supersedes, conclude, workstream string
+	var typ, area, risk, refs, supersedes, conclude, workstream string
 	fs.StringVar(&typ, "type", "", "event kind: decision|open-item|handoff|note")
 	fs.StringVar(&area, "area", "", "subsystem/path tag")
 	fs.StringVar(&risk, "risk", "", "low|escalate (decisions and open-items)")
-	fs.StringVar(&to, "to", "", "addressed-to handle (optional)")
 	// The id lists are once-only: the stdlib string flag keeps the LAST value, so a
 	// repeated --conclude would silently drop the first handoff.
 	fs.Var(&onceValue{name: "refs", dst: &refs, list: true}, "refs", "comma-separated ULIDs this event references. On a handoff: the position(s) it replaces, all of one workstream. On a decision or a note it is a link and retires nothing: a decision's refs may not name a decision (see --supersedes), a note's may not name a handoff (see --conclude), and neither may name an id this log does not hold.")
@@ -74,7 +74,8 @@ func runEmit(args []string) int {
 	// Go's flag parsing stops at the first non-flag, so a flag written after the
 	// body ("emit --type note - --conclude H") lands in fs.Args() and would be
 	// swallowed into the body (or, after a "-", leave stdin unread), with exit 0
-	// and the flag's effect silently lost. Only a token that IS one of this
+	// and the flag's effect silently lost (bodyArg refuses what else stands beside a
+	// "-"). Only a token that IS one of this
 	// FlagSet's flags is refused: a quoted body that merely contains "--refs" is
 	// one token and passes.
 	for _, tok := range fs.Args() {
@@ -167,7 +168,7 @@ func runEmit(args []string) int {
 	// occur, never by reading an error string. The stored refs are --refs followed
 	// by --supersedes or --conclude, as below.
 	kind := event.Kind(typ)
-	params := event.EmitParams{Type: kind, Area: area, Risk: event.Risk(risk), AddressedTo: to, Body: body}
+	params := event.EmitParams{Type: kind, Area: area, Risk: event.Risk(risk), Body: body}
 	probe := params
 	storedRefs := append(append(append([]string(nil), refList...), supersedesList...), concludeList...)
 	probe.Refs = storedRefs
@@ -325,12 +326,17 @@ func runEmit(args []string) int {
 // spaces, or stdin when the only one is "-". It is trimmed, and empty when there is
 // none. A failure is reported under the verb's name and comes back as the exit code.
 func bodyArg(verb string, pos []string) (body string, code int) {
+	// Whatever stands beside a "-" would be stored and the text on stdin dropped, with
+	// exit 0. It gets there by a mistyped or removed flag, or by an empty unquoted flag
+	// value, which shifts the words after it, so what it looks like says nothing.
+	if len(pos) > 1 && slices.Contains(pos, "-") {
+		failf("%s: `-` reads the text from stdin, so nothing can stand beside it; nothing was written. Take it out, or put the whole text on stdin. A flag with an empty value shifts the words after it, which can leave one there.\n", verb)
+		return "", 2
+	}
 	if len(pos) != 1 || pos[0] != "-" {
 		return strings.TrimSpace(strings.Join(pos, " ")), 0
 	}
-	// A lone "-" is the reserved stdin sentinel, matched structurally so
-	// "- foo" stays a literal positional body. Stdin is the protocol's
-	// transport: a quoted heredoc reaches here verbatim, where a
+	// Stdin is the protocol's transport: a quoted heredoc reaches here verbatim, where a
 	// double-quoted argument has already had $VAR, backticks and $( )
 	// expanded by the shell. The cap is judged on the trimmed body,
 	// exactly as the positional path is, so a heredoc's trailing newline

@@ -268,15 +268,15 @@ func TestRunEmitBodyFromStdin(t *testing.T) {
 	os.Stdin = r
 	emitCapture(t, "--type", "note", "--area", "x", "-")
 
-	// The sentinel is a lone "-": "- foo" is a literal positional body, and
-	// stdin is left unread.
+	// After a "--", which ends the flags, "- foo" as one argument is a literal body,
+	// and stdin is left unread.
 	r, w = mustPipe(t)
 	if _, err := w.WriteString("stdin must be ignored\n"); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
 	os.Stdin = r
-	id2, _ := emitCapture(t, "--type", "note", "--area", "x", "-", "foo")
+	id2, _ := emitCapture(t, "--type", "note", "--area", "x", "--", "- foo")
 	os.Stdin = orig
 	shown, _ = captureStreams(t, func() { runShow([]string{id2}) })
 	if !strings.Contains(shown, "- foo") || strings.Contains(shown, "stdin must be ignored") {

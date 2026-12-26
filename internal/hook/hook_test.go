@@ -333,6 +333,10 @@ func TestSessionStartInjectsGroundTruth(t *testing.T) {
 		"several facts are parallel emits":                   "several facts as parallel emits in one message",
 		"last-call fallback":                                 "emit anyway as the turn's last call",
 		"never beside a checkout-removing call":              "Never run it beside a call that removes the checkout or ends the session",
+		"a message to a session is an open-item there":       "a message for another session: an open-item emitted from that project's repo",
+		"a message to the human is an escalate open-item":    "for the human: one with `--risk escalate`",
+		"a note or a handoff body is not a message":          "Never a note (no digest shows it) or a handoff body (cut short)",
+		"resolving a message answers it":                     "Resolving it with a reason answers it",
 		"handoff at each natural boundary":                   "each natural boundary of work that will resume",
 		"starting a task needs no event":                     "Starting a task needs no event",
 		"a close says why":                                   "`director resolve <ulid> - <<'DIRECTOR_EOF'` + why: done and where, or dropped and by whom",
@@ -2121,15 +2125,15 @@ func TestSessionStartBudgetShortensOpenItemsBeforeCollapsingBand(t *testing.T) {
 	ws := mustResolve(t, repo)
 
 	store := event.NewStore(hub, ws.RepoKey)
-	// 21 open-items × ~332 units ≈ 7K units of open-set on top of ~4.4K of
+	// 18 open-items × ~332 units ≈ 6K units of open-set on top of ~5K of
 	// fixed blocks and the 3-line unseen band: over the 10,000-unit budget at
-	// rung 1 (12,106 measured), under it once the headlines shorten at rung 2
-	// (9,397 measured, 603 units of headroom). The payload
+	// rung 1 (11,759 measured), under it once the headlines shorten at rung 2
+	// (9,437 measured, 563 units of headroom). The payload
 	// moves ~1 unit per TMPDIR character (measured with a 49-character macOS
 	// TMPDIR).
 	openBody := strings.Repeat("open loop ", 29) // 290 chars: whole at the normal cap, cut at the compact one
 	var ids []string
-	for i := 0; i < 21; i++ {
+	for i := 0; i < 18; i++ {
 		ev, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindOpenItem, Area: "sync", Body: openBody})
 		if err != nil {
 			t.Fatalf("seed open-item %d: %v", i, err)
@@ -2214,17 +2218,17 @@ func TestSessionStartBudgetCollapsesUnseenBandOnLastRung(t *testing.T) {
 	if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindHandoff, Area: "hooks", Body: handoffBody}); err != nil {
 		t.Fatalf("seed handoff: %v", err)
 	}
-	// 21 open-items × ~332 units ≈ 7K units of open-set on top of ~5K of
+	// 18 open-items × ~332 units ≈ 6K units of open-set on top of ~5.5K of
 	// fixed blocks and the handoff, plus the 10-line unseen band (~2K): over
-	// the 10,000-unit budget at rung 1 (14,204 measured) and still at rung 2
-	// (11,495 measured, headlines shortened, band shown), under it once the
-	// band collapses too at rung 3 (9,487 measured, 513 units of headroom).
+	// the 10,000-unit budget at rung 1 (13,857 measured) and still at rung 2
+	// (11,535 measured, headlines shortened, band shown), under it once the
+	// band collapses too at rung 3 (9,527 measured, 473 units of headroom).
 	// The payload moves ~1 unit per TMPDIR character (measured with a
 	// 49-character macOS TMPDIR).
 	openBody := strings.Repeat("open loop ", 29) // 290 chars: under the 300-rune normal cap
 	var ids []string
 	var escalateID string
-	for i := 0; i < 21; i++ {
+	for i := 0; i < 18; i++ {
 		p := event.EmitParams{Type: event.KindOpenItem, Area: "sync", Body: openBody}
 		if i == 5 {
 			p.Risk = event.RiskEscalate
@@ -2286,13 +2290,13 @@ func TestSessionStartBudgetSkipsShorteningWhenOpenItemsAlreadyShort(t *testing.T
 	if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindHandoff, Area: "hooks", Body: "resume point"}); err != nil {
 		t.Fatalf("seed handoff: %v", err)
 	}
-	// 85 short open-items × ~53 units ≈ 4.5K units of open-set on top of
-	// ~4.7K of fixed blocks and the 10-line unseen band (~2K): over the
-	// 10,000-unit budget at rung 1 (11,344 measured), under it once the band
-	// collapses at rung 3 (9,336 measured, 664 units of headroom). The payload
+	// 75 short open-items × ~53 units ≈ 4K units of open-set on top of
+	// ~5.3K of fixed blocks and the 10-line unseen band (~2K): over the
+	// 10,000-unit budget at rung 1 (11,464 measured), under it once the band
+	// collapses at rung 3 (9,456 measured, 544 units of headroom). The payload
 	// moves ~1 unit per TMPDIR character (measured with a 49-character macOS
 	// TMPDIR).
-	for i := 0; i < 85; i++ {
+	for i := 0; i < 75; i++ {
 		if _, err := event.Emit(store, ws.ID, event.EmitParams{Type: event.KindOpenItem, Area: "sync", Body: "short loop"}); err != nil {
 			t.Fatalf("seed open-item %d: %v", i, err)
 		}
@@ -2311,8 +2315,8 @@ func TestSessionStartBudgetSkipsShorteningWhenOpenItemsAlreadyShort(t *testing.T
 	if !strings.Contains(ctx, "25 active decisions elided for size") {
 		t.Errorf("the unseen band should have collapsed:\n%.2000s", ctx)
 	}
-	if n := strings.Count(ctx, "short loop"); n != 85 {
-		t.Errorf("all 85 open-items must survive untouched, found %d", n)
+	if n := strings.Count(ctx, "short loop"); n != 75 {
+		t.Errorf("all 75 open-items must survive untouched, found %d", n)
 	}
 	health := readHealth(t, hub)
 	if !strings.Contains(health, "older decisions collapsed to count+pointer, newest 10 kept") || !strings.Contains(health, "then unseen decisions collapsed too") {

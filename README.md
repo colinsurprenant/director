@@ -94,7 +94,7 @@ The LOG (plus the deliberately-edited living docs) is the only system of record;
 
 Any number of sessions, in any mix of harnesses, share the same Director log through an append-only writer that loses nothing under concurrency on a local filesystem. Parallel worktrees see each other's decisions instead of clobbering them; a reviewer in another tool lands its verdict in the same log the builder reads. In practice:
 
-- **Build in one, review from the others.** The setup Director itself is developed with: main work in Claude Code, with Codex and OpenCode (the latter running a non-Anthropic model) as standing reviewers on the same repo. A review session opens on the same injected ground truth the build session wrote (the decisions with their why, the open loops, where the work stopped), and its verdict lands back in the log as a `note` for the next session to pick up. Different vendors, different models, one state of the work.
+- **Build in one, review from the others.** The setup Director itself is developed with: main work in Claude Code, with Codex and OpenCode (the latter running a non-Anthropic model) as standing reviewers on the same repo. A review session opens on the same injected ground truth the build session wrote (the decisions with their why, the open loops, where the work stopped), and what it finds lands back in the log: an `open-item` for each point the build session must act on, the verdict itself as a `note`. Different vendors, different models, one state of the work.
 - **Hit a usage limit mid-task? Switch harnesses, not context.** Open another wired agent on the same repo and it starts from the same digest: what was decided, what is open, where you stopped. The wall costs you the tool, not the thread.
 - **The ledger is neutral ground.** The state of the work lives in a plain NDJSON log on your machine, not in any one vendor's session format. Adding, dropping, or mixing agents never strands it.
 
@@ -334,13 +334,13 @@ misc:
 
 ```bash
 director emit --type decision|open-item|handoff|note --area <subsystem> \
-  [--risk low|escalate] [--to <handle>] [--refs <ulid,ulid>] [--supersedes <decision-ulid,...>] [--conclude <handoff-ulid,...>] \
+  [--risk low|escalate] [--refs <ulid,ulid>] [--supersedes <decision-ulid,...>] [--conclude <handoff-ulid,...>] \
   [--workstream <name>] - <<'DIRECTOR_EOF'
 <body>
 DIRECTOR_EOF
 ```
 
-Every flag goes before the body (the `-` or a positional body): `emit` refuses its own flags placed after it (anything else there becomes body text), and refuses `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice (several ULIDs are one comma-separated list, and an event has one workstream). The `-` reads the body from stdin; the quoted heredoc keeps `$`, backticks and quotes literal, which a double-quoted argument does not. (A plain `<body>` argument is still accepted; a body that is exactly `-` is reserved for stdin.)
+Every flag goes before the body (the `-` or a positional body): `emit` refuses its own flags placed after it (any other word there is body text), a `-` with anything beside it, and `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice (several ULIDs are one comma-separated list, and an event has one workstream). The `-` reads the body from stdin; the quoted heredoc keeps `$`, backticks and quotes literal, which a double-quoted argument does not. (A plain `<body>` argument is still accepted, in quotes: unquoted, a standalone `-` in it is taken for the stdin one and refused. A body that begins with a dash is read as a flag even in quotes: send it on stdin, or quote it after a `--`.)
 
 `emit` prints the **new event's ULID to stdout**: note it; that is the id to pass later, whole, to `resolve`, `--supersedes`, `--conclude` or a handoff's `--refs`, or to cite in a body. Reserved meanings: a `handoff`'s `--refs` replaces exactly the named positions (one workstream's; `--workstream <name>` when it is not this checkout's default) and nothing else; a `note`'s `--conclude` concludes exactly the named live positions; a `decision`'s `--supersedes` replaces exactly the named active decisions, while its `--refs` are links and retire nothing. A root handoff (no `--refs`) retires nothing. The kind table's lifecycle column below has the details.
 
@@ -410,9 +410,10 @@ There are exactly four model-emitted semantic kinds. Pick by what the fact *is*:
 | `decision` | a choice + what it affects | active → superseded (another decision's `--supersedes`, any workstream) or promoted (via `promote`); carries `--risk low\|escalate` |
 | `open-item` | an open loop / follow-up / deferred item, the canonical home for "documented, not dropped" | open → closed (via `resolve`) |
 | `handoff` | a positional snapshot: current task · next action · hypotheses · dead ends (tried X, failed: Y) | active → superseded (a later handoff naming it in `--refs`: exactly the positions named, same workstream) or concluded (a note's `--conclude`, via `/director:complete`); either way it leaves the digest, stays in the log. Schema-1 events written by older binaries keep their legacy sweep rules for schema-1 positions only |
-| `note` | FYI / context for a parallel or future session; a finished task's outcome (a review verdict, an investigation result) | none |
+| `note` | context to be read on demand: a finished task's outcome (a review verdict, an investigation result), evidence behind a decision | none; no digest shows it, `show` and `search` do |
 
 - **There is no `blocker` kind.** "Stuck, needs a human" is an `open-item` with `--risk escalate`, exactly the open-set that counts as a need-you in every session's banner and stays in `brief`'s carried-forward list until resolved.
+- **There is no message kind.** What another session must see is an `open-item` in that session's project (an emit lands in the log of the repo it is run from), and what waits for the human is an `open-item` with `--risk escalate`. Resolving it with a reason is the answer back. A `note` or a handoff body is for what may be read on demand: no digest shows a note, and a handoff shows only its start.
 - **Nothing is marked done.** "What's done" belongs in a `handoff` body when the work resumes, or in the task-outcome `note` when it doesn't.
 
 ## The coordination protocol

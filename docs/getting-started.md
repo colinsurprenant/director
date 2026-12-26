@@ -211,7 +211,8 @@ Codex-specific notes:
   workspace-write sandbox, so each emit stops on an approval prompt. Launch Codex with
   `codex --add-dir <hub>/projects/<key>`: the project's log is the only write an emit needs. When it has something
   to report it may also append a line to `<hub>/health/hook.log`; that line is optional, and emit ignores a failure
-  to write it.
+  to write it. A message for a session of another project is written to that project's log, so that one emit
+  still asks.
   This holds under Codex's default `on-request` approvals.
   `<key>` is the project's repo key. Run `director render` in the repo and read the key at the end of its
   first line, or `ls <hub>/projects`; the protocol Codex receives at session
@@ -508,8 +509,14 @@ perform for the model:
 There are exactly four event kinds: `decision`, `open-item` (the home for "documented, not dropped";
 `--risk escalate` is the "needs a human" subset: it counts as a need-you in every session's banner and
 stays in `brief` until resolved), `handoff`, and `note`. There is no `blocker` kind, and nothing is marked
-done: what's done belongs in a handoff body when the work resumes, or in a `note` when it doesn't. Three
-meanings are reserved, and each acts on exactly what it names and nothing else:
+done: what's done belongs in a handoff body when the work resumes, or in a `note` when it doesn't.
+
+There is no message kind either. When another session must see something, the session writes an
+`open-item` in that session's project (an emit lands in the log of the repo it is run from), and
+resolving it with a reason is the answer back. A `note` is for what may be read on demand: no digest
+shows it.
+
+Three meanings are reserved, and each acts on exactly what it names and nothing else:
 
 - a `handoff` whose `--refs` name positions (handoffs of one workstream) **replaces** exactly those, so a
   position it never named survives instead of being silently overwritten;
@@ -522,8 +529,8 @@ meanings are reserved, and each acts on exactly what it names and nothing else:
   name a decision, or an id this log does not hold, so one that still holds is cited by ULID in the body.
 
 A handoff without `--refs` is a **root**: a new position that retires nothing, beside whatever is already
-live. Flags go before the body: `emit` refuses its own flags placed after it (anything else there becomes
-body text), and refuses `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
+live. Flags go before the body: `emit` refuses its own flags placed after it (any other word there is
+body text), a `-` with anything beside it, and `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
 (empty, for example from an unset shell variable) is refused on every event type, exit 2 and nothing
 written, with `emit: --refs needs at least one ULID`. A write whose effect depends
 on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs` or `--supersedes`) is
