@@ -341,8 +341,11 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	}
 	for _, t := range names {
 		p := path
+		var err error
+		if t == "antigravity" && p != "" {
+			p, err = install.AbsAntigravityHooksPath(p)
+		}
 		if p == "" {
-			var err error
 			switch t {
 			case "codex":
 				p, err = install.DefaultCodexHooksPath()
@@ -355,11 +358,11 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 			default:
 				p, err = install.DefaultSettingsPath()
 			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
-				code = 1
-				continue
-			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			code = 1
+			continue
 		}
 		targets = append(targets, installTarget{name: t, path: p})
 	}

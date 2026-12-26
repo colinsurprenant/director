@@ -113,9 +113,19 @@ func StandardAntigravityHooksPath() (string, error) {
 // DIRECTOR_ANTIGRAVITY_HOOKS_PATH overrides the location.
 func DefaultAntigravityHooksPath() (string, error) {
 	if p := os.Getenv(antigravityHooksPathEnv); p != "" {
-		return p, nil
+		return AbsAntigravityHooksPath(p)
 	}
 	return StandardAntigravityHooksPath()
+}
+
+// AbsAntigravityHooksPath resolves a path given by hand. agy's config.json knows
+// the plugin by its folder's name, which a relative path may not hold.
+func AbsAntigravityHooksPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("install: resolve %s: %w", path, err)
+	}
+	return abs, nil
 }
 
 // DefaultAntigravityConfigPath is agy's own config.json, where it records which
@@ -284,6 +294,38 @@ func InspectAntigravity(hooksPath, hooksDir string) AntigravityPlugin {
 	return p
 }
 
+// MoveFirst says what the user has to move before install takes the folder of
+// hooksPath, or "" when neither file is in the way. It names the refused files
+// while the other one still shows that the folder is Director's. When none would,
+// install would refuse what is left as well, so then it names the whole folder.
+func (p AntigravityPlugin) MoveFirst(hooksPath string) string {
+	var refused []string
+	proven := false
+	for _, f := range []struct {
+		path, refusal string
+		present       bool
+	}{{hooksPath, p.HooksRefusal, p.HooksPresent}, {p.ManifestPath, p.ManifestRefusal, p.ManifestPresent}} {
+		if f.refusal != "" {
+			refused = append(refused, f.path)
+		} else if f.present {
+			proven = true
+		}
+	}
+	if len(refused) == 0 {
+		return ""
+	}
+	if !proven {
+		return moveFolderFirst(filepath.Dir(hooksPath))
+	}
+	return "move " + strings.Join(refused, " and ") + " aside first"
+}
+
+// moveFolderFirst names the place it has to leave, because agy loads every plugin
+// folder it finds there, a renamed one too.
+func moveFolderFirst(folder string) string {
+	return fmt.Sprintf("move %s out of %s first", folder, filepath.Dir(folder))
+}
+
 func (p *AntigravityPlugin) inspectHooks(path, hooksDir string) {
 	data, present, err := readAntigravityFile(path)
 	p.HooksPresent = present
@@ -297,7 +339,7 @@ func (p *AntigravityPlugin) inspectHooks(path, hooksDir string) {
 	}
 	if err == nil {
 		p.Wired = antigravityHoldsCommand(tree, hooksDir)
-		err = json.Unmarshal(data, &root)
+		root, err = jsonObject(data)
 	}
 	if err != nil {
 		p.HooksErr = err
@@ -360,7 +402,7 @@ func (p *AntigravityPlugin) inspectManifest() {
 	}
 	var root map[string]json.RawMessage
 	if err == nil {
-		err = json.Unmarshal(data, &root)
+		root, err = jsonObject(data)
 	}
 	if err != nil {
 		p.ManifestErr = err
@@ -482,8 +524,7 @@ func antigravityEventRuns(raw json.RawMessage, grouped bool, command string) boo
 	for _, item := range items {
 		entries := []map[string]json.RawMessage{item}
 		if grouped {
-			matcher := copilotStringField(item, "matcher")
-			if _, ok := item["matcher"]; !ok || (matcher != "*" && matcher != "") {
+			if matcher, ok := rawString(item["matcher"]); !ok || (matcher != "*" && matcher != "") {
 				continue
 			}
 			entries = nil
@@ -493,12 +534,38 @@ func antigravityEventRuns(raw json.RawMessage, grouped bool, command string) boo
 		}
 		for _, e := range entries {
 			// agy reads an entry without a type as a command.
-			if kind := copilotStringField(e, "type"); (kind == "command" || kind == "") && copilotStringField(e, "command") == command {
+			kind := "command"
+			if raw, there := e["type"]; there {
+				kind, _ = rawString(raw)
+			}
+			if kind == "command" && copilotStringField(e, "command") == command {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// jsonObject decodes data as a JSON object. A bare null is none, although
+// json.Unmarshal takes it for an empty one.
+func jsonObject(data []byte) (map[string]json.RawMessage, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return nil, errors.New("null is not a JSON object")
+	}
+	return root, nil
+}
+
+// rawString reads a JSON string; null and every other value are none.
+func rawString(raw json.RawMessage) (value string, ok bool) {
+	var v *string
+	if json.Unmarshal(raw, &v) != nil || v == nil {
+		return "", false
+	}
+	return *v, true
 }
 
 // rawBool reads a JSON true or false; null and every other value are neither.
@@ -568,7 +635,10 @@ func (f antigravityFolder) removeLeftovers() error {
 // returns an error for a folder that neither verb may touch:
 //
 //   - hooks.json or plugin.json is there and is not ours, or does not parse;
-//   - one of our other paths holds something that is not a regular file;
+//   - something other than a real directory stands where the skills go: through a
+//     symlink, install would overwrite and uninstall delete files that lie outside
+//     the folder;
+//   - a skill's own path holds something that is not a regular file;
 //   - the folder holds other files only.
 //
 // Otherwise the folder is ours (one of the two proofs is there), or it is absent
@@ -589,14 +659,27 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	}
 	f.plugin = InspectAntigravity(hooksPath, hooksDir)
 	if reason := f.plugin.HooksRefusal; reason != "" {
-		return f, fmt.Errorf("%s %s; move it aside first", hooksPath, reason)
+		return f, fmt.Errorf("%s %s; %s", hooksPath, reason, f.plugin.MoveFirst(hooksPath))
 	}
 	if reason := f.plugin.ManifestRefusal; reason != "" {
-		return f, fmt.Errorf("%s %s; move it aside first", f.plugin.ManifestPath, reason)
+		return f, fmt.Errorf("%s %s; %s", f.plugin.ManifestPath, reason, f.plugin.MoveFirst(hooksPath))
 	}
-	skills, err := AntigravitySkillFiles(filepath.Join(f.dir, antigravitySkillsDir))
+	skillsDir := filepath.Join(f.dir, antigravitySkillsDir)
+	skills, err := AntigravitySkillFiles(skillsDir)
 	if err != nil {
 		return f, err
+	}
+	dirs := []string{skillsDir} // before the ones inside it, so no check goes through a symlink
+	for _, s := range skills {
+		dirs = append(dirs, filepath.Dir(s.Path))
+	}
+	for _, dir := range dirs {
+		switch fi, err := os.Lstat(dir); {
+		case err != nil && !event.PathTrulyAbsent(dir, err):
+			return f, fmt.Errorf("%s cannot be read (%w); move it aside first", dir, err)
+		case err == nil && !fi.IsDir():
+			return f, fmt.Errorf("%s is not a directory of the plugin's own (%s); move it aside first", dir, fi.Mode())
+		}
 	}
 	for _, s := range skills {
 		switch fi, err := os.Stat(s.Path); {
@@ -629,13 +712,13 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 		}
 	}
 	if !f.proven() && others > 0 {
-		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's", antigravityHooksFile, antigravityManifestFile)
+		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's; %s", antigravityHooksFile, antigravityManifestFile, moveFolderFirst(f.dir))
 	}
 	return f, nil
 }
 
 // scanSkills sorts what the skills directory holds into leftovers and the user's
-// files. A symlink where Director writes a directory is the user's.
+// files. The directories Director writes are known to be real ones here.
 func (f *antigravityFolder) scanSkills(dir string, skills []File) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -644,7 +727,7 @@ func (f *antigravityFolder) scanSkills(dir string, skills []File) error {
 	for _, e := range entries {
 		path := filepath.Join(dir, e.Name())
 		ours := slices.ContainsFunc(skills, func(s File) bool { return filepath.Dir(s.Path) == path })
-		if !ours || !e.IsDir() {
+		if !ours {
 			f.users = append(f.users, path)
 			continue
 		}
@@ -783,14 +866,18 @@ func antigravityConfigEntry(path, name string) (enabled, listed bool, err error)
 	if err != nil || !present {
 		return false, false, err
 	}
-	// Only our entry is decoded further: another plugin's says nothing about ours.
-	var config struct {
-		Plugins map[string]json.RawMessage `json:"plugins"`
-	}
-	if err := json.Unmarshal(data, &config); err != nil {
+	config, err := jsonObject(data)
+	if err != nil {
 		return false, false, err
 	}
-	raw, ok := config.Plugins[name]
+	// Only our entry is decoded further: another plugin's says nothing about ours.
+	var plugins map[string]json.RawMessage
+	if raw, ok := config["plugins"]; ok {
+		if err := json.Unmarshal(raw, &plugins); err != nil {
+			return false, false, err
+		}
+	}
+	raw, ok := plugins[name]
 	if !ok {
 		return false, false, nil
 	}

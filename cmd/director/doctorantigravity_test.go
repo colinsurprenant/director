@@ -90,6 +90,33 @@ func editJSON(t *testing.T, path string, fn func(root map[string]any)) {
 	put(t, path, string(out))
 }
 
+// followRemedy does what a row of the report says, to the letter: move what it
+// names, run install, and look again.
+func followRemedy(t *testing.T, in doctorInputs, detail string) {
+	t.Helper()
+	folder := filepath.Dir(in.antigravityHooks)
+	switch {
+	case strings.Contains(detail, "move "+folder+" out of "+filepath.Dir(folder)+" first"):
+		if err := os.Rename(folder, filepath.Join(t.TempDir(), "moved")); err != nil {
+			t.Fatal(err)
+		}
+	case strings.Contains(detail, " aside first"):
+		_, named, _ := strings.Cut(detail, "move ")
+		named, _, _ = strings.Cut(named, " aside first")
+		for _, path := range strings.Split(named, " and ") {
+			if err := os.Rename(path, filepath.Join(t.TempDir(), "moved")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := install.InstallAntigravity(in.antigravityHooks); err != nil {
+		t.Fatalf("the remedy leads into a refusal: %v\nrow: %s", err, detail)
+	}
+	if rep := diagnose(in); !rep.healthy || antigravityRow(t, rep).level != levelOK {
+		t.Errorf("not healthy after the remedy: %+v", rep.checks)
+	}
+}
+
 func directorHook(root map[string]any) map[string]any { return root["director"].(map[string]any) }
 
 // usersHook adds a named hook of the user's to our hooks.json.
@@ -156,6 +183,12 @@ func TestDoctorAntigravityFailures(t *testing.T) {
 				directorHook(r)["PostToolUse"] = group["hooks"]
 			})
 		}, "does not carry Director's command for PostToolUse ", false},
+		"a hooks.json that is null beside our manifest": {func(t *testing.T, in doctorInputs) { put(t, in.antigravityHooks, "null") }, "null is not a JSON object", true},
+		"a matcher that is no string": {func(t *testing.T, in doctorInputs) {
+			editJSON(t, in.antigravityHooks, func(r map[string]any) {
+				directorHook(r)["PostToolUse"].([]any)[0].(map[string]any)["matcher"] = 123
+			})
+		}, "does not carry Director's command for PostToolUse ", false},
 		"no plugin.json":       {func(t *testing.T, in doctorInputs) { drop(t, manifestOf(in)) }, "plugin.json is missing", false},
 		"a broken plugin.json": {func(t *testing.T, in doctorInputs) { put(t, manifestOf(in), "{") }, "plugin.json (", true},
 		"a plugin.json without its name": {func(t *testing.T, in doctorInputs) {
@@ -175,6 +208,7 @@ func TestDoctorAntigravityFailures(t *testing.T) {
 			if got := strings.Contains(row.detail, "aside first"); got != c.move {
 				t.Errorf("says to move a file aside = %v, want %v: %s", got, c.move, row.detail)
 			}
+			defer followRemedy(t, in, row.detail)
 			// It is our install, so it counts as wired.
 			if hasCheck(rep, "claude code hooks") {
 				t.Errorf("the Claude Code check must stand down: %+v", rep.checks)
@@ -197,33 +231,36 @@ func TestDoctorAntigravityNotWired(t *testing.T) {
 	cases := map[string]struct {
 		damage func(*testing.T, doctorInputs)
 		want   string
-		move   bool
+		file   bool // one file is in the way, and not the whole folder
 	}{
-		"our plugin.json alone":                        {func(t *testing.T, in doctorInputs) { drop(t, in.antigravityHooks) }, "there is no ", false},
 		"our plugin.json beside the user's hooks.json": {func(t *testing.T, in doctorInputs) { put(t, in.antigravityHooks, usersHooksJSON) }, "holds no Director command", true},
 		"a broken hooks.json alone": {func(t *testing.T, in doctorInputs) {
 			drop(t, manifestOf(in))
 			put(t, in.antigravityHooks, "{")
-		}, "hooks.json (", true},
+		}, "hooks.json (", false},
+		"a hooks.json that is null, alone": {func(t *testing.T, in doctorInputs) {
+			drop(t, manifestOf(in))
+			put(t, in.antigravityHooks, "null")
+		}, "hooks.json (", false},
 		"a broken plugin.json alone": {func(t *testing.T, in doctorInputs) {
 			drop(t, in.antigravityHooks)
 			put(t, manifestOf(in), "{")
-		}, "plugin.json (", true},
+		}, "plugin.json (", false},
 		"a broken plugin.json beside the user's hooks.json": {func(t *testing.T, in doctorInputs) {
 			put(t, in.antigravityHooks, usersHooksJSON)
 			put(t, manifestOf(in), "{")
-		}, "plugin.json (", true},
+		}, "plugin.json (", false},
 		"a broken hooks.json beside somebody's plugin.json": {func(t *testing.T, in doctorInputs) {
 			put(t, in.antigravityHooks, "{")
 			put(t, manifestOf(in), otherPluginJSON)
-		}, "hooks.json (", true},
+		}, "hooks.json (", false},
 		"the folder is a file": {func(t *testing.T, in doctorInputs) {
 			folder := filepath.Dir(in.antigravityHooks)
 			if err := os.RemoveAll(folder); err != nil {
 				t.Fatal(err)
 			}
 			put(t, folder, "x")
-		}, "cannot read ", true},
+		}, "cannot read ", false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -234,13 +271,30 @@ func TestDoctorAntigravityNotWired(t *testing.T) {
 			if row.level != levelWarn || !strings.Contains(row.detail, c.want) || !strings.Contains(row.detail, antigravityAgain) {
 				t.Errorf("row = %+v, want a warning containing %q and the remedy", row, c.want)
 			}
-			if got := strings.Contains(row.detail, "aside first"); got != c.move {
-				t.Errorf("says to move a file aside = %v, want %v: %s", got, c.move, row.detail)
+			if got := strings.Contains(row.detail, "aside first"); got != c.file {
+				t.Errorf("says to move a file aside = %v, want %v: %s", got, c.file, row.detail)
 			}
+			defer followRemedy(t, in, row.detail)
 			if levelOf(t, rep, "claude code hooks") != levelFail || rep.healthy {
 				t.Errorf("nothing is wired, so the Claude Code check must fail: %+v", rep.checks)
 			}
 		})
+	}
+}
+
+// TestDoctorAntigravityAfterUninstall: our plugin.json with no hooks.json is what
+// uninstall leaves for the user's files, and not something to repair.
+func TestDoctorAntigravityAfterUninstall(t *testing.T) {
+	in := antigravityOnly(t)
+	put(t, filepath.Join(filepath.Dir(in.antigravityHooks), "notes.md"), "mine")
+	if err := install.UninstallAntigravity(in.antigravityHooks); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(manifestOf(in)); err != nil {
+		t.Fatalf("fixture: plugin.json must stay: %v", err)
+	}
+	if rep := diagnose(in); hasCheck(rep, antigravityCheckTitle) || !hasCheck(rep, "claude code hooks") {
+		t.Errorf("want no Antigravity row, and nothing wired: %+v", rep.checks)
 	}
 }
 
@@ -295,6 +349,7 @@ func TestDoctorAntigravityWarnings(t *testing.T) {
 	}{
 		"no config.json":                       {func(*testing.T, doctorInputs) {}, ""},
 		"off in config.json":                   {config(off), "switched off in "},
+		"config.json is null":                  {config("null"), "switched on is unknown"},
 		"disabled in plugin.json":              {disabled(true, nil), `"disabled": true`},
 		"config.json on beats plugin.json off": {disabled(true, config(on)), ""},
 		"config.json off beats plugin.json on": {disabled(false, config(off)), "switched off in "},
@@ -302,7 +357,7 @@ func TestDoctorAntigravityWarnings(t *testing.T) {
 		"the hooks are off": {func(t *testing.T, in doctorInputs) {
 			editJSON(t, in.antigravityHooks, func(r map[string]any) { directorHook(r)["enabled"] = false })
 		}, `"enabled": false`},
-		"the user's hook in our hooks.json": {func(t *testing.T, in doctorInputs) { editJSON(t, in.antigravityHooks, usersHook) }, "holds content Director does not write (mine), so install and uninstall refuse the folder until that file is moved aside"},
+		"the user's hook in our hooks.json": {func(t *testing.T, in doctorInputs) { editJSON(t, in.antigravityHooks, usersHook) }, "holds content Director does not write (mine), so install and uninstall refuse the folder: move "},
 		"a field of the user's in plugin.json": {func(t *testing.T, in doctorInputs) {
 			editJSON(t, manifestOf(in), func(r map[string]any) { r["author"] = "me" })
 		}, "is not the manifest Director writes"},

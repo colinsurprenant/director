@@ -739,7 +739,7 @@ func copiesChecks(in doctorInputs) []check {
 	}
 	// The Antigravity plugin's skills are copies of ours when its hooks.json holds
 	// a Director command.
-	if in.antigravityHooks != "" && install.AntigravityHooksFilePresent(in.antigravityHooks) {
+	if in.antigravityHooks != "" && install.InspectAntigravity(in.antigravityHooks, in.hooksDir).Wired {
 		out = append(out, add(install.AntigravitySkillFiles(filepath.Join(filepath.Dir(in.antigravityHooks), "skills")))...)
 	}
 	// Only a plugin that carries Director's marker is Director's copy; a foreign

@@ -309,7 +309,7 @@ func buildGroundTruth(in Input, hub, hookEvent string, ws identity.Workstream, f
 		// row's lifetime actually is: PostToolUse heartbeats materialize it,
 		// every allowed Stop archives it per turn (stop.go), and SessionEnd reaps
 		// it when the session exits (sessionend.go), including an /exit with zero
-		// turns. A subagent's tool call (Claude Code, Codex) refreshes its
+		// turns. A subagent's tool call (Claude Code, Codex, Antigravity) refreshes its
 		// parent's row too (subagentRefreshesRow). So a live row means a sibling is
 		// MID-TURN right now, had a subagent make a tool call within the TTL (the
 		// row outlives the parent's turn until its next Stop or SessionEnd), or was

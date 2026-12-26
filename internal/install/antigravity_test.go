@@ -308,6 +308,8 @@ func TestAntigravityOwnershipTable(t *testing.T) {
 		{name: "a switch that is not true or false", files: map[string]string{
 			"hooks.json": edit(hooks, func(r map[string]any) { director(r)["enabled"] = "no" })}, refuse: content},
 		{name: "a broken hooks.json", files: map[string]string{"hooks.json": "{", "plugin.json": manifest}, refuse: parse},
+		{name: "a hooks.json that is null", files: map[string]string{"hooks.json": "null", "plugin.json": manifest}, refuse: parse},
+		{name: "a plugin.json that is null", files: map[string]string{"hooks.json": hooks, "plugin.json": "null"}, refuse: parse},
 		{name: "a broken plugin.json", files: map[string]string{"hooks.json": hooks, "plugin.json": "{"}, refuse: parse},
 		{name: "a foreign plugin with our name and repository", files: map[string]string{"plugin.json": foreignManifest}, refuse: notOurs},
 		{name: "our manifest with a field added", files: map[string]string{
@@ -701,6 +703,60 @@ func TestAntigravityLeavesASymlinkedFolder(t *testing.T) {
 	}
 	if tree := pluginTree(t, target); len(tree) != 0 {
 		t.Errorf("uninstall left %v behind the link", tree)
+	}
+}
+
+// TestAntigravityNeverActsThroughALinkInside: a link where the skills go leads out
+// of the folder, so install would overwrite the files behind it and uninstall
+// delete them. Both refuse, and nothing changes on either side.
+func TestAntigravityNeverActsThroughALinkInside(t *testing.T) {
+	skipIfNoSymlinks(t)
+	for _, link := range []string{"skills", filepath.Join("skills", "handoff")} {
+		for name, verb := range map[string]func(string) error{"install": InstallAntigravity, "uninstall": UninstallAntigravity} {
+			t.Run(name+" through "+filepath.ToSlash(link), func(t *testing.T) {
+				hooksPath, folder, _ := setupAntigravity(t)
+				if err := InstallAntigravity(hooksPath); err != nil {
+					t.Fatal(err)
+				}
+				mine := t.TempDir()
+				putFiles(t, mine, map[string]string{"SKILL.md": "mine", "handoff/SKILL.md": "mine"})
+				if err := os.RemoveAll(filepath.Join(folder, link)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(mine, filepath.Join(folder, link)); err != nil {
+					t.Fatal(err)
+				}
+				inside, outside := pluginTree(t, folder), pluginTree(t, mine)
+				err := verb(hooksPath)
+				if err == nil || !strings.Contains(err.Error(), filepath.Join(folder, link)+" is not a directory of the plugin's own") {
+					t.Errorf("err = %v, want the link named and refused", err)
+				}
+				if got := pluginTree(t, mine); !reflect.DeepEqual(got, outside) {
+					t.Errorf("the files behind the link changed: %v, want %v", got, outside)
+				}
+				if got := pluginTree(t, folder); !reflect.DeepEqual(got, inside) {
+					t.Errorf("the folder changed: %v, want %v", got, inside)
+				}
+			})
+		}
+	}
+}
+
+// TestAntigravityRelativePath: agy's config.json knows the plugin by its folder's
+// name, which has to be found from a path relative to the folder too.
+func TestAntigravityRelativePath(t *testing.T) {
+	hooksPath, folder, _ := setupAntigravity(t)
+	if err := InstallAntigravity(hooksPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	t.Setenv(antigravityHooksPathEnv, "hooks.json")
+	got, err := DefaultAntigravityHooksPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(got) || filepath.Base(filepath.Dir(got)) != filepath.Base(folder) {
+		t.Errorf("a relative override resolves to %q, want the file in %s", got, folder)
 	}
 }
 

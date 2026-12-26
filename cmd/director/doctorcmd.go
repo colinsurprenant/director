@@ -597,7 +597,9 @@ const antigravityCheckTitle = "antigravity hooks"
 //     row warns, and like an unreadable OpenCode plugin it does not stand in for
 //     the Claude Code check.
 //
-// Anything else, somebody else's plugin of the same name included, has no row.
+// Anything else has no row: somebody else's plugin of the same name, and our
+// plugin.json with no hooks.json beside it, which is what uninstall leaves in a
+// folder that holds files of the user's.
 // The row says "wired", never "running": an organization's policy can block
 // plugins, and doctor cannot see that.
 func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
@@ -605,32 +607,15 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 		return check{}, false, false
 	}
 	p := install.InspectAntigravity(in.antigravityHooks, in.hooksDir)
-	// The remedy. When install would refuse the folder over one of the two files,
-	// that file has to be moved aside first.
-	var refused []string
-	if p.HooksRefusal != "" {
-		refused = append(refused, in.antigravityHooks)
-	}
-	if p.ManifestRefusal != "" {
-		refused = append(refused, p.ManifestPath)
-	}
-	// A folder that is something else is what stands in the way, not the files
-	// that cannot be read through it.
-	folder := filepath.Dir(in.antigravityHooks)
-	if fi, err := os.Stat(folder); err == nil && !fi.IsDir() {
-		refused = []string{folder}
-	}
 	remedy := "run `director install --antigravity`"
-	if len(refused) > 0 {
-		remedy = "move " + strings.Join(refused, " and ") + " aside first, then " + remedy
+	if first := p.MoveFirst(in.antigravityHooks); first != "" {
+		remedy = first + ", then " + remedy
 	}
 
 	if !p.Wired && !(p.HooksErr != nil && p.ManifestOurs) {
 		var why string
 		switch {
-		case p.ManifestOurs && !p.HooksPresent:
-			why = fmt.Sprintf("%s is Director's, but there is no %s beside it, so Antigravity is not wired", p.ManifestPath, in.antigravityHooks)
-		case p.ManifestOurs:
+		case p.ManifestOurs && p.HooksPresent:
 			why = fmt.Sprintf("%s is Director's, but %s holds no Director command, so Antigravity is not wired", p.ManifestPath, in.antigravityHooks)
 		case p.HooksErr != nil || p.ManifestErr != nil:
 			var unread []string
@@ -670,13 +655,13 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	// Content that is not ours does not stop the hooks, but both verbs refuse the
 	// folder over it, and a ✓ would leave that refusal unexplained.
 	if p.HooksRefusal != "" && p.HooksErr == nil {
-		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder until that file is moved aside", in.antigravityHooks, p.HooksRefusal))
+		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder: %s", in.antigravityHooks, p.HooksRefusal, p.MoveFirst(in.antigravityHooks)))
 	}
 	if p.ManifestRefusal != "" && p.ManifestErr == nil {
-		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder until that file is moved aside", p.ManifestPath, p.ManifestRefusal))
+		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder: %s", p.ManifestPath, p.ManifestRefusal, p.MoveFirst(in.antigravityHooks)))
 	}
 	warnings = append(warnings, install.AntigravitySwitchWarnings(in.antigravityHooks, in.antigravityConfig)...)
-	skillsDir := filepath.Join(folder, "skills")
+	skillsDir := filepath.Join(filepath.Dir(in.antigravityHooks), "skills")
 	if files, err := install.AntigravitySkillFiles(skillsDir); err != nil {
 		warnings = append(warnings, fmt.Sprintf("cannot render the skills this binary installs: %v", err))
 	} else {
