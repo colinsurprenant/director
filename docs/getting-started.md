@@ -9,9 +9,9 @@ archaeology, so re-entering a parked project picks up exactly where the last blo
 don't operate it: you read the projection (`brief`) and step in only
 where a human is actually needed.
 
-This guide walks the first run end to end, written in Claude Code terms with the Codex, OpenCode, and
-Copilot CLI differences called out where they exist (see "Using OpenAI Codex?", "Using OpenCode?", and
-"Using GitHub Copilot CLI?" in section 1). Go is only needed for the
+This guide walks the first run end to end, written in Claude Code terms with the Codex, OpenCode,
+Copilot CLI, and Antigravity CLI differences called out where they exist (see "Using OpenAI Codex?", "Using
+OpenCode?", "Using GitHub Copilot CLI?", and "Using Google Antigravity CLI?" in section 1). Go is only needed for the
 `go install` and build-from-source paths. For the full command/flag reference see
 [`../README.md`](../README.md).
 
@@ -93,8 +93,8 @@ director install
 ```
 
 Bare `install` wires Claude Code. The target flags mirror the one-liner's wire flags and combine:
-`--codex`, `--opencode`, `--copilot`, `--claude` name targets (`--codex --opencode` wires exactly those
-two), and `--all` wires all four in one run.
+`--codex`, `--opencode`, `--copilot`, `--antigravity`, `--claude` name targets (`--codex --opencode` wires
+exactly those two), and `--all` wires all five in one run. The one-liner has no `--antigravity` flag yet.
 
 ```text
 installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SETTINGS_PATH to override)
@@ -119,7 +119,7 @@ installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SET
   `allowWrite` entries are preserved, and `director uninstall` takes back only Director's.
 
 Verify it took. `director doctor` is the thorough check: it walks the same binary-resolution ladder
-the hooks walk and reports each link (binary, Claude Code hooks, Codex, OpenCode, and Copilot CLI hooks if
+the hooks walk and reports each link (binary, Claude Code hooks, Codex, OpenCode, Copilot CLI, and Antigravity CLI hooks if
 present, the hub's sandbox write grant, hub), so a broken install becomes loud instead of a silent no-op. It exits non-zero when the install is broken,
 and warns (without failing) on a partial one, such as a terminal-only install the desktop app would miss, or on
 installed files that differ from the ones this binary carries.
@@ -185,7 +185,7 @@ director brief
 director install --codex
 ```
 
-Codex's hook contract mirrors Claude Code's, so the same shims serve every command-hook agent (Claude Code, Codex, Copilot CLI). The `--codex` form
+Codex's hook contract mirrors Claude Code's, so the same shims serve every command-hook agent (Claude Code, Codex, Copilot CLI, Antigravity CLI). The `--codex` form
 merges the three hooks into `~/.codex/hooks.json` (never your `config.toml`) and installs the boundary
 commands as **agent skills** under `~/.agents/skills`: invoke them as `$director-adopt`,
 `$director-complete`, `$director-handoff` (or find them in the `/skills` browser). Skills are the
@@ -198,11 +198,12 @@ Codex-specific notes:
 - Ground truth injection and close-out work identically on Claude Code, Codex, and Copilot
   CLI, and equivalently on OpenCode (same injected state, different mechanism: its plugin injects on
   the first user message on OpenCode 1 and into the system prompt on OpenCode 2, neither of which has
-  a session-start hook; see "Using OpenCode?" below). Injecting again after a compaction is not verified on
+  a session-start hook; see "Using OpenCode?" below) and on Antigravity CLI (before a model call; see
+  "Using Google Antigravity CLI?" below). Injecting again after a compaction is not verified on
   Copilot CLI. The
   Stop emit-guard and the context-fill handoff nudge are Claude Code-only for now (they read CC's
-  transcript format and stay safely inert on Codex, OpenCode, and Copilot CLI). The `SessionEnd` row
-  reaper runs on Claude Code and Copilot CLI only: OpenCode has no session-end event, and Director does
+  transcript format and stay safely inert on the other harnesses). The `SessionEnd` row
+  reaper runs on Claude Code and Copilot CLI only: OpenCode and Antigravity CLI have no session-end event, and Director does
   not register the one Codex has. On Codex the liveness row registers at session start and only a
   turn end archives it, so a row still live when the session exits, gracefully or not, ages out by TTL
   instead (OpenCode's case differs slightly; see below).
@@ -231,13 +232,13 @@ Codex-specific notes:
   `fork` and `resume` forms) are not recognized by Director either: their launcher mutes them with
   `DIRECTOR_DISABLE`. See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
-The rest of this guide uses the Claude Code command names (`/director:adopt` etc.); on Codex and Copilot
+The rest of this guide uses the Claude Code command names (`/director:adopt` etc.), which Antigravity CLI shares; on Codex and Copilot
 CLI, read each as its `$director-*` skill twin, and on OpenCode as its flat `/director-*` custom command:
 same command, same behavior.
 
 `director uninstall --codex` removes only Director's own entries (tagged, or untagged at its shim paths),
 plus the three skill directories once no Copilot CLI install still needs them. The hook shims are shared
-with the Claude Code and Copilot CLI installs: any uninstall form leaves them in place while another
+with the Claude Code, Copilot CLI and Antigravity CLI installs: any uninstall form leaves them in place while another
 agent's install still references them, and reclaims them once none does, so uninstalling one agent
 never silently breaks another, and uninstalling the last one leaves no shim files behind.
 
@@ -302,7 +303,7 @@ at `~/.config/opencode/command/`, invoked as `/director-adopt`, `/director-compl
 
 `director uninstall --opencode` removes only the managed plugin (it refuses to touch a
 `director.js` it does not own) and the `/director-*` command files; the shared bin symlink survives
-while a Claude Code, Codex, or Copilot CLI install still references it.
+while a Claude Code, Codex, Copilot CLI, or Antigravity CLI install still references it.
 
 ### Using GitHub Copilot CLI?
 
@@ -337,9 +338,46 @@ Copilot-specific notes:
 `director.json` it does not fully own (one you wrote, or one of ours you have since added your own
 command to). Every shared surface is spared while anything still needs it: the three skill directories
 go only once neither a Codex install nor another Copilot install still lists them, the shims survive
-while a Claude Code, Codex, or other Copilot install still references them, and the bin symlink while
+while a Claude Code, Codex, Antigravity CLI, or other Copilot install still references them, and the bin symlink while
 any install at all (OpenCode included) still probes it. "Another Copilot install" is not hypothetical:
 it is what a `--settings <path>` uninstall leaves untouched at the default path.
+
+### Using Google Antigravity CLI?
+
+```bash
+director install --antigravity
+```
+
+For the Antigravity CLI (`agy`), 1.6.4 or newer. The `--antigravity` form writes one plugin folder that
+belongs to Director, `~/.gemini/config/plugins/director/`: the hook wiring (`hooks.json`), which goes through
+the shims every command-hook agent shares, and the boundary commands as skills. They have the names they have
+in Claude Code: `/director:adopt`, `/director:complete`, `/director:handoff`. Tested on macOS; Linux and WSL use
+the same files and have not been run. Antigravity-specific notes:
+
+- **Nothing of yours is merged.** `agy` finds the folder by itself. Your own `~/.gemini/config/hooks.json` and
+  `config.json` are never written.
+- **When the ground truth arrives.** Before the first model call of a conversation, and again after a
+  compaction, after a move to another checkout, and when you come back after more than 4 silent hours. `agy`
+  keeps the old text when you resume a conversation, so without the last one a session resumed days later
+  would work from days-old state.
+- **The first answer after a compaction can miss it.** `agy` compacts after Director's hook has run and before
+  the model call, so that one call sees only the summary. The ground truth is back with the next model call,
+  which is your next message when that call ended the turn. `/compact <message>` answers from the summary in
+  the same way. If an answer right after a compaction matters, send one more message first.
+- **No guard, no nudges.** The Stop emit-guard and the context-fill handoff nudge read CC's transcript format,
+  and a hook cannot add text after a tool call on `agy`, so `DIRECTOR_FLUSH_NUDGE_EVERY` does nothing there
+  either.
+- **`agy -p` is treated like an interactive session**, because its hooks receive the same fields. Set
+  `DIRECTOR_DISABLE=1` for a headless run that should stay out.
+- **To switch it off without uninstalling**, run `agy plugin disable director`. A later
+  `director install --antigravity` keeps that choice, and it and `director doctor` say so.
+- **Two sets of commands when Codex or Copilot CLI is wired too.** `agy` also reads `~/.agents/skills`, so it
+  lists `director-handoff` beside `director:handoff`. Use the second: the text of the first names its siblings
+  the way Codex does.
+
+`director uninstall --antigravity` removes the files Director wrote and then the folder. If you added files of
+your own to it, they stay, and so does `plugin.json`, because `agy` would stop loading them without it. Both
+verbs refuse a folder whose `hooks.json` or `plugin.json` is not Director's.
 
 ---
 
@@ -398,7 +436,7 @@ this is where you steer a project.
 
 ## 3. Open an agent session
 
-Just start Claude Code (or Codex, or OpenCode, or Copilot CLI) in the adopted repo as usual. Director's `SessionStart` hook fires automatically and:
+Just start Claude Code (or Codex, or OpenCode, or Copilot CLI, or Antigravity CLI) in the adopted repo as usual. Director's `SessionStart` hook (on Antigravity CLI, the one before a model call) fires automatically and:
 
 - registers/refreshes the workstream's liveness row, and
 - injects the **CHARTER + a deterministic digest** of the LOG as the session's *authoritative current
@@ -411,7 +449,7 @@ Just start Claude Code (or Codex, or OpenCode, or Copilot CLI) in the adopted re
 
 Director stays out of some sessions: a subagent and a Claude Code print-mode run (`claude -p`) get no
 injection (and a subagent no guard or nudge), a print-mode run gets no liveness row, and nothing is injected
-into anything started with `DIRECTOR_DISABLE`. On Claude Code and Codex a subagent's tool calls still mark
+into anything started with `DIRECTOR_DISABLE`. On Claude Code, Codex and Antigravity CLI a subagent's tool calls still mark
 the parent session as active in that checkout, for up to 4 hours after the last one.
 See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of).
 
@@ -584,7 +622,7 @@ Most sessions need no name: their events land on the checkout's default workstre
 ## 6. Troubleshooting
 
 Start with **`director doctor`**: it checks the whole install chain (binary resolution, Claude Code,
-Codex, OpenCode (including whether an OpenCode 2 host can load the plugin), and Copilot CLI hooks, shims present, the hub's sandbox write grant, hub writable) and names the broken link, exiting non-zero when coordination
+Codex, OpenCode (including whether an OpenCode 2 host can load the plugin), Copilot CLI, and Antigravity CLI hooks, shims present, the hub's sandbox write grant, hub writable) and names the broken link, exiting non-zero when coordination
 would not fire, or when it finds a log from a newer director or, once the hub holds schema-2
 events (or may hold some, when doctor could not read every log), a binary that misreads them (before that, with every log read, such a binary is a warning); it also warns on installed files (shims, commands, skills, the plugin) that differ from the ones this binary carries, which re-running `director install` with the targets you wired fixes, on a `DIRECTOR_DISABLE` left set, and when Codex's execpolicy, checked over your user rules dir, allows `director emit`, `director resolve` or `director promote`; and it reports how many recent session starts Director stayed out of. The table covers the specifics.
 
@@ -594,7 +632,7 @@ events (or may hold some, when doctor could not read every log), a binary that m
 | **Coordination silently does nothing** | The shims fail-safe to exit 0 when the binary is missing. Ensure `DIRECTOR_BIN` (or `PATH`, or the `~/.claude/director/bin/director` symlink a re-run of `director install` refreshes) resolves `director`. |
 | **Works in the terminal, dead in the desktop app** | Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)), so the shims' `PATH` tier misses. Re-run `director install` (it drops the `~/.claude/director/bin/director` symlink the shims fall back to), or pin the binary explicitly with `DIRECTOR_BIN` via `"env"` in `settings.json`. |
 | **State is in the wrong place** | All cross-repo state lives under `DIRECTOR_HUB` (default `~/.director`). If you set it for one command, set it for all: sessions and your CLI must agree. |
-| **A sandbox or CI clone gets the digest and the emit guard** | Identity is keyed by the origin URL, so any clone of an adopted repo (a review sandbox, a CI checkout, a dispatched agent's copy) is treated as that project. Export `DIRECTOR_DISABLE=1` where that agent or job is launched: every hook becomes a no-op (no digest, no emit guard, no fleet rows) and the CLI still works. All four integrations share one hook entry point, so all honor it; the variable reaching hooks from the launching shell is confirmed for Claude Code, for a Codex run that Codex starts itself, and for OpenCode 1 (on OpenCode 2 only with `--standalone`, or when set where the shared background server is started, and never on an `opencode run` that may start that service, or it applies to every later session: see "Using OpenCode?"; a shared Codex service passes its own environment, never the client's: see "Using OpenAI Codex?"), not yet for Copilot CLI. Director already stays out of subagents and `claude -p` runs by itself; the other unattended runs need this variable from their launcher (see "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of)). Don't pin it in `~/.claude/settings.json` `"env"`: that disables Director in every Claude Code session. |
+| **A sandbox or CI clone gets the digest and the emit guard** | Identity is keyed by the origin URL, so any clone of an adopted repo (a review sandbox, a CI checkout, a dispatched agent's copy) is treated as that project. Export `DIRECTOR_DISABLE=1` where that agent or job is launched: every hook becomes a no-op (no digest, no emit guard, no fleet rows) and the CLI still works. All five integrations share one hook entry point, so all honor it; the variable reaching hooks from the launching shell is confirmed for Claude Code, for a Codex run that Codex starts itself, and for OpenCode 1 (on OpenCode 2 only with `--standalone`, or when set where the shared background server is started, and never on an `opencode run` that may start that service, or it applies to every later session: see "Using OpenCode?"; a shared Codex service passes its own environment, never the client's: see "Using OpenAI Codex?"), not yet for Copilot CLI or Antigravity CLI. Director already stays out of subagents and `claude -p` runs by itself; the other unattended runs need this variable from their launcher (see "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of)). Don't pin it in `~/.claude/settings.json` `"env"`: that disables Director in every Claude Code session. |
 | **A session got no digest, and `director doctor` says Director stayed out of it** | By design: Director injects nothing into a subagent or a Claude Code print-mode run (`claude -p`), and `doctor` counts those starts. To get the injection, resume the session interactively. See "Sessions Director stays out of" in [`../README.md`](../README.md#sessions-director-stays-out-of). |
 | **`emit` refused a handoff, a note or a decision** | By design, and nothing was written: read its lines and take the first remedy unless you know a later one fits. The usual cases: a handoff whose `--refs` belong to a workstream other than this checkout's default needs `--workstream <that name>`; a handoff that only started from other positions drops them from `--refs` and cites their ULIDs in the body; a note's `--refs` may not name a handoff (cite it in the body, or `--conclude` it to close it out, if this session wrote it; ask before concluding another session's); each `--conclude` id must be a live handoff; a decision's `--refs` may not name a decision (cite it in the body if it still holds, `--supersedes` it if the new one replaces it whole); each `--supersedes` id must be an active decision; and neither a note's nor a decision's `--refs` may name an id this log does not hold, such as another project's (cite it in the body). See "emit: the model write path" in [`../README.md`](../README.md#emit-the-model-write-path). |
 | **A hook seems broken** | Hooks are fail-safe by design: a failure never blocks a session, it logs. Read `$DIRECTOR_HUB/health/hook.log` (one line per outcome, `ok=false` marks failures). |
@@ -602,6 +640,8 @@ events (or may hold some, when doctor could not read every log), a binary that m
 | **`adopt` imported nothing** | By design: the CLI registers only (identity + CHARTER stub). The import path is `/director:adopt` in an agent session: it triages the repo's real open loops and imports only what you confirm. |
 | **`install` refused** | Your `~/.claude/settings.json` has a malformed (non-object) `hooks` value. Director won't overwrite data it doesn't understand: fix the file, then re-run. |
 | **`install --copilot` or `uninstall --copilot` refused** | `~/.copilot/hooks/director.json` exists and is not fully Director's: either it is a file you wrote, or you added a command of your own (or a `powershell` field) to one of ours. Both verbs rewrite or delete that file whole, so Director refuses rather than destroy your work. Move your commands into another `*.json` in the same directory (Copilot loads them all), or point Director elsewhere with `DIRECTOR_COPILOT_HOOKS_PATH`, then re-run. `director doctor` names the events involved. |
+| **`install --antigravity` or `uninstall --antigravity` refused** | `hooks.json` or `plugin.json` in `~/.gemini/config/plugins/director/` is not Director's, cannot be parsed, or holds something you added; or the folder holds other files only. Both verbs rewrite or delete these files whole, so Director refuses rather than destroy your work. Move the file the message names aside (a hook of your own belongs in `~/.gemini/config/hooks.json`), then re-run. |
+| **Director is wired but silent in `agy`** | Run `director doctor`: it warns when the plugin is switched off (`agy plugin enable director` turns it back on) and fails when a hook lost its shape. If both are fine, read `$DIRECTOR_HUB/health/hook.log`: a line `no invocationNum in the payload` means this `agy` release changed what its hooks receive, which needs a Director update. |
 | **`director doctor` fails `opencode hooks` on OpenCode 2** | OpenCode 2 refuses any plugin that lacks a default export (`export default { id, setup }`), and the plugin file on disk is the OpenCode 1 shape that earlier Director releases installed, so on OpenCode 2 it never loads and Director does not fire in OpenCode sessions (#89). `doctor` runs `opencode --version` to tell, and fails only when a line of its output is a version with major 2 or more and the installed plugin has no `export default` at the start of a line. OpenCode 1 is unaffected. Re-run `director install --opencode`: the plugin this release installs carries both shapes and loads on OpenCode 1 and 2. |
 
 ---

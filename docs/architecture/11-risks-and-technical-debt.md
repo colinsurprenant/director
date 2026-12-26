@@ -62,6 +62,14 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 **`DIRECTOR_BIN` is used as set.** A relative value would name a file in the opened repository. It is the user's explicit choice, and the README asks for an absolute path.
 
+## Antigravity's undocumented transcript
+
+Limitations accepted with the Antigravity CLI adapter.
+
+**Delivery rests on a file format that is not documented.** Whether a block is due is read from Antigravity's own transcript, because no hook is told about a compaction or a resume and because a delivery state kept by Director went wrong in every version tried. A release can rename a record type or a field. [The spec](../specs/2026-12-25-antigravity-adapter-design.md#5-known-limits) lists what each change would cost: at worst two extra blocks at the start of every turn and after every compaction, or a block that does not come back after a compaction. Most of it shows only as missing or stale state, with no error, so the spec's live checks are to be repeated before a newer Antigravity version is called supported.
+
+**One model call after a compaction can lack the ground truth.** Antigravity compacts between the hook and the call. Forcing one more call at turn end would close the gap, but it spends a call and can rewrite a finished answer.
+
 ## Schema eras, version skew and retired surfaces
 
 Limitations accepted with v1.24.0, which moved the writer to schema 2 ([ADR 0005](../adr/0005-workstream-identity-and-exact-retirement.md)). The upgrade and rollback steps are in the README, under "Upgrading to v1.24.0".
@@ -70,7 +78,7 @@ Limitations accepted with v1.24.0, which moved the writer to schema 2 ([ADR 0005
 
 **The fold carries two rule sets for good.** The log is never rewritten, so the legacy marks stay for as long as a log holds a schema-1 event. A schema-1 position also stays exposed to the sweeps of any schema-1 write that comes after it, because an older binary writes schema 1 even after the upgrade. Two tests hold the line: a frozen copy of the fold that shipped before schema 2 (`internal/render/fold_v1_reference_test.go`), which the live fold must match on schema-1 events alone, and a seeded mixed-era property test (`internal/render/fold_mixed_era_property_test.go`). A change to the fold has to pass both.
 
-**Director mutes only what it recognizes.** A subagent and a Claude Code print-mode run (`claude -p`) are muted by positive signals in the hook's own payload and environment. Claude Code background and daemon sessions, team teammates running as their own process, Agent SDK hosts, every headless Codex run, headless Copilot CLI runs, `opencode run` runs and Codex threads started through the Codex app-server are not recognized: only a launcher that sets `DIRECTOR_DISABLE` mutes them. Interactive OpenCode 2 and Codex sessions on a shared service cannot be muted one by one, because the service runs its hooks in its own environment. Doctor counts only the starts Director muted itself.
+**Director mutes only what it recognizes.** A subagent and a Claude Code print-mode run (`claude -p`) are muted by positive signals in the hook's own payload and environment. Claude Code background and daemon sessions, team teammates running as their own process, Agent SDK hosts, every headless Codex run, headless Copilot CLI runs, `opencode run` runs, `agy -p` runs and Codex threads started through the Codex app-server are not recognized: only a launcher that sets `DIRECTOR_DISABLE` mutes them. Interactive OpenCode 2 and Codex sessions on a shared service cannot be muted one by one, because the service runs its hooks in its own environment. Doctor counts only the starts Director muted itself.
 
 **A retired verb stays for one release, its machinery for longer.** v1.24.0 kept `register`, `heartbeat` and `done` as stubs and `status` as an alias of `brief`, so that command copies from an older install kept working, and v1.25.0 removed them. The fleet package, the hooks' fleet rows and the retired status renderer (`internal/render/status.go`) are still in the tree: the hooks keep writing and archiving rows, and the only thing that reads them at run time is the SessionStart sibling count.
 

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-25
 
-**Status:** design agreed, not built.
+**Status:** built.
 
 Like the [Copilot adapter](2026-08-17-copilot-adapter-design.md), this is a delivery
 target and not a core change: the four event kinds, the fold and the projections stay as
@@ -40,12 +40,10 @@ changelog, and not run.
 | There is no session-end event and no compaction event | doc |
 | A skill `handoff` in a plugin `director` is listed as `director:handoff` and runs as `/director:handoff` | live |
 | `director emit -` with a quoted heredoc runs from `agy -p`, with and without an allow rule | live |
-| A plugin folder in `~/.gemini/config/plugins/` is discovered and enabled | live, listing only |
+| A plugin folder in `~/.gemini/config/plugins/` is discovered and enabled, and its hooks fire, with no change to `config.json` | live, 2026-12-26, first check of the build |
 | A folder built exactly as in section 1 passes `agy plugin validate`: three skills, one hook | live |
 
-Two rows carry risk. The transcript format is not documented, so a release can change it.
-And hooks were seen firing from a workspace plugin, not yet from the global folder: that is
-the first check of the build.
+One row carries risk: the transcript format is not documented, so a release can change it.
 
 ## Design
 
@@ -103,9 +101,9 @@ are not, as `agy` requires:
   `$director-...` (`internal/install/render.go:58`). `agy` reads that folder too, so a
   machine that also has Codex or Copilot wired lists both sets (section 5).
 - **Shims.** The shared ones, plus a new `preinvocation.sh`. The path is quoted with
-  `ShellSingleQuote`, because `agy` runs the command through `sh -c`. That function moves
-  from `internal/hook/sessionstart.go:128` to a leaf package: `internal/hook`'s tests import
-  `internal/install`, so an import the other way would be a cycle.
+  `shellquote.Single`, because `agy` runs the command through `sh -c`. That function moved
+  from `internal/hook` to a leaf package: `internal/hook`'s tests import `internal/install`,
+  so an import the other way would be a cycle.
 - **Path override.** `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` or `--settings` moves the `hooks.json`,
   and the other files are its siblings. As for the other harnesses, this is for tests: `agy`
   does not load a plugin from just any folder. A file name other than `hooks.json` is refused,
@@ -253,7 +251,8 @@ content, budget and after-compaction steps as on Claude Code.
 - The read goes backwards in pieces and stops at the first record that settles the question.
   From the third call of a turn on, that is the turn's own `USER_INPUT` at the latest. It
   never goes back more than 64 MB; if nothing was found by then, "neither exists" applies.
-  Reading 32 MB took about 12 ms, and the existing hooks take about 20 ms end to end.
+  Going through 32 MB, parsing included, took 0.2 to 0.25 s; the usual answer is in the last
+  256 KB. The existing hooks take about 20 ms end to end.
 - A transcript that is missing or unreadable counts as "neither exists", and the read error is
   logged with the send.
 - Without an `invocationNum`, a call counts as past the second. Director does not try to work

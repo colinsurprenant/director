@@ -27,7 +27,7 @@ Three kinds of documents live here, and the distinction is deliberate (it mirror
 - [`specs/2026-09-14-json-projection-design.md`](specs/2026-09-14-json-projection-design.md), the versioned machine-readable read contract (`render --json`, `show --json` and `search --json`; deterministic live projection, complete event records, folded lifecycle).
 - [`specs/2026-11-13-workstream-identity-design.md`](specs/2026-11-13-workstream-identity-design.md), the workstream identity design (a handoff retires exactly what it names; `--workstream`; schema 2; section 0.1 says what v1.24.0 built and deferred).
 - [`specs/2026-12-01-log-search-design.md`](specs/2026-12-01-log-search-design.md), the log search design (`director search`: words and filters over the whole log, folded lifecycle on every hit; `show` by ULID prefix).
-- [`specs/2026-12-25-antigravity-adapter-design.md`](specs/2026-12-25-antigravity-adapter-design.md), the Antigravity CLI adapter design (`director install --antigravity`), agreed and not built yet.
+- [`specs/2026-12-25-antigravity-adapter-design.md`](specs/2026-12-25-antigravity-adapter-design.md), the Antigravity CLI adapter design (`director install --antigravity`).
 - [`plans/2026-06-08-director-v1.md`](plans/2026-06-08-director-v1.md), the v1 build plan as executed.
 - [`review-2026-06-08-director-v1.md`](review-2026-06-08-director-v1.md), the v1 pre-merge review, findings and resolutions.
 - [`dogfood.md`](dogfood.md), the pre-code validation exercise (superseded before v1 shipped).
