@@ -33,6 +33,10 @@ const (
 	EventPostToolUse  = "posttooluse"
 	EventStop         = "stop"
 	EventSessionEnd   = "sessionend"
+
+	// EventPreInvocation is Antigravity's alone: it runs before every model call
+	// (see preinvocation.go).
+	EventPreInvocation = "preinvocation"
 )
 
 // maxHookStdinBytes bounds the hook payload read. Real SessionStart/Stop payloads
