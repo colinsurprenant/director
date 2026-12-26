@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/colinsurprenant/director/internal/event"
 	"github.com/colinsurprenant/director/internal/hook"
 	"github.com/colinsurprenant/director/internal/install"
 )
@@ -118,6 +119,9 @@ type doctorInputs struct {
 	opencodePlugin          string                // ~/.config/opencode/plugin/director.js
 	opencodeVersion         func() string         // stdout of `opencode --version`, "" when unavailable; nil skips the OpenCode 2 shape check
 	copilotHooks            string                // ~/.copilot/hooks/director.json
+	antigravityHooks        string                // the Antigravity plugin's hooks.json ("" skips the Antigravity checks)
+	antigravityStandard     string                // the hooks.json agy loads ("" skips the not-the-default-path warning)
+	antigravityConfig       string                // ~/.gemini/config/config.json ("" reads as no file)
 	hub                     string                // the coordination hub root
 	hubAllowWrite           string                // the hub form install grants in sandbox.filesystem.allowWrite
 
@@ -212,6 +216,14 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 	if err != nil {
 		return doctorInputs{}, err
 	}
+	antigravityHooks, err := install.DefaultAntigravityHooksPath()
+	if err != nil {
+		return doctorInputs{}, err
+	}
+	// Both are under the home directory with no override. Without one they are
+	// "", which skips what needs them.
+	antigravityStandard, _ := install.StandardAntigravityHooksPath()
+	antigravityConfig, _ := install.DefaultAntigravityConfigPath()
 	commandsDir, err := install.DefaultCommandsDir()
 	if err != nil {
 		return doctorInputs{}, err
@@ -270,6 +282,9 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		opencodePlugin:          opencodePlugin,
 		opencodeVersion:         doctorOpenCodeVersion,
 		copilotHooks:            copilotHooks,
+		antigravityHooks:        antigravityHooks,
+		antigravityStandard:     antigravityStandard,
+		antigravityConfig:       antigravityConfig,
 		hub:                     hub,
 		hubAllowWrite:           install.HubAllowWriteValue(),
 		settingsDirectorBin:     settingsBin,
@@ -305,9 +320,10 @@ func diagnose(in doctorInputs) doctorReport {
 	codexCheck, codexPresent := codexHooksCheck(in)
 	opencodeCheck, opencodeShown, opencodeWired := opencodeHooksCheck(in)
 	copilotCheck, copilotPresent := copilotHooksCheck(in)
+	antigravityCheck, antigravityShown, antigravityWired := antigravityHooksCheck(in)
 	claudePresent := install.ManagedEntriesPresent(in.settingsPath, in.hooksDir)
 	claudeAbsent := !claudePresent && install.SettingsParseError(in.settingsPath) == nil
-	if !claudeAbsent || (!codexPresent && !opencodeWired && !copilotPresent) {
+	if !claudeAbsent || (!codexPresent && !opencodeWired && !copilotPresent && !antigravityWired) {
 		r.checks = append(r.checks, claudeHooksCheck(in))
 	}
 	if codexPresent {
@@ -321,6 +337,9 @@ func diagnose(in doctorInputs) doctorReport {
 	}
 	if copilotPresent {
 		r.checks = append(r.checks, copilotCheck)
+	}
+	if antigravityShown {
+		r.checks = append(r.checks, antigravityCheck)
 	}
 	// The sandbox grant is a Claude Code setting, so it is only assessable where a
 	// CC install actually exists: on an absent or malformed settings.json the
@@ -561,6 +580,132 @@ func copilotDocumentDrift(path string) string {
 		return "it carries top-level field(s) Director never writes (" + strings.Join(foreign, ", ") + ")"
 	}
 	return ""
+}
+
+const antigravityCheckTitle = "antigravity hooks"
+
+// antigravityHooksCheck reports the Antigravity side. It returns the row,
+// whether to show it, and whether Antigravity counts as wired; the first of
+// these two that fits decides:
+//
+//   - it is our install: hooks.json holds any Director command, or it cannot be
+//     read and plugin.json is ours. The row fails unless each of the three events
+//     carries its own shim in the shape agy needs, plugin.json names the plugin,
+//     and the shims are there.
+//   - it is not wired: plugin.json is ours beside a hooks.json with no Director
+//     command, or one of the two cannot be read and neither proves anything. The
+//     row warns, and like an unreadable OpenCode plugin it does not stand in for
+//     the Claude Code check.
+//
+// Anything else, somebody else's plugin of the same name included, has no row.
+// The row says "wired", never "running": an organization's policy can block
+// plugins, and doctor cannot see that.
+func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
+	if in.antigravityHooks == "" {
+		return check{}, false, false
+	}
+	p := install.InspectAntigravity(in.antigravityHooks, in.hooksDir)
+	// The remedy. When install would refuse the folder over one of the two files,
+	// that file has to be moved aside first.
+	var refused []string
+	if p.HooksRefusal != "" {
+		refused = append(refused, in.antigravityHooks)
+	}
+	if p.ManifestRefusal != "" {
+		refused = append(refused, p.ManifestPath)
+	}
+	// A folder that is something else is what stands in the way, not the files
+	// that cannot be read through it.
+	folder := filepath.Dir(in.antigravityHooks)
+	if fi, err := os.Stat(folder); err == nil && !fi.IsDir() {
+		refused = []string{folder}
+	}
+	remedy := "run `director install --antigravity`"
+	if len(refused) > 0 {
+		remedy = "move " + strings.Join(refused, " and ") + " aside first, then " + remedy
+	}
+
+	if !p.Wired && !(p.HooksErr != nil && p.ManifestOurs) {
+		var why string
+		switch {
+		case p.ManifestOurs && !p.HooksPresent:
+			why = fmt.Sprintf("%s is Director's, but there is no %s beside it, so Antigravity is not wired", p.ManifestPath, in.antigravityHooks)
+		case p.ManifestOurs:
+			why = fmt.Sprintf("%s is Director's, but %s holds no Director command, so Antigravity is not wired", p.ManifestPath, in.antigravityHooks)
+		case p.HooksErr != nil || p.ManifestErr != nil:
+			var unread []string
+			if p.HooksErr != nil {
+				unread = append(unread, fmt.Sprintf("cannot read %s (%v)", in.antigravityHooks, p.HooksErr))
+			}
+			if p.ManifestErr != nil {
+				unread = append(unread, fmt.Sprintf("cannot read %s (%v)", p.ManifestPath, p.ManifestErr))
+			}
+			why = strings.Join(unread, "; ") + ": Director cannot tell whether its Antigravity plugin is installed there"
+		default:
+			return check{}, false, false
+		}
+		return check{antigravityCheckTitle, levelWarn, why + "; " + remedy + "."}, true, false
+	}
+
+	var failures, warnings []string
+	switch {
+	case p.HooksErr != nil:
+		failures = append(failures, fmt.Sprintf("cannot read %s (%v)", in.antigravityHooks, p.HooksErr))
+	case len(p.Unwired) > 0:
+		failures = append(failures, fmt.Sprintf("%s does not carry Director's command for %s (each event needs its own shim under %s, with the DIRECTOR_HOOK_AGENT=antigravity prefix, in the shape agy reads)",
+			in.antigravityHooks, strings.Join(p.Unwired, ", "), in.hooksDir))
+	}
+	switch {
+	case !p.ManifestPresent:
+		failures = append(failures, fmt.Sprintf("%s is missing, and agy does not load the plugin without it", p.ManifestPath))
+	case p.ManifestErr != nil:
+		failures = append(failures, fmt.Sprintf("cannot read %s (%v)", p.ManifestPath, p.ManifestErr))
+	case !p.ManifestNamed:
+		failures = append(failures, fmt.Sprintf("%s does not name the plugin \"director\"", p.ManifestPath))
+	}
+	if missing := missingShims(in.hooksDir, install.AntigravityShims()); len(missing) > 0 {
+		failures = append(failures, fmt.Sprintf("shims are missing from %s (%s)", in.hooksDir, strings.Join(missing, ", ")))
+	}
+
+	// Content that is not ours does not stop the hooks, but both verbs refuse the
+	// folder over it, and a ✓ would leave that refusal unexplained.
+	if p.HooksRefusal != "" && p.HooksErr == nil {
+		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder until that file is moved aside", in.antigravityHooks, p.HooksRefusal))
+	}
+	if p.ManifestRefusal != "" && p.ManifestErr == nil {
+		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder until that file is moved aside", p.ManifestPath, p.ManifestRefusal))
+	}
+	warnings = append(warnings, install.AntigravitySwitchWarnings(in.antigravityHooks, in.antigravityConfig)...)
+	skillsDir := filepath.Join(folder, "skills")
+	if files, err := install.AntigravitySkillFiles(skillsDir); err != nil {
+		warnings = append(warnings, fmt.Sprintf("cannot render the skills this binary installs: %v", err))
+	} else {
+		var missing []string
+		for _, f := range files {
+			// A skill that is there but unreadable or stale is the copies check's.
+			if _, err := os.Stat(f.Path); err != nil && event.PathTrulyAbsent(f.Path, err) {
+				missing = append(missing, filepath.Base(filepath.Dir(f.Path)))
+			}
+		}
+		if len(missing) > 0 {
+			warnings = append(warnings, fmt.Sprintf("skills are missing from %s (%s); %s to restore them", skillsDir, strings.Join(missing, ", "), remedy))
+		}
+	}
+	if in.antigravityStandard != "" && filepath.Clean(in.antigravityHooks) != in.antigravityStandard {
+		warnings = append(warnings, antigravityPathNotice(in.antigravityHooks))
+	}
+
+	switch {
+	case len(failures) > 0:
+		detail := strings.Join(failures, "; ") + "; " + remedy + "."
+		if len(warnings) > 0 {
+			detail += " Also: " + strings.Join(warnings, "; ") + "."
+		}
+		return check{antigravityCheckTitle, levelFail, detail}, true, true
+	case len(warnings) > 0:
+		return check{antigravityCheckTitle, levelWarn, fmt.Sprintf("wired in %s, but %s.", in.antigravityHooks, strings.Join(warnings, "; "))}, true, true
+	}
+	return check{antigravityCheckTitle, levelOK, fmt.Sprintf("wired in %s", in.antigravityHooks)}, true, true
 }
 
 // opencodeHooksCheck reports the OpenCode side only when its managed plugin is
