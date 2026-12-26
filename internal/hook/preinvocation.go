@@ -24,9 +24,10 @@ import (
 //
 // Nothing about a delivery is stored. agy records what a hook injected in the
 // conversation's transcript, so the transcript is what says whether the block is
-// there: a delivery that was lost left no record and repairs itself, and a rewind or
-// a fork needs no rule. The price is a transcript format agy does not document; the
-// spec's section 5 says what each change to it would cost.
+// there: a delivery that was lost left no record and repairs itself, and a fork
+// starts a transcript of its own, with no block in it. The price is a transcript
+// format agy does not document; the spec's section 5 says what each change to it
+// would cost.
 
 // deliveryCalls is how many model calls may carry a due block: the first ones of a
 // turn, and the first ones a hook sees after a compaction inside a turn. The second
@@ -152,6 +153,7 @@ func (d delivery) due(opening bool) string {
 // antigravityRecord is one line of agy's transcript, as far as Director reads it.
 // Every field is lenient, so only a line that is no JSON object fails to parse.
 type antigravityRecord struct {
+	Step      lenientCount    `json:"step_index"`
 	Type      lenientString   `json:"type"`
 	Source    lenientString   `json:"source"`
 	CreatedAt lenientString   `json:"created_at"`
@@ -183,9 +185,15 @@ func (r antigravityRecord) marker() (string, bool) {
 // turn's opening calls only a compaction inside the turn matters, so the read then
 // ends at the turn's own USER_INPUT at the latest. On an error the result is the
 // zero delivery, which reads as "neither is there".
+//
+// What a rewind undid is not in the context any more, but agy leaves it in the
+// file and goes on from the step it went back to. Steps only ever count up
+// otherwise, so a record whose step is not below that of every later record was
+// undone, and is passed over as if it were not there.
 func lastDelivery(path, marker string, opening bool) (delivery, error) {
 	var d delivery
 	var newer time.Time // created_at of the nearest later record that has a valid one
+	var step *int       // the lowest step among the later records
 	err := readLinesBackward(path, func(line []byte) bool {
 		var rec antigravityRecord
 		if json.Unmarshal(line, &rec) != nil {
@@ -193,6 +201,12 @@ func lastDelivery(path, marker string, opening bool) (delivery, error) {
 			// after a compaction open for good.
 			d.responses++
 			return true
+		}
+		if n := rec.Step.n; n != nil {
+			if step != nil && *n >= *step {
+				return true
+			}
+			step = n
 		}
 		if at, err := time.Parse(time.RFC3339, string(rec.CreatedAt)); err == nil {
 			if !newer.IsZero() && newer.Sub(at) > render.IdleAfter {

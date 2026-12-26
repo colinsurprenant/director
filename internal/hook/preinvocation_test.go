@@ -31,6 +31,7 @@ type agySession struct {
 	ws   identity.Workstream // the checkout the session is in
 	sent []string            // one "<source>@<turn>.<call>" per block sent
 	n    int                 // turns so far
+	step int                 // the step_index of the next record
 
 	// hook answers a call with the Source it delivers for and the text it injects,
 	// "" for nothing. The default is the rule alone.
@@ -40,6 +41,7 @@ type agySession struct {
 	unrecorded bool              // injected text leaves no record
 	number     func(n int) *int  // the invocationNum sent for call n
 	rename     *strings.Replacer // applied to every record written
+	fixedStep  bool              // every record has the same step_index
 }
 
 func newAgySession(t *testing.T) *agySession {
@@ -77,7 +79,10 @@ func (s *agySession) raw(text string) {
 func (s *agySession) record(kind, source, content string) {
 	s.t.Helper()
 	s.now = s.now.Add(time.Second)
-	s.raw(s.rename.Replace(`{"step_index":1,"source":`+jsonString(source)+`,"type":`+jsonString(kind)+
+	if s.step++; s.fixedStep {
+		s.step = 1
+	}
+	s.raw(s.rename.Replace(fmt.Sprintf(`{"step_index":%d,`, s.step-1)+`"source":`+jsonString(source)+`,"type":`+jsonString(kind)+
 		`,"status":"DONE","created_at":"`+s.now.Format(time.RFC3339)+`","content":`) + jsonString(content) + "}\n")
 }
 
@@ -130,6 +135,10 @@ func (s *agySession) slashCompact(message bool) {
 		s.record("PLANNER_RESPONSE", "MODEL", "an answer from the summary")
 	}
 }
+
+// rewind is `/rewind` to the message at step: agy removes nothing from the file and
+// numbers on from there.
+func (s *agySession) rewind(step int) { s.step = step }
 
 func (s *agySession) pause(d time.Duration) { s.now = s.now.Add(d) }
 
@@ -258,6 +267,52 @@ func TestAntigravityDelivery(t *testing.T) {
 			}
 			s.turn(5, turnOpts{})
 		}, []string{"compact@1.0"}},
+		{"a rewind to the first question after /compact", func(s *agySession) {
+			s.turn(3, turnOpts{})
+			s.slashCompact(false)
+			question := s.step
+			s.turn(3, turnOpts{})
+			s.rewind(question)
+			s.turn(3, turnOpts{})
+			s.turn(3, turnOpts{})
+		}, []string{"startup@1.0", "compact@2.0", "compact@3.0"}},
+		{"a rewind to before a compaction", func(s *agySession) {
+			s.turn(3, turnOpts{})
+			question := s.step
+			s.turn(6, turnOpts{compact: []int{2}})
+			s.rewind(question)
+			s.turn(6, turnOpts{})
+		}, []string{"startup@1.0", "compact@2.3"}},
+		{"a rewind past the only block", func(s *agySession) {
+			s.turn(3, turnOpts{lose: []int{0, 1}})
+			question := s.step
+			s.turn(3, turnOpts{})
+			s.rewind(question)
+			s.turn(3, turnOpts{})
+		}, []string{"startup@2.0", "startup@3.0"}},
+		{"a rewind that leaves the block in place", func(s *agySession) {
+			s.turn(3, turnOpts{})
+			question := s.step
+			s.turn(3, turnOpts{})
+			s.rewind(question)
+			s.turn(3, turnOpts{})
+			s.rewind(question + 1)
+			s.turn(3, turnOpts{})
+		}, []string{"startup@1.0"}},
+		{"what a rewind undid is no pause and no response", func(s *agySession) {
+			s.turn(3, turnOpts{})
+			question := s.step
+			s.pause(long)
+			s.turn(3, turnOpts{lose: []int{0, 1}})
+			s.rewind(question)
+			s.now = s.now.Add(-long)
+			s.turn(3, turnOpts{})
+		}, []string{"startup@1.0"}},
+		{"a fork starts a transcript of its own", func(s *agySession) {
+			s.turn(3, turnOpts{})
+			s.path = filepath.Join(s.t.TempDir(), "fork.jsonl")
+			s.turn(3, turnOpts{})
+		}, []string{"startup@1.0", "startup@2.0"}},
 		{"the marker quoted in a prompt, a tool result and another harness message", func(s *agySession) {
 			s.record("USER_INPUT", "USER_EXPLICIT", "what is "+groundTruthMarker(s.ws)+"?")
 			s.record("GENERIC", "MODEL", groundTruthMarker(s.ws))
@@ -357,6 +412,15 @@ func TestAntigravityFormatChanges(t *testing.T) {
 			s.slashCompact(false)
 			s.turn(9, turnOpts{lose: []int{0, 1}})
 		}, []string{"startup@1.0", "compact@2.2"}},
+		{"step_index is gone", rename(`"step_index"`, `"index"`), func(s *agySession) {
+			session(s)
+			question := s.step
+			s.turn(3, turnOpts{})
+			s.rewind(question)
+			s.turn(3, turnOpts{})
+		}, []string{"startup@1.0", "compact@1.11", "compact@2.11", "compact@3.0"}},
+		{"step_index no longer counts", func(s *agySession) { s.fixedStep = true }, session,
+			[]string{"startup@1.0", "startup@1.1", "startup@2.0", "startup@2.1", "startup@3.0", "startup@3.1"}},
 		{"created_at is gone", rename(`"created_at"`, `"at"`), func(s *agySession) {
 			s.turn(3, turnOpts{})
 			s.pause(72 * time.Hour)
