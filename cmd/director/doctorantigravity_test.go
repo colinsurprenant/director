@@ -282,6 +282,75 @@ func TestDoctorAntigravityNotWired(t *testing.T) {
 	}
 }
 
+// TestDoctorAntigravityBlockedSkills: install refuses the folder over what stands
+// where a skill goes, so doctor has to name it and not only say to reinstall.
+func TestDoctorAntigravityBlockedSkills(t *testing.T) {
+	for name, block := range map[string]func(t *testing.T, folder string) string{
+		"a file where the skills go": func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "skills")
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			put(t, path, "x")
+			return path
+		},
+		"a link that leads nowhere at a skill's path": func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "skills", "adopt", "SKILL.md")
+			drop(t, path)
+			if err := os.Symlink(filepath.Join(folder, "gone"), path); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := antigravityOnly(t)
+			path := block(t, filepath.Dir(in.antigravityHooks))
+			row := antigravityRow(t, diagnose(in))
+			if row.level != levelWarn || !strings.Contains(row.detail, path) || !strings.Contains(row.detail, "move it aside first, because install and uninstall refuse") {
+				t.Errorf("row = %+v, want %s named with what to do", row, path)
+			}
+			if err := os.Rename(path, filepath.Join(t.TempDir(), "moved")); err != nil {
+				t.Fatal(err)
+			}
+			followRemedy(t, in, "")
+		})
+	}
+}
+
+// TestDoctorAntigravityOtherFileName: install refuses the name and agy reads no
+// such file, so the variable is what is wrong, whatever the file holds.
+func TestDoctorAntigravityOtherFileName(t *testing.T) {
+	in := antigravityOnly(t)
+	other := filepath.Join(filepath.Dir(in.antigravityHooks), "director.json")
+	if err := os.Rename(in.antigravityHooks, other); err != nil {
+		t.Fatal(err)
+	}
+	in.antigravityHooks = other
+	rep := diagnose(in)
+	if row := antigravityRow(t, rep); row.level != levelWarn || !strings.Contains(row.detail, "DIRECTOR_ANTIGRAVITY_HOOKS_PATH") {
+		t.Errorf("row = %+v, want a warning that names the variable", row)
+	}
+	if rep.healthy || !hasCheck(rep, "claude code hooks") {
+		t.Errorf("it must not count as wired: %+v", rep.checks)
+	}
+}
+
+// TestDoctorAntigravityNotWiredAndIdle: the remedy alone would not make agy run a
+// plugin that is switched off, or that is where agy does not look.
+func TestDoctorAntigravityNotWiredAndIdle(t *testing.T) {
+	in := antigravityOnly(t)
+	put(t, in.antigravityHooks, usersHooksJSON)
+	editJSON(t, manifestOf(in), func(r map[string]any) { r["disabled"] = true })
+	in.antigravityStandard = filepath.Join(t.TempDir(), "hooks.json")
+	row := antigravityRow(t, diagnose(in))
+	for _, want := range []string{"holds no Director command", `"disabled": true`, "agy may not load a plugin from"} {
+		if !strings.Contains(row.detail, want) {
+			t.Errorf("row lacks %q: %+v", want, row)
+		}
+	}
+}
+
 // TestDoctorAntigravityAfterUninstall: our plugin.json with no hooks.json is what
 // uninstall leaves for the user's files, and not something to repair.
 func TestDoctorAntigravityAfterUninstall(t *testing.T) {

@@ -103,7 +103,8 @@ are not, as `agy` requires:
   `$director-...` (`internal/install/render.go`). `agy` reads that folder too, so a
   machine that also has Codex or Copilot wired lists both sets (section 5).
 - **Shims.** The shared ones, plus a new `preinvocation.sh`. The path is quoted with
-  `shellquote.Single`, because `agy` runs the command through `sh -c`. That function moved
+  `shellquote.Single`, because `agy` runs the command through `sh -c`, in the folder that holds
+  `hooks.json` and not in the session's. That function moved
   from `internal/hook` to a leaf package: `internal/hook`'s tests import `internal/install`,
   so an import the other way would be a cycle.
 - **Path override.** `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` or `--settings` moves the `hooks.json`,
@@ -355,6 +356,9 @@ included. As for Copilot, any Director command in the file is enough to spare th
   says which, and Antigravity does not count as wired, as for an unreadable OpenCode plugin
   (`cmd/director/doctorcmd.go`).
 
+A `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` whose file is not called `hooks.json` gets a warning that
+names the variable, and nothing there counts as wired.
+
 Our `plugin.json` with no `hooks.json` beside it has no row: that is what uninstall leaves for
 a user's own files.
 
@@ -369,7 +373,8 @@ It also warns:
   the same. `"enabled": false` in `hooks.json` is the third switch. No `config.json` means no
   entry; one that cannot be read or parsed makes the row say that the switch is unknown.
   `install` prints the same warnings and still succeeds.
-- On content that is not ours, on a missing skill, and on a skill that is not the text this
+- On content that is not ours, on something in a skill's place that makes `install` refuse the
+  folder, on a missing skill, and on a skill that is not the text this
   binary would write: when `hooks.json` holds a Director command, the plugin's skills join
   `copiesChecks` (`cmd/director/doctorchecks.go`).
 

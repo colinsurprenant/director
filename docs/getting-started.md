@@ -106,7 +106,7 @@ installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SET
 
 `director install` is **self-contained and idempotent**:
 
-- It writes the four hook **shims** (embedded in the binary) into `~/.claude/director/hooks/`, executable.
+- It writes the five hook **shims** (embedded in the binary; one is for Antigravity CLI alone) into `~/.claude/director/hooks/`, executable.
   There is no manual copy step.
 - It merges four hooks into `~/.claude/settings.json` (`SessionStart`, `PostToolUse`, `Stop`, `SessionEnd`), each tagged
   `"_managedBy":"director"` so they coexist with GSD and any hand-rolled hooks. Re-running changes nothing.

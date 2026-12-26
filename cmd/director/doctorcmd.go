@@ -606,10 +606,19 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	if in.antigravityHooks == "" {
 		return check{}, false, false
 	}
+	if filepath.Base(in.antigravityHooks) != "hooks.json" {
+		return check{antigravityCheckTitle, levelWarn, fmt.Sprintf("DIRECTOR_ANTIGRAVITY_HOOKS_PATH is %s, and agy reads no file but hooks.json in a plugin, so nothing there can be wired: correct the variable or unset it.", in.antigravityHooks)}, true, false
+	}
 	p := install.InspectAntigravity(in.antigravityHooks, in.hooksDir)
 	remedy := "run `director install --antigravity`"
 	if first := p.MoveFirst(in.antigravityHooks); first != "" {
 		remedy = first + ", then " + remedy
+	}
+	// What keeps agy from running the plugin however good its files are. It is said
+	// on every row, since the remedy alone would not cure it.
+	idle := install.AntigravitySwitchWarnings(in.antigravityHooks, in.antigravityConfig)
+	if in.antigravityStandard != "" && filepath.Clean(in.antigravityHooks) != in.antigravityStandard {
+		idle = append(idle, antigravityPathNotice(in.antigravityHooks))
 	}
 
 	if !p.Wired && !(p.HooksErr != nil && p.ManifestOurs) {
@@ -629,7 +638,11 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 		default:
 			return check{}, false, false
 		}
-		return check{antigravityCheckTitle, levelWarn, why + "; " + remedy + "."}, true, false
+		detail := why + "; " + remedy + "."
+		if len(idle) > 0 {
+			detail += " Also: " + strings.Join(idle, "; ") + "."
+		}
+		return check{antigravityCheckTitle, levelWarn, detail}, true, false
 	}
 
 	var failures, warnings []string
@@ -660,14 +673,16 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	if p.ManifestRefusal != "" && p.ManifestErr == nil {
 		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder: %s", p.ManifestPath, p.ManifestRefusal, p.MoveFirst(in.antigravityHooks)))
 	}
-	warnings = append(warnings, install.AntigravitySwitchWarnings(in.antigravityHooks, in.antigravityConfig)...)
-	skillsDir := filepath.Join(filepath.Dir(in.antigravityHooks), "skills")
-	if files, err := install.AntigravitySkillFiles(skillsDir); err != nil {
+	folder := filepath.Dir(in.antigravityHooks)
+	skillsDir := filepath.Join(folder, "skills")
+	if err := install.CheckAntigravitySkillPaths(folder); err != nil {
+		warnings = append(warnings, fmt.Sprintf("%v, because install and uninstall refuse the folder over it", err))
+	} else if files, err := install.AntigravitySkillFiles(skillsDir); err != nil {
 		warnings = append(warnings, fmt.Sprintf("cannot render the skills this binary installs: %v", err))
 	} else {
 		var missing []string
 		for _, f := range files {
-			// A skill that is there but unreadable or stale is the copies check's.
+			// A skill that is there but stale is the copies check's.
 			if _, err := os.Stat(f.Path); err != nil && event.PathTrulyAbsent(f.Path, err) {
 				missing = append(missing, filepath.Base(filepath.Dir(f.Path)))
 			}
@@ -676,9 +691,7 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 			warnings = append(warnings, fmt.Sprintf("skills are missing from %s (%s); %s to restore them", skillsDir, strings.Join(missing, ", "), remedy))
 		}
 	}
-	if in.antigravityStandard != "" && filepath.Clean(in.antigravityHooks) != in.antigravityStandard {
-		warnings = append(warnings, antigravityPathNotice(in.antigravityHooks))
-	}
+	warnings = append(warnings, idle...)
 
 	switch {
 	case len(failures) > 0:

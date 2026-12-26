@@ -664,30 +664,12 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	if reason := f.plugin.ManifestRefusal; reason != "" {
 		return f, fmt.Errorf("%s %s; %s", f.plugin.ManifestPath, reason, f.plugin.MoveFirst(hooksPath))
 	}
-	skillsDir := filepath.Join(f.dir, antigravitySkillsDir)
-	skills, err := AntigravitySkillFiles(skillsDir)
-	if err != nil {
+	if err := CheckAntigravitySkillPaths(f.dir); err != nil {
 		return f, err
 	}
-	dirs := []string{skillsDir} // before the ones inside it, so no check goes through a symlink
-	for _, s := range skills {
-		dirs = append(dirs, filepath.Dir(s.Path))
-	}
-	for _, dir := range dirs {
-		switch fi, err := os.Lstat(dir); {
-		case err != nil && !event.PathTrulyAbsent(dir, err):
-			return f, fmt.Errorf("%s cannot be read (%w); move it aside first", dir, err)
-		case err == nil && !fi.IsDir():
-			return f, fmt.Errorf("%s is not a directory of the plugin's own (%s); move it aside first", dir, fi.Mode())
-		}
-	}
-	for _, s := range skills {
-		switch fi, err := os.Stat(s.Path); {
-		case err != nil && !event.PathTrulyAbsent(s.Path, err):
-			return f, fmt.Errorf("%s cannot be read (%w); move it aside first", s.Path, err)
-		case err == nil && !fi.Mode().IsRegular():
-			return f, fmt.Errorf("%s is not a regular file (%s); move it aside first", s.Path, fi.Mode())
-		}
+	skills, err := AntigravitySkillFiles(filepath.Join(f.dir, antigravitySkillsDir))
+	if err != nil {
+		return f, err
 	}
 	entries, err := os.ReadDir(f.dir)
 	if err != nil {
@@ -715,6 +697,38 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's; %s", antigravityHooksFile, antigravityManifestFile, moveFolderFirst(f.dir))
 	}
 	return f, nil
+}
+
+// CheckAntigravitySkillPaths reports what stands in the way of the skills in the
+// plugin folder dir, and what to do about it: something other than a real
+// directory where one goes, or other than a regular file at a skill's own path.
+func CheckAntigravitySkillPaths(dir string) error {
+	skillsDir := filepath.Join(dir, antigravitySkillsDir)
+	skills, err := AntigravitySkillFiles(skillsDir)
+	if err != nil {
+		return err
+	}
+	dirs := []string{skillsDir} // before the ones inside it, so no check goes through a symlink
+	for _, s := range skills {
+		dirs = append(dirs, filepath.Dir(s.Path))
+	}
+	for _, d := range dirs {
+		switch fi, err := os.Lstat(d); {
+		case err != nil && !event.PathTrulyAbsent(d, err):
+			return fmt.Errorf("%s cannot be read (%w); move it aside first", d, err)
+		case err == nil && !fi.IsDir():
+			return fmt.Errorf("%s is not a directory of the plugin's own (%s); move it aside first", d, fi.Mode())
+		}
+	}
+	for _, s := range skills {
+		switch fi, err := os.Stat(s.Path); {
+		case err != nil && !event.PathTrulyAbsent(s.Path, err):
+			return fmt.Errorf("%s cannot be read (%w); move it aside first", s.Path, err)
+		case err == nil && !fi.Mode().IsRegular():
+			return fmt.Errorf("%s is not a regular file (%s); move it aside first", s.Path, fi.Mode())
+		}
+	}
+	return nil
 }
 
 // scanSkills sorts what the skills directory holds into leftovers and the user's
