@@ -106,27 +106,24 @@ are not, as `agy` requires:
   `ShellSingleQuote`, because `agy` runs the command through `sh -c`. That function moves
   from `internal/hook/sessionstart.go:128` to a leaf package: `internal/hook`'s tests import
   `internal/install`, so an import the other way would be a cycle.
-- **Path override.** The target is the `hooks.json`; `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` or
-  `--settings` moves it, and the other files are its siblings. `agy` looks for plugins only in
-  its own folders and in those a `plugins.json` lists, so a plugin written anywhere else does
-  not load. The override is for tests and for people who register the folder themselves. For
-  any path but the default, `install` says so. Doctor looks at the default path or the
-  variable's, never at one given with `--settings`, as for Copilot
-  (`internal/install/copilot.go:276`); for the variable's, its row warns that it cannot tell
-  whether `agy` loads the plugin.
+- **Path override.** `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` or `--settings` moves the `hooks.json`,
+  and the other files are its siblings. As for the other harnesses, this is for tests: `agy`
+  does not load a plugin from just any folder. A file name other than `hooks.json` is refused,
+  because `agy` reads no other. For any path but the default, `install` says that `agy` may
+  not load it, and so does doctor's row when the variable is set to one. Doctor never sees a
+  path given with `--settings`, as for Copilot (`internal/install/copilot.go:276`).
 
 **Ownership.** Two files can prove that the folder is ours:
 
 - `hooks.json`, when it holds at least one Director command and nothing Director does not
   write, the rule Copilot's file follows (`copilotManaged`, `internal/install/copilot.go:403`).
   An empty `{}` proves nothing.
-- `plugin.json`, when its `description` is the one above and it holds no other fields than
-  Director writes. The description is the marker, as `_managedBy` is in the OpenCode plugin
-  (`internal/install/opencode.go:51`). A name and a repository address alone prove nothing:
-  another plugin can carry both.
+- `plugin.json`, when its three fields are exactly the ones above. The description is the
+  marker, as `_managedBy` is in the OpenCode plugin (`internal/install/opencode.go:51`). A
+  name and a repository address alone prove nothing: another plugin can carry both.
 
-The user's switches, `"enabled"` on the hook and `"disabled"` in `plugin.json`, do not make a
-file foreign, whichever value they have, and a reinstall keeps them.
+Each may also hold the user's switch, `true` or `false`: `"enabled"` in `hooks.json`, beside the
+three events, and `"disabled"` in `plugin.json`. A reinstall keeps it.
 
 The first row that fits decides, so one proof never outweighs a foreign file beside it:
 
@@ -169,7 +166,7 @@ handler learns a second set of names:
 | `TranscriptPath`, `CWD`, `HookEventName` | `transcriptPath`, `cwd`, `hookEventName` |
 | `StopHookActive` | `continuationActive` |
 | `ToolName` | `toolCall.name` |
-| new: `Invocation`, optional | `invocationNum`: which model call of the turn this is, from 0. Only `PreInvocation` has it; section 3 says what a missing one means there |
+| new: `Invocation`, optional | `invocationNum`: which model call of the turn this is, from 0. Only `PreInvocation` has it; section 3 says what a missing one means |
 | `Source` | not sent; Director sets it (section 3) |
 
 `lastUserInput` holds what the user typed. Director does not decode it, log it or store it.
@@ -225,9 +222,8 @@ a block or a `CHECKPOINT`. That record decides:
 
 At any other call nothing is sent. This is what keeps a fault from flooding the session: if a
 release stopped recording injected text, every call would look due, and the cost is at most
-two blocks per turn and two per compaction. If it renamed `PLANNER_RESPONSE`, the second
-moment never comes and the next turn delivers. No counter has to be kept, reset or cleaned
-up, and nothing can switch delivery off for good.
+two blocks per turn and two per compaction. No counter has to be kept, reset or cleaned up.
+Section 5 lists what each change in `agy`'s format would cost.
 
 So a move to another checkout, or a pause of more than 4 hours, that comes after a turn's
 second call is answered at the next turn. Claude Code does not refresh in the middle of a
@@ -255,15 +251,10 @@ content, budget and after-compaction steps as on Claude Code.
   From the third call of a turn on, that is the turn's own `USER_INPUT` at the latest. It
   never goes back more than 64 MB; if nothing was found by then, "neither exists" applies.
   Reading 32 MB took about 12 ms, and the existing hooks take about 20 ms end to end.
-- A transcript that is missing or unreadable counts as "neither exists": as long as the
-  payload has `invocationNum`, the block is sent at the start of each turn.
-- If a release drops `invocationNum`, a call counts as a turn's first only when the transcript
-  can be read and nothing but `SYSTEM_MESSAGE` records follow its newest `USER_INPUT`. Any
-  other call counts as past the second. That costs the retry at the start of a turn, and it
-  keeps the bound even if `PLANNER_RESPONSE` is renamed too. If the transcript cannot be read
-  either, no call can be told from another, and nothing is sent until it can: a session
-  without the block is a smaller fault than the block before every model call. Each of these
-  calls writes a health line, since nothing else would show it.
+- A transcript that is missing or unreadable counts as "neither exists", and the read error is
+  logged with the send.
+- Without an `invocationNum`, a call counts as past the second. Director does not try to work
+  the number out from the transcript. Each such call writes a health line.
 - Outside a git repo there is nothing to send, which is logged at the first call of a turn
   only. A git repo with no Director project does get a block, as on every harness: the
   preamble, an empty charter and an empty digest.
@@ -296,10 +287,19 @@ The user-facing docs name the first one.
   one, which is the next user message if that call ended the turn. This was seen live: a
   session compacted just before its final answer gave the outdated value. `/compact
   <message>` answers from the summary in the same way.
-- **If `CHECKPOINT` is renamed**, delivery after a compaction stops silently: the old block is
-  still in the transcript, so nothing looks missing. Only a conversation that pauses for more
-  than 4 hours is repaired. The live checks below belong to every bump of the supported `agy`
-  version.
+- **The design reads a format `agy` does not document.** This is what each change would cost.
+  Most of it would show only as missing or stale state, so the live checks below belong to
+  every bump of the supported `agy` version.
+
+  | If a release changes this | Then |
+  |---|---|
+  | `invocationNum` is gone | nothing is sent or registered at the start of a turn; a compaction inside a turn is still answered. If only the 0 is left out, the second call delivers |
+  | the transcript cannot be read | two blocks at the start of every turn, none after a compaction inside one |
+  | injected text is not recorded, or `SYSTEM_MESSAGE` is renamed | two blocks per turn and two per compaction |
+  | `CHECKPOINT` is renamed | no delivery after a compaction: the old block is still in the transcript, so nothing looks missing |
+  | `PLANNER_RESPONSE` or `USER_INPUT` is renamed | a compaction inside a turn is answered at the next turn |
+  | `created_at` is gone or in another form | the 4-hour rule stops |
+
 - **One conversation open in two windows** shares one liveness row, so the first window to
   end a turn archives it for both until the other's next tool call or turn. Two calls at the
   same moment can also send the block twice.
@@ -318,24 +318,26 @@ included. As for Copilot, any Director command in the file is enough to spare th
 
 `doctor` shows a row in two cases, and the first that fits decides:
 
-- **It is our install:** `hooks.json` holds any Director command, or `plugin.json` is ours and a
-  `hooks.json` is there in whatever state. As for Copilot, a hook the user added does not hide
-  the row. Antigravity counts as wired. The row fails unless each of the three events carries
-  its own shim, with the prefix and in the shape `agy` needs, so a `hooks.json` that is broken
-  or replaced by `{}` fails. It also fails on a `plugin.json` that is missing or broken, and on
-  a missing shim, checked against this harness's own set and not `ExpectedShims`.
-- **It cannot be told:** neither file proves anything, and one of them cannot be read or parsed.
-  The row warns, and Antigravity does not count as wired, as for an unreadable OpenCode plugin
+- **It is our install:** `hooks.json` holds any Director command, or it cannot be read or parsed
+  and `plugin.json` is ours. As for Copilot, a hook the user added does not hide the row.
+  Antigravity counts as wired. The row fails unless each of the three events carries its own
+  shim, with the prefix and in the shape `agy` needs. It also fails on a `plugin.json` that is
+  missing, broken or without its name, and on a missing shim, checked against this harness's
+  own set and not `ExpectedShims`. When a broken file is the reason, the remedy says to move it
+  aside first, since `install` refuses it.
+- **It is not wired:** `plugin.json` is ours beside a `hooks.json` with no Director command, or
+  neither file proves anything and one of them cannot be read or parsed. The row warns and
+  says which, and Antigravity does not count as wired, as for an unreadable OpenCode plugin
   (`cmd/director/doctorcmd.go:585`).
 
 It also warns:
 
 - When the plugin is switched off, which otherwise looks like a working install. `agy` looks
-  first for the folder's entry under `plugins` in `config.json`, and at `"disabled"` in
-  `plugin.json` only when there is none, so doctor does the same. `"enabled": false` on the
-  hook is the third switch. `install` prints the same warning, because these settings survive
-  a reinstall. `config.json` is the one two levels above the plugin folder. When it cannot be
-  read or parsed, the row says the switch is unknown.
+  first for the folder's name under `plugins` in `~/.gemini/config/config.json`, wherever the
+  plugin is, and at `"disabled"` in `plugin.json` only when there is no entry, so doctor does
+  the same. `"enabled": false` in `hooks.json` is the third switch. No `config.json` means no
+  entry; one that cannot be read or parsed makes the row say that the switch is unknown.
+  `install` prints the same warnings and still succeeds.
 - On content that is not ours, on a missing skill, and on a skill that is not the text this
   binary would write: when `hooks.json` holds a Director command, the plugin's skills join
   `copiesChecks` (`cmd/director/doctorchecks.go:717`).
@@ -362,48 +364,51 @@ is reported broken.
 
 ## Testing
 
-- **Adapter:** one payload fixture per event plus a subagent's, one with no root id, and one
-  with no `invocationNum`.
-  Captured payloads hold paths, names and prompts, so fixtures are scrubbed. The output is
-  compared as an exact key set. `PostToolUse` prints nothing with both nudge variables set.
+- **Adapter:** one payload fixture per event plus a subagent's, one with no root id, and
+  one with no `invocationNum`. Captured payloads hold paths, names and prompts, so fixtures
+  are scrubbed. The output is compared as an exact key set. `PostToolUse` prints nothing
+  with both nudge variables set.
 - **Delivery:** one case per row of the table in section 3, then each of these, with the
-  number of sends counted: a lost send retried on the next call and then on the next turn; a
-  compaction in the middle of a turn, before its last call, between turns, by `/compact
-  <message>`, and twice in a row; six long pauses in a row, each answered; a pause right after
-  a block; a pause and a checkout move at the third call, both answered at the next turn; a
-  move to another worktree and back; a transcript that never records a block, and the same
-  with `PLANNER_RESPONSE` renamed, with `invocationNum` gone, and with both; an unreadable
-  transcript, with and without `invocationNum`; a half-written last line, a very long line, and
-  nothing found within the read limit; the marker quoted in a prompt and in a tool
-  result; a folder that is not a git repo, then one that is; a subagent.
-- **Bookkeeping:** the liveness row at a turn's first call with no block due, and its failure
-  logged; every send logged, at any call, worked or failed; silence when there is nothing to
-  send and nothing to report; and one mute line per subagent turn, counted by doctor.
-- **Install:** every row of the ownership table; a stop after each file and inside each write,
-  in both directions, on a fresh folder and on a live older install; uninstall, reinstall and
-  a second uninstall with a user's own file in the folder; each switch in both positions, kept
-  by a reinstall; a temp file in somebody else's folder left alone; a
-  foreign plugin with our name and repository address, and one of our two files beside a
-  foreign other, both refused; a pipe in place of each
-  file, also for doctor and for another harness's uninstall; a byte-identical re-run; a path
-  with a space and one with an apostrophe; and the sparing matrix in both directions.
+  number of sends counted: a lost send retried on the next call and then on the next turn;
+  a compaction in the middle of a turn, before its last call, between turns, by `/compact
+  <message>`, and twice in a row; six long pauses in a row, each answered; a pause right
+  after a block; a pause and a checkout move at the third call, both answered at the next
+  turn; a move to another worktree and back; each row of the table of format changes in
+  section 5, and a missing `invocationNum` together with an unreadable transcript; a
+  half-written last line, a very long line, and nothing found within the read limit; the
+  marker quoted in a prompt and in a tool result; a folder that is not a git repo, then one
+  that is; a subagent.
+- **Bookkeeping:** the liveness row at a turn's first call with no block due, and its
+  failure logged; every send logged, at any call, worked or failed; a health line for each
+  call without `invocationNum`; silence when there is nothing to send and nothing to
+  report; and one mute line per subagent turn, counted by doctor.
+- **Install:** every row of the ownership table; a stop after each file and inside each
+  write, in both directions, on a fresh folder and on a live older install; uninstall,
+  reinstall and a second uninstall with a user's own file in the folder; each switch in
+  both positions, kept by a reinstall, and its warning; the notice for a path that is not
+  the default, and another file name refused; a temp file in somebody else's folder left
+  alone; a foreign plugin with our name and repository address, and one of our two files
+  beside a foreign other, both refused; a pipe in place of each file, also for doctor and
+  for another harness's uninstall; a byte-identical re-run; a path with a space and one
+  with an apostrophe; and the sparing matrix in both directions.
 - **Doctor:** a machine with only Antigravity is healthy. One case per failure and per
   warning above, plus: `plugin.json` and `config.json` disagreeing in both directions, a
-  broken `config.json`, a path that is not the default, one of our two files broken while the
-  other is fine, a user's own hook
-  in our `hooks.json`, and somebody else's plugin called `director`, which gets no row.
+  broken `config.json`, no `config.json`, a path that is not the default, one of our two
+  files broken while the other is fine, our `plugin.json` left beside a user's own
+  `hooks.json`, a user's own hook in our `hooks.json`, and somebody else's plugin called
+  `director`, which gets no row.
 - **Existing lists of harnesses in tests** gain a fifth entry: `handoffHarnesses`,
   `eachCompleteCopy`, `TestSubagentRefreshNeedsAllThreeConditions` and the Stop-skip test.
   For the new shim: `TestShimsShareOneLookup`, `TestExpectedShims` and
   `TestTargetShimSets`.
 - **Seam:** an install-to-hook test like `test/integration/copilot_test.go`.
 - **Isolation:** `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` joins `internal/testenv/testenv.go`, the
-  pinned list in its test, and the helpers that set the other targets, or the suite reads the
-  developer's own install.
+  pinned list in its test, and the helpers that set the other targets, or the suite reads
+  the developer's own install.
 - **Live, before merge:** hooks firing from the global folder (first, since the install
-  design rests on it), the real block at start, after `/compact` and after a forced automatic
-  compaction, a rewind, a fork, a subagent staying silent, and `director emit` from an
-  interactive session under the default permissions.
+  design rests on it), the real block at start, after `/compact` and after a forced
+  automatic compaction, a rewind, a fork, a subagent staying silent, and `director emit`
+  from an interactive session under the default permissions.
 
 ## Rollout
 
