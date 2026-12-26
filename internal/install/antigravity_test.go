@@ -244,7 +244,7 @@ func writeAntigravityFiles(hooksPath string) error {
 // TestAntigravityOwnershipTable runs every row of the spec's table through both
 // verbs. A refusal changes nothing, in the folder or outside it.
 func TestAntigravityOwnershipTable(t *testing.T) {
-	setupAntigravity(t)
+	_, _, outerDir := setupAntigravity(t)
 	clean := cleanPlugin(t)
 	hooks, manifest := clean["hooks.json"], clean["plugin.json"]
 
@@ -331,10 +331,13 @@ func TestAntigravityOwnershipTable(t *testing.T) {
 			t.Run(c.name+"/"+verb.name, func(t *testing.T) {
 				hooksPath, folder, hooksDir := setupAntigravity(t)
 				// The fixtures name the outer hooks dir; keep this run on it.
-				fixtureDir := hooksDir
+				from, to := strings.Trim(jsonText(t, outerDir), `"`), strings.Trim(jsonText(t, hooksDir), `"`)
+				if !strings.Contains(hooks, from) {
+					t.Fatalf("the fixture does not name %s: %s", from, hooks)
+				}
 				files := map[string]string{}
 				for rel, content := range c.files {
-					files[rel] = strings.ReplaceAll(content, hooksDirIn(t, hooks), fixtureDir)
+					files[rel] = strings.ReplaceAll(content, from, to)
 				}
 				putFiles(t, folder, files)
 				if c.mkdir != "" {
@@ -397,17 +400,6 @@ func TestAntigravityOwnershipTable(t *testing.T) {
 	})
 }
 
-// hooksDirIn is the hooks dir the commands of a hooks.json name.
-func hooksDirIn(t *testing.T, hooks string) string {
-	t.Helper()
-	_, rest, ok := strings.Cut(hooks, antigravityAgentMarker+" '")
-	path, _, found := strings.Cut(rest, "'")
-	if !ok || !found {
-		t.Fatalf("no command in %s", hooks)
-	}
-	return filepath.Dir(path)
-}
-
 var errStopped = errors.New("stopped here")
 
 // stopWriteAt makes the plugin's n-th write (from 0) fail, the way a killed run
@@ -456,6 +448,17 @@ func stopRemoveAt(t *testing.T, folder string, n int) *[]string {
 	return removed
 }
 
+// jsonText is s as a JSON string literal, quotes included: a Windows path holds
+// backslashes.
+func jsonText(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func restoreAntigravitySeams() {
 	antigravityWriteFile, antigravityRemove = writeFileAtomic, os.Remove
 }
@@ -466,7 +469,7 @@ func liveOlderInstall(t *testing.T, folder, hooksDir string) {
 	t.Helper()
 	old := antigravityCommandFor(hooksDir, "stop.sh")
 	putFiles(t, folder, map[string]string{
-		"hooks.json":              `{"director": {"Stop": [{"type": "command", "command": "` + old + `"}]}}`,
+		"hooks.json":              `{"director": {"Stop": [{"type": "command", "command": ` + jsonText(t, old) + `}]}}`,
 		"plugin.json":             `{"name":"director","description":"` + antigravityDescription + `","repository":"` + antigravityRepository + `"}`,
 		"skills/adopt/SKILL.md":   "old adopt",
 		"skills/handoff/SKILL.md": "old handoff",
@@ -873,14 +876,14 @@ func TestAntigravitySwitchWarningsReadConfigFirst(t *testing.T) {
 func TestAntigravityUnwired(t *testing.T) {
 	hooksPath, _, hooksDir := setupAntigravity(t)
 	cmd := func(shim string) string {
-		return `{"type":"command","command":"` + antigravityCommandFor(hooksDir, shim) + `"}`
+		return `{"type":"command","command":` + jsonText(t, antigravityCommandFor(hooksDir, shim)) + `}`
 	}
 	group := func(matcher, shim string) string { return `{"matcher":"` + matcher + `","hooks":[` + cmd(shim) + `]}` }
 	doc := func(pre, post, stop string) string {
 		return `{"director":{"PreInvocation":[` + pre + `],"PostToolUse":[` + post + `],"Stop":[` + stop + `]}}`
 	}
 	pre, post, stop := cmd("preinvocation.sh"), group("*", "posttooluse.sh"), cmd("stop.sh")
-	untagged := `{"type":"command","command":"` + shellquote.Single(filepath.Join(hooksDir, "stop.sh")) + `"}`
+	untagged := `{"type":"command","command":` + jsonText(t, shellquote.Single(filepath.Join(hooksDir, "stop.sh"))) + `}`
 	longTag := `{"type":"command","command":"DIRECTOR_HOOK_AGENT=antigravityng /elsewhere.sh"}`
 	cases := map[string]struct {
 		doc  string
@@ -1033,8 +1036,9 @@ func TestDefaultAntigravityHooksPath(t *testing.T) {
 	if got, err := DefaultAntigravityHooksPath(); err != nil || got != want {
 		t.Errorf("default = %q, %v, want %q", got, err, want)
 	}
-	t.Setenv(antigravityHooksPathEnv, "/elsewhere/hooks.json")
-	if got, err := DefaultAntigravityHooksPath(); err != nil || got != "/elsewhere/hooks.json" {
+	elsewhere := filepath.Join(t.TempDir(), "hooks.json")
+	t.Setenv(antigravityHooksPathEnv, elsewhere)
+	if got, err := DefaultAntigravityHooksPath(); err != nil || got != elsewhere {
 		t.Errorf("override = %q, %v", got, err)
 	}
 	if got, err := StandardAntigravityHooksPath(); err != nil || got != want {

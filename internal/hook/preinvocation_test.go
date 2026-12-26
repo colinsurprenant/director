@@ -925,7 +925,7 @@ func TestPreInvocationOutsideGitThenInside(t *testing.T) {
 	wantLine(t, "one turn outside git", f.health(&seen), EventPreInvocation, "ok=false", "resolve workstream")
 
 	gitIn(t, f.repo, "init", "-q")
-	gitIn(t, f.repo, "commit", "-q", "--allow-empty", "-m", "init")
+	gitIn(t, f.repo, "-c", "user.name=tester", "-c", "user.email=t@e.st", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init")
 	f.record("USER_INPUT", "USER_EXPLICIT", "now")
 	got := f.callN(0)
 	if !strings.Contains(got, "no charter yet") || strings.Contains(got, "## Director protocol") {
