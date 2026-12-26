@@ -610,12 +610,16 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	if err != nil {
 		return f, err
 	}
+	others := 0 // the entries of the folder itself that are not leftovers
 	for _, e := range entries {
 		path := filepath.Join(f.dir, e.Name())
+		if antigravityLeftover(e, antigravityHooksFile) || antigravityLeftover(e, antigravityManifestFile) {
+			f.leftovers = append(f.leftovers, path)
+			continue
+		}
+		others++
 		switch {
 		case e.Name() == antigravityHooksFile || e.Name() == antigravityManifestFile:
-		case antigravityLeftover(e, antigravityHooksFile) || antigravityLeftover(e, antigravityManifestFile):
-			f.leftovers = append(f.leftovers, path)
 		case e.Name() == antigravitySkillsDir && e.IsDir():
 			if err := f.scanSkills(path, skills); err != nil {
 				return f, err
@@ -624,7 +628,7 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 			f.users = append(f.users, path)
 		}
 	}
-	if !f.proven() && len(entries) > len(f.leftovers) {
+	if !f.proven() && others > 0 {
 		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's", antigravityHooksFile, antigravityManifestFile)
 	}
 	return f, nil
@@ -779,15 +783,20 @@ func antigravityConfigEntry(path, name string) (enabled, listed bool, err error)
 	if err != nil || !present {
 		return false, false, err
 	}
+	// Only our entry is decoded further: another plugin's says nothing about ours.
 	var config struct {
-		Plugins map[string]map[string]json.RawMessage `json:"plugins"`
+		Plugins map[string]json.RawMessage `json:"plugins"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		return false, false, err
 	}
-	entry, ok := config.Plugins[name]
+	raw, ok := config.Plugins[name]
 	if !ok {
 		return false, false, nil
+	}
+	var entry map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return false, false, fmt.Errorf("plugins.%s: %w", name, err)
 	}
 	enabled, ok = rawBool(entry["enabled"])
 	if !ok {
