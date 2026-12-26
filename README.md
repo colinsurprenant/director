@@ -347,10 +347,11 @@ adoption & install:
               (--codex: Codex's hooks.json + $director-* agent skills;
                --opencode: managed plugin + /director-* custom commands;
                --copilot: Copilot's hooks file + $director-* agent skills;
+               --antigravity: Antigravity CLI plugin + /director:* skills;
                --claude: Claude Code, the default when no target is named;
-               targets combine, --all wires all four)
+               targets combine, --all wires all five)
   uninstall   remove only Director-managed hook entries (--codex / --opencode /
-              --copilot: theirs; targets combine, --all for all four)
+              --copilot / --antigravity: theirs; targets combine, --all for all five)
   doctor      check the install is wired and the hooks will actually fire
 
 misc:
@@ -428,7 +429,7 @@ Hooks keep a liveness row per session in `<hub>/fleet/`: SessionStart writes it 
 
 ### Sessions Director stays out of
 
-Director injects nothing into, and keeps no fleet row for: Claude Code print-mode runs (`claude -p`) and anything started with `DIRECTOR_DISABLE`. It also injects nothing into a subagent and runs no guard or nudge for it. On Claude Code, Codex and Antigravity CLI a subagent's tool calls still mark the parent session as active in that checkout, for up to 4 hours after the last one (the parent's next turn end, or on Claude Code its exit, archives that row sooner, unless a later subagent call recreates it), so a session that opens there in that time gets the "Other sessions" note; like any call, they write `.director/` into the subagent's checkout. There is no opt-in for a headless run, including one a tool drives for a human: resume it interactively to get the injection. Every muted session can still run every `director` command. Director does not recognize these, so it mutes them only when their launcher sets `DIRECTOR_DISABLE`: Claude Code background and daemon sessions, team teammates running as their own process, and sessions hosted by an Agent SDK application; every headless Codex run (`codex exec`, `exec fork`, `exec resume`); headless Copilot CLI runs, `opencode run` runs and `agy -p` runs; Codex threads that another tool starts through the Codex app-server. Interactive OpenCode 2, Codex and Antigravity CLI sessions on a shared service cannot be muted one by one. `director doctor` reports how many recent session starts Director stayed out of: it counts only the starts Director muted itself (subagents and `claude -p`), so a `DIRECTOR_DISABLE` start leaves no trace.
+Director injects nothing into, and keeps no fleet row for: Claude Code print-mode runs (`claude -p`) and anything started with `DIRECTOR_DISABLE`. It also injects nothing into a subagent and runs no guard or nudge for it. On Claude Code, Codex and Antigravity CLI a subagent's tool calls still mark the parent session as active in that checkout, for up to 4 hours after the last one (the parent's next turn end, or on Claude Code its exit, archives that row sooner, unless a later subagent call recreates it), so a session that opens there in that time gets the "Other sessions" note; like any call, they write `.director/` into the subagent's checkout. There is no opt-in for a headless run, including one a tool drives for a human: resume it interactively to get the injection. Every muted session can still run every `director` command. Director does not recognize these, so it mutes them only when their launcher sets `DIRECTOR_DISABLE`: Claude Code background and daemon sessions, team teammates running as their own process, and sessions hosted by an Agent SDK application; every headless Codex run (`codex exec`, `exec fork`, `exec resume`); headless Copilot CLI runs, `opencode run` runs and `agy -p` runs; Codex threads that another tool starts through the Codex app-server. Interactive OpenCode 2, Codex and Antigravity CLI sessions on a shared service cannot be muted one by one. `director doctor` reports how many recent session starts (on Antigravity CLI, subagent turns) Director stayed out of: it counts only those Director muted itself (subagents and `claude -p`), so a `DIRECTOR_DISABLE` start leaves no trace.
 
 ## The four event kinds
 
