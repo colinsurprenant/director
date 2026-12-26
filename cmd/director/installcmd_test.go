@@ -227,8 +227,8 @@ func TestInstallRefusesAFlagAsTheSettingsValue(t *testing.T) {
 }
 
 // TestInstallRefusesToGuessItsTarget: `uninstall --settings "$S"` with S unset, and
-// `uninstall codex` with the dashes forgotten, were read as no target at all, and
-// removed the hooks from the default files. Both verbs refuse such a line whole: an
+// `uninstall codex` with the dashes forgotten, and `uninstall --codex=false`, were
+// read as no target at all, and removed the hooks from the default files. Both verbs refuse such a line whole: an
 // install on a clean machine writes nothing, and an uninstall changes nothing.
 func TestInstallRefusesToGuessItsTarget(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -249,6 +249,10 @@ func TestInstallRefusesToGuessItsTarget(t *testing.T) {
 		{[]string{"", "--codex"}, stray + `""`},
 		{[]string{"", "--settings", "other.json"}, stray + `""`},
 		{[]string{"--all", "", "--settings", ""}, stray + `""`},
+		{[]string{"--codex=false"}, ": --codex is off "},
+		{[]string{"--claude=0"}, ": --claude is off "},
+		{[]string{"--all=false"}, ": --all is off "},
+		{[]string{"--copilot", "--copilot=false"}, ": --copilot is off "},
 	}
 	dir := t.TempDir()
 	for env, name := range map[string]string{

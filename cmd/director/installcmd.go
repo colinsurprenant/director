@@ -276,6 +276,14 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 		claude, codex, opencode, copilot = true, true, true, true
 	}
 	if !claude && !codex && !opencode && !copilot {
+		// `--codex="$WANT"` with WANT=false names no agent; Claude Code is the default
+		// only when no target flag is given.
+		for _, t := range []string{"claude", "codex", "opencode", "copilot", "all"} {
+			if flagPassed(fs, t) {
+				fmt.Fprintf(os.Stderr, "%s: --%s is off and no other agent is named: turn one on, or leave the target flags out for Claude Code\n", name, t)
+				return nil, 2
+			}
+		}
 		claude = true
 	}
 	var names []string
