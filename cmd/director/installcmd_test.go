@@ -22,11 +22,11 @@ func TestInstallTargetFlagsResolveFailureDropsOnlyThatTarget(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DIRECTOR_SETTINGS_PATH", filepath.Join(dir, "settings.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", filepath.Join(dir, "director.js"))
-	t.Setenv("HOME", "") // codex and copilot have no override left to resolve through
+	t.Setenv("HOME", "") // codex, copilot and antigravity have no override left to resolve through
 
 	targets, code := installTargetFlags("install", []string{"--all"})
 	if code != 1 {
-		t.Errorf("--all with unresolvable codex/copilot defaults: code = %d, want 1", code)
+		t.Errorf("--all with unresolvable codex/copilot/antigravity defaults: code = %d, want 1", code)
 	}
 	var got []string
 	for _, tg := range targets {
@@ -49,10 +49,12 @@ func TestInstallAllRoundTrip(t *testing.T) {
 	codexHooks := filepath.Join(dir, "hooks.json")
 	plugin := filepath.Join(dir, "plugin", "director.js")
 	copilotHooks := filepath.Join(dir, "copilot", "director.json")
+	antigravityHooks := filepath.Join(dir, "antigravity", "hooks.json")
 	t.Setenv("DIRECTOR_SETTINGS_PATH", settings)
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", codexHooks)
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", plugin)
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", copilotHooks)
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", antigravityHooks)
 	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(dir, "shims"))
 	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(dir, "commands"))
 	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(dir, "skills"))
@@ -61,7 +63,7 @@ func TestInstallAllRoundTrip(t *testing.T) {
 	if code := runInstall([]string{"--all"}); code != 0 {
 		t.Fatalf("install --all: exit = %d, want 0", code)
 	}
-	for _, p := range []string{settings, codexHooks, plugin, copilotHooks} {
+	for _, p := range []string{settings, codexHooks, plugin, copilotHooks, antigravityHooks} {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("install --all did not write %s: %v", p, err)
 		}
@@ -70,8 +72,9 @@ func TestInstallAllRoundTrip(t *testing.T) {
 	if code := runUninstall([]string{"--all"}); code != 0 {
 		t.Fatalf("uninstall --all: exit = %d, want 0", code)
 	}
-	// The OpenCode and Copilot forms remove their managed files outright.
-	for _, p := range []string{plugin, copilotHooks} {
+	// The OpenCode, Copilot and Antigravity forms remove their managed files
+	// outright.
+	for _, p := range []string{plugin, copilotHooks, filepath.Dir(antigravityHooks)} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("uninstall --all left the managed file at %s (err=%v)", p, err)
 		}
@@ -91,8 +94,8 @@ func TestInstallAllRoundTrip(t *testing.T) {
 
 // TestInstallTargetFlagsAdditive: the target flags mirror the curl|sh
 // installer's wire flags — the first explicit flag replaces the Claude Code
-// default, later ones add, --all names all four, and the resolved order is
-// fixed claude → codex → opencode → copilot. Default paths are redirected via
+// default, later ones add, --all names all five, and the resolved order is
+// fixed claude → codex → opencode → copilot → antigravity. Default paths are redirected via
 // the documented env overrides so no real config is touched.
 func TestInstallTargetFlagsAdditive(t *testing.T) {
 	dir := t.TempDir()
@@ -100,6 +103,7 @@ func TestInstallTargetFlagsAdditive(t *testing.T) {
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(dir, "hooks.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", filepath.Join(dir, "director.js"))
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(dir, "copilot", "director.json"))
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", filepath.Join(dir, "antigravity", "hooks.json"))
 
 	cases := []struct {
 		args []string
@@ -113,8 +117,10 @@ func TestInstallTargetFlagsAdditive(t *testing.T) {
 		{[]string{"--codex", "--opencode"}, []string{"codex", "opencode"}},
 		{[]string{"--opencode", "--claude"}, []string{"claude", "opencode"}},
 		{[]string{"--copilot", "--codex"}, []string{"codex", "copilot"}},
-		{[]string{"--all"}, []string{"claude", "codex", "opencode", "copilot"}},
-		{[]string{"--all", "--codex"}, []string{"claude", "codex", "opencode", "copilot"}},
+		{[]string{"--antigravity"}, []string{"antigravity"}},
+		{[]string{"--antigravity", "--claude"}, []string{"claude", "antigravity"}},
+		{[]string{"--all"}, []string{"claude", "codex", "opencode", "copilot", "antigravity"}},
+		{[]string{"--all", "--codex"}, []string{"claude", "codex", "opencode", "copilot", "antigravity"}},
 	}
 	for _, c := range cases {
 		targets, code := installTargetFlags("install", c.args)
@@ -253,17 +259,19 @@ func TestInstallRefusesToGuessItsTarget(t *testing.T) {
 		{[]string{"--claude=0"}, ": --claude is off "},
 		{[]string{"--all=false"}, ": --all is off "},
 		{[]string{"--copilot", "--copilot=false"}, ": --copilot is off "},
+		{[]string{"--antigravity=false"}, ": --antigravity is off "},
 	}
 	dir := t.TempDir()
 	for env, name := range map[string]string{
-		"DIRECTOR_SETTINGS_PATH":         "settings.json",
-		"DIRECTOR_CODEX_HOOKS_PATH":      "hooks.json",
-		"DIRECTOR_OPENCODE_PLUGIN_PATH":  "director.js",
-		"DIRECTOR_COPILOT_HOOKS_PATH":    "copilot.json",
-		"DIRECTOR_HOOKS_DIR":             "shims",
-		"DIRECTOR_COMMANDS_DIR":          "commands",
-		"DIRECTOR_CODEX_SKILLS_DIR":      "skills",
-		"DIRECTOR_OPENCODE_COMMANDS_DIR": "occommands",
+		"DIRECTOR_SETTINGS_PATH":          "settings.json",
+		"DIRECTOR_CODEX_HOOKS_PATH":       "hooks.json",
+		"DIRECTOR_OPENCODE_PLUGIN_PATH":   "director.js",
+		"DIRECTOR_COPILOT_HOOKS_PATH":     "copilot.json",
+		"DIRECTOR_ANTIGRAVITY_HOOKS_PATH": "antigravity/hooks.json",
+		"DIRECTOR_HOOKS_DIR":              "shims",
+		"DIRECTOR_COMMANDS_DIR":           "commands",
+		"DIRECTOR_CODEX_SKILLS_DIR":       "skills",
+		"DIRECTOR_OPENCODE_COMMANDS_DIR":  "occommands",
 	} {
 		t.Setenv(env, filepath.Join(dir, name))
 	}
@@ -342,6 +350,8 @@ func TestInstallAllPartialFailure(t *testing.T) {
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(blocker, "hooks.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", plugin)
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", copilotHooks)
+	antigravityHooks := filepath.Join(dir, "antigravity", "hooks.json")
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", antigravityHooks)
 	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(dir, "shims"))
 	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(dir, "commands"))
 	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(dir, "skills"))
@@ -350,7 +360,7 @@ func TestInstallAllPartialFailure(t *testing.T) {
 	if code := runInstall([]string{"--all"}); code != 1 {
 		t.Fatalf("install --all with a failing target: exit = %d, want 1", code)
 	}
-	for _, p := range []string{settings, plugin, copilotHooks} {
+	for _, p := range []string{settings, plugin, copilotHooks, antigravityHooks} {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("failing codex target must not block %s: %v", p, err)
 		}
@@ -424,5 +434,75 @@ func TestInstallRefusesNativeWindows(t *testing.T) {
 	// Uninstall of a never-installed target is a clean no-op even on Windows.
 	if code := runUninstall([]string{"--settings", settings}); code != 0 {
 		t.Fatalf("uninstall on native windows: exit = %d, want 0", code)
+	}
+}
+
+// TestInstallAntigravityOutput: a path agy does not load from and every switch
+// that keeps the plugin off are warned about, and the install still succeeds.
+// An uninstall says when plugin.json stays.
+func TestInstallAntigravityOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install refuses native windows by design")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(root, "shims"))
+	standard := filepath.Join(home, ".gemini", "config", "plugins", "director", "hooks.json")
+	config := filepath.Join(home, ".gemini", "config", "config.json")
+
+	run := func(fn func([]string) int, args ...string) (int, string, string) {
+		t.Helper()
+		var code int
+		stdout, stderr := captureStreams(t, func() { code = fn(args) })
+		return code, stdout, stderr
+	}
+
+	code, stdout, stderr := run(runInstall, "--antigravity")
+	if code != 0 || strings.Contains(stdout, "warning:") {
+		t.Fatalf("install at the default path: exit %d, want 0 and no warning\n%s%s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(standard); err != nil {
+		t.Errorf("the default path was not written: %v", err)
+	}
+	if _, err := os.Stat(config); !os.IsNotExist(err) {
+		t.Errorf("install wrote config.json: %v", err)
+	}
+
+	if err := os.WriteFile(config, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = run(runInstall, "--antigravity")
+	if code != 0 || !strings.Contains(stdout, "warning: cannot read "+config) || !strings.Contains(stdout, "is unknown") {
+		t.Errorf("a broken config.json warns and does not stop the install: exit %d\n%s%s", code, stdout, stderr)
+	}
+	if err := os.WriteFile(config, []byte(`{"plugins":{"director":{"enabled":false}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ = run(runInstall, "--antigravity")
+	if code != 0 || !strings.Contains(stdout, "warning: the plugin is switched off in "+config) {
+		t.Errorf("a switched-off plugin: exit %d\n%s", code, stdout)
+	}
+
+	other := filepath.Join(root, "elsewhere", "hooks.json")
+	code, stdout, stderr = run(runInstall, "--antigravity", "--settings", other)
+	if code != 0 || !strings.Contains(stdout, "warning: agy may not load a plugin from "+filepath.Dir(other)) {
+		t.Errorf("another path: exit %d\n%s%s", code, stdout, stderr)
+	}
+	code, _, stderr = run(runInstall, "--antigravity", "--settings", filepath.Join(root, "elsewhere", "director.json"))
+	if code != 1 || !strings.Contains(stderr, "is not named hooks.json") {
+		t.Errorf("another file name: exit %d, stderr %q", code, stderr)
+	}
+
+	code, stdout, _ = run(runUninstall, "--antigravity", "--settings", other)
+	if code != 0 || stdout != "removed Director plugin from "+filepath.Dir(other)+"\n" {
+		t.Errorf("uninstall: exit %d, stdout %q", code, stdout)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(standard), "notes.md"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ = run(runUninstall, "--antigravity")
+	if code != 0 || !strings.Contains(stdout, "plugin.json stays") {
+		t.Errorf("uninstall beside a user's file: exit %d, stdout %q", code, stdout)
 	}
 }

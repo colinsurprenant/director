@@ -136,10 +136,11 @@ adoption & install:
               (--codex: Codex's hooks.json + $director-* agent skills;
                --opencode: managed plugin + /director-* custom commands;
                --copilot: Copilot's hooks file + $director-* agent skills;
+               --antigravity: Antigravity CLI plugin + /director:* skills;
                --claude: Claude Code, the default when no target is named;
-               targets combine, --all wires all four)
+               targets combine, --all wires all five)
   uninstall   remove only Director-managed hook entries (--codex / --opencode /
-              --copilot: theirs; targets combine, --all for all four)
+              --copilot / --antigravity: theirs; targets combine, --all for all five)
   doctor      check the install is healthy: hooks wired and the binary reachable
               the way the shims resolve it (exits non-zero if not)
 
