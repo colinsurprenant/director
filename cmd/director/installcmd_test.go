@@ -271,12 +271,19 @@ func TestInstallRefusesToGuessItsTarget(t *testing.T) {
 		t.Helper()
 		files := map[string]string{}
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || !d.Type().IsRegular() {
+			switch {
+			case err != nil:
+				return err
+			case d.Type()&fs.ModeSymlink != 0: // the binary link
+				target, err := os.Readlink(path)
+				files[path] = "-> " + target
+				return err
+			case d.Type().IsRegular():
+				b, err := os.ReadFile(path)
+				files[path] = string(b)
 				return err
 			}
-			b, err := os.ReadFile(path)
-			files[path] = string(b)
-			return err
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -304,6 +311,13 @@ func TestInstallRefusesToGuessItsTarget(t *testing.T) {
 	}
 	if code := runInstall([]string{"--all"}); code != 0 {
 		t.Fatalf("install --all: exit = %d, want 0", code)
+	}
+	linked := false
+	for _, content := range tree() {
+		linked = linked || strings.HasPrefix(content, "-> ")
+	}
+	if !linked {
+		t.Fatal("install --all left no symlink in the snapshot, so a change to the binary link would not show")
 	}
 	refuse("uninstall", runUninstall)
 }
