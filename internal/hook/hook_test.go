@@ -2644,23 +2644,6 @@ func TestProtocolCommandNamesPerFlavor(t *testing.T) {
 	}
 }
 
-// TestShellSingleQuote pins the one quoting rule behind every path Director
-// prints for a human to paste into a shell.
-func TestShellSingleQuote(t *testing.T) {
-	for in, want := range map[string]string{
-		"/Users/u/.director":   `'/Users/u/.director'`,
-		"/Users/a b/.director": `'/Users/a b/.director'`,
-		"/Users/o'brien/hub":   `'/Users/o'\''brien/hub'`,
-		"it's a 'quoted' path": `'it'\''s a '\''quoted'\'' path'`,
-		"$HOME/`x`":            `'$HOME/` + "`x`" + `'`,
-		"":                     `''`,
-	} {
-		if got := ShellSingleQuote(in); got != want {
-			t.Errorf("ShellSingleQuote(%q) = %s, want %s", in, got, want)
-		}
-	}
-}
-
 // TestSessionStartResumeChoiceNeutralizesAStoredWorkstream: a schema-1 handoff
 // written by another tool, on a workstream whose name holds line breaks, must not
 // forge a heading or an instruction line in the Resume choice block.

@@ -13,6 +13,7 @@ import (
 	"github.com/colinsurprenant/director/internal/fleet"
 	"github.com/colinsurprenant/director/internal/identity"
 	"github.com/colinsurprenant/director/internal/render"
+	"github.com/colinsurprenant/director/internal/shellquote"
 )
 
 // sessionstart.go is the read-side of Director's central thesis (§4.4): the
@@ -117,17 +118,9 @@ const emitProtocol = "## Director protocol\n" +
 // rule for director is the wrong fix: a matched
 // allow runs the command OUTSIDE the sandbox, which let a read-only dispatched
 // agent write the log. %s is the project dir, already
-// shell-quoted (ShellSingleQuote) so a hub path with spaces or an apostrophe
+// shell-quoted (shellquote.Single) so a hub path with spaces or an apostrophe
 // survives the shell it is pasted into.
 const codexAddDirNote = "If `director emit` asks for approval in this project, tell the human to relaunch Codex with `codex --add-dir %s` (a write to the project's log is the only one an emit needs; the health-log line it may also add elsewhere in the hub is optional, and emit ignores its failure); never add an execpolicy allow rule for director.\n"
-
-// ShellSingleQuote returns s as one POSIX shell word: wrapped in single quotes,
-// with each embedded single quote written as close-quote, backslash-quote,
-// reopen-quote. It is the one quoting rule for any path Director prints for a
-// human to paste into a shell (the Codex --add-dir line here and in doctor).
-func ShellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
 
 // protocolFor is the write-side protocol as the starting agent sees it: the
 // command names rewritten to its namespace (commandNamesFor), plus on Codex the
@@ -142,7 +135,7 @@ func protocolFor(hub, repoKey, flavor string) string {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs // DIRECTOR_HUB may be relative; the flag needs a path that holds from any cwd
 	}
-	return p + fmt.Sprintf(codexAddDirNote, ShellSingleQuote(dir))
+	return p + fmt.Sprintf(codexAddDirNote, shellquote.Single(dir))
 }
 
 // handleSessionStart derives identity, refreshes the fleet row, and writes the
