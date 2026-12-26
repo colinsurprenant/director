@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -77,7 +78,7 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 		}
 	}
 
-	last, readErr := lastDelivery(in.TranscriptPath, groundTruthMarker(ws), opening)
+	last, readErr := lastDelivery(in.TranscriptPath, groundTruthMarker(hub, ws), opening)
 	if in.Invocation == nil {
 		detail := "no invocationNum in the payload: this call counts as past the turn's first two, so only a compaction inside the turn is answered"
 		if readErr != nil {
@@ -111,11 +112,14 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 const markerLead = `[Director ground truth: "`
 
 // groundTruthMarker is the first line of the block on Antigravity: how a later
-// hook finds the block in the transcript, and tells one for this checkout from one
-// for another. strconv.Quote keeps it on one line and never writes two different
-// names alike, which render.NoControl, made for text people read, can.
-func groundTruthMarker(ws identity.Workstream) string {
-	return "[Director ground truth: " + strconv.Quote(ws.ID) + " @ " + strconv.Quote(ws.RepoKey) + "]"
+// hook finds the block in the transcript, and tells one that says what this session
+// has to know from one made from another log or for another workstream. The hub is
+// part of it because DIRECTOR_HUB can differ from one resume to the next, and a
+// relative one from checkout to checkout. strconv.Quote keeps it on one line and
+// never writes two different names alike, which render.NoControl, made for text
+// people read, can.
+func groundTruthMarker(hub string, ws identity.Workstream) string {
+	return "[Director ground truth: " + strconv.Quote(ws.ID) + " @ " + strconv.Quote(ws.RepoKey) + " in " + strconv.Quote(filepath.Clean(hub)) + "]"
 }
 
 // delivery is what the end of a transcript says about the block: the newest record

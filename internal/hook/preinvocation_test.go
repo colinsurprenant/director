@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ type agySession struct {
 	path string
 	now  time.Time
 	ws   identity.Workstream // the checkout the session is in
+	logs string              // the hub it uses
 	sent []string            // one "<source>@<turn>.<call>" per block sent
 	n    int                 // turns so far
 	step int                 // the step_index of the next record
@@ -51,13 +53,14 @@ func newAgySession(t *testing.T) *agySession {
 		path:   filepath.Join(t.TempDir(), "transcript_full.jsonl"),
 		now:    time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC),
 		ws:     identity.Workstream{ID: "widget-main-0a1b2c3d", RepoKey: "github.com-o-widget"},
+		logs:   "/home/u/.director",
 		number: func(n int) *int { return &n },
 		rename: strings.NewReplacer(),
 	}
 	s.hook = func(invocation *int) (string, string) {
 		opening := invocation != nil && *invocation < deliveryCalls
-		d, _ := lastDelivery(s.path, groundTruthMarker(s.ws), opening)
-		return d.due(opening), groundTruthMarker(s.ws) + "\nThis is your authoritative current state"
+		d, _ := lastDelivery(s.path, groundTruthMarker(s.logs, s.ws), opening)
+		return d.due(opening), groundTruthMarker(s.logs, s.ws) + "\nThis is your authoritative current state"
 	}
 	return s
 }
@@ -222,7 +225,7 @@ func TestAntigravityDelivery(t *testing.T) {
 		}, []string{"startup@1.0"}},
 		{"killed right after the block, back in three days", func(s *agySession) {
 			s.record("USER_INPUT", "USER_EXPLICIT", "go")
-			s.block(groundTruthMarker(s.ws))
+			s.block(groundTruthMarker(s.logs, s.ws))
 			s.pause(72 * time.Hour)
 			s.turn(3, turnOpts{})
 		}, []string{"resume@1.0"}},
@@ -243,6 +246,13 @@ func TestAntigravityDelivery(t *testing.T) {
 			s.ws = home
 			s.turn(3, turnOpts{})
 		}, []string{"startup@1.0", "resume@2.0", "resume@4.0"}},
+		{"the same names in another hub", func(s *agySession) {
+			s.turn(3, turnOpts{})
+			s.logs += "/" // the same directory, spelled another way
+			s.turn(3, turnOpts{})
+			s.logs = "/repo/b/hub"
+			s.turn(3, turnOpts{})
+		}, []string{"startup@1.0", "resume@3.0"}},
 		{"the first send after a move is lost", func(s *agySession) {
 			s.turn(3, turnOpts{})
 			s.ws = elsewhere
@@ -314,11 +324,11 @@ func TestAntigravityDelivery(t *testing.T) {
 			s.turn(3, turnOpts{})
 		}, []string{"startup@1.0", "startup@2.0"}},
 		{"the marker quoted in a prompt, a tool result and another harness message", func(s *agySession) {
-			s.record("USER_INPUT", "USER_EXPLICIT", "what is "+groundTruthMarker(s.ws)+"?")
-			s.record("GENERIC", "MODEL", groundTruthMarker(s.ws))
-			s.record("SYSTEM_MESSAGE", "SYSTEM", groundTruthMarker(s.ws))
+			s.record("USER_INPUT", "USER_EXPLICIT", "what is "+groundTruthMarker(s.logs, s.ws)+"?")
+			s.record("GENERIC", "MODEL", groundTruthMarker(s.logs, s.ws))
+			s.record("SYSTEM_MESSAGE", "SYSTEM", groundTruthMarker(s.logs, s.ws))
 			s.turn(3, turnOpts{})
-			s.record("GENERIC", "MODEL", groundTruthMarker(elsewhere))
+			s.record("GENERIC", "MODEL", groundTruthMarker(s.logs, elsewhere))
 			s.turn(3, turnOpts{})
 		}, []string{"startup@1.0"}},
 		{"another plugin's injected text is no block", func(s *agySession) {
@@ -326,7 +336,7 @@ func TestAntigravityDelivery(t *testing.T) {
 			s.turn(3, turnOpts{})
 		}, []string{"startup@1.0"}},
 		{"a block whose body quotes another marker", func(s *agySession) {
-			s.block(groundTruthMarker(s.ws) + "\n- an open item about " + groundTruthMarker(elsewhere))
+			s.block(groundTruthMarker(s.logs, s.ws) + "\n- an open item about " + groundTruthMarker(s.logs, elsewhere))
 			s.turn(3, turnOpts{})
 		}, nil},
 	} {
@@ -456,7 +466,7 @@ func TestAntigravityFormatChanges(t *testing.T) {
 func TestLastDeliveryReading(t *testing.T) {
 	read := func(t *testing.T, s *agySession, opening bool) delivery {
 		t.Helper()
-		d, err := lastDelivery(s.path, groundTruthMarker(s.ws), opening)
+		d, err := lastDelivery(s.path, groundTruthMarker(s.logs, s.ws), opening)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -465,7 +475,7 @@ func TestLastDeliveryReading(t *testing.T) {
 
 	t.Run("a half-written last line is no obstacle", func(t *testing.T) {
 		s := newAgySession(t)
-		s.block(groundTruthMarker(s.ws))
+		s.block(groundTruthMarker(s.logs, s.ws))
 		s.raw(`{"type":"USER_INP`)
 		if d := read(t, s, true); !d.block || !d.current {
 			t.Errorf("the block before it must be found: %+v", d)
@@ -481,7 +491,7 @@ func TestLastDeliveryReading(t *testing.T) {
 	})
 	t.Run("a line without a valid time is skipped by the 4-hour rule", func(t *testing.T) {
 		s := newAgySession(t)
-		s.block(groundTruthMarker(s.ws))
+		s.block(groundTruthMarker(s.logs, s.ws))
 		s.raw(`{"type":"GENERIC","created_at":"yesterday"}` + "\n" + `{"type":"GENERIC","created_at":7}` + "\n")
 		s.pause(5 * time.Hour)
 		s.record("USER_INPUT", "USER_EXPLICIT", "back")
@@ -509,7 +519,7 @@ func TestLastDeliveryReading(t *testing.T) {
 	})
 	t.Run("a very long line", func(t *testing.T) {
 		s := newAgySession(t)
-		s.block(groundTruthMarker(s.ws))
+		s.block(groundTruthMarker(s.logs, s.ws))
 		s.record("GENERIC", "MODEL", strings.Repeat("x", 3<<20))
 		if d := read(t, s, true); !d.current {
 			t.Errorf("the block before a 3 MB record must be found: %+v", d)
@@ -517,7 +527,7 @@ func TestLastDeliveryReading(t *testing.T) {
 	})
 	t.Run("nothing within the read limit", func(t *testing.T) {
 		s := newAgySession(t)
-		s.block(groundTruthMarker(s.ws))
+		s.block(groundTruthMarker(s.logs, s.ws))
 		fi, err := os.Stat(s.path)
 		if err != nil {
 			t.Fatal(err)
@@ -756,7 +766,7 @@ func TestPreInvocationInjectsTheSessionStartBlock(t *testing.T) {
 		t.Error("the first call must register the session's row")
 	}
 
-	marker := `[Director ground truth: "` + f.ws.ID + `" @ "` + f.ws.RepoKey + `"]` + "\n"
+	marker := `[Director ground truth: "` + f.ws.ID + `" @ "` + f.ws.RepoKey + `" in ` + strconv.Quote(f.hub) + "]\n"
 	block, ok := strings.CutPrefix(got, marker)
 	if !ok {
 		t.Fatalf("the block must open with %q:\n%.300s", marker, got)
@@ -807,7 +817,7 @@ func TestPreInvocationCompactSteps(t *testing.T) {
 	f.compaction()
 	f.record("USER_INPUT", "USER_EXPLICIT", "go")
 	got := f.callN(0)
-	if !strings.HasPrefix(got, groundTruthMarker(f.ws)+"\n"+groundTruthPreamble+"\n\n"+afterCompactionSteps) {
+	if !strings.HasPrefix(got, groundTruthMarker(f.hub, f.ws)+"\n"+groundTruthPreamble+"\n\n"+afterCompactionSteps) {
 		t.Fatalf("want marker, preamble, steps:\n%.1500s", got)
 	}
 	var seen int

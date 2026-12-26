@@ -752,6 +752,53 @@ func TestAntigravityNeverActsThroughALinkInside(t *testing.T) {
 	}
 }
 
+// TestAntigravityRefusesLinkedProofs: hooks.json and plugin.json behind a link are
+// read, so the folder is known as Director's, but the link is the user's and both
+// verbs would replace or remove it. Doing what the refusal says lets install go on.
+func TestAntigravityRefusesLinkedProofs(t *testing.T) {
+	skipIfNoSymlinks(t)
+	for name, linked := range map[string][]string{"hooks.json": {"hooks.json"}, "plugin.json": {"plugin.json"}, "both": {"hooks.json", "plugin.json"}} {
+		t.Run(name, func(t *testing.T) {
+			hooksPath, folder, _ := setupAntigravity(t)
+			if err := InstallAntigravity(hooksPath); err != nil {
+				t.Fatal(err)
+			}
+			mine := t.TempDir()
+			for _, file := range linked {
+				if err := os.Rename(filepath.Join(folder, file), filepath.Join(mine, file)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(mine, file), filepath.Join(folder, file)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inside, outside := pluginTree(t, folder), pluginTree(t, mine)
+			var err error
+			for _, verb := range []func(string) error{UninstallAntigravity, InstallAntigravity} {
+				if err = verb(hooksPath); err == nil || !strings.Contains(err.Error(), filepath.Join(folder, linked[0])+" is a symlink; move ") {
+					t.Fatalf("err = %v, want the link named", err)
+				}
+			}
+			if !reflect.DeepEqual(pluginTree(t, folder), inside) || !reflect.DeepEqual(pluginTree(t, mine), outside) {
+				t.Error("a refusal changed something")
+			}
+			move := filepath.Join(folder, linked[0])
+			if strings.Contains(err.Error(), "move "+folder+" out of") {
+				move = folder
+			}
+			if (move == folder) != (len(linked) == 2) {
+				t.Errorf("says to move %s with %v linked: %v", move, linked, err)
+			}
+			if err := os.Rename(move, filepath.Join(t.TempDir(), "moved")); err != nil {
+				t.Fatal(err)
+			}
+			if err := InstallAntigravity(hooksPath); err != nil {
+				t.Errorf("the remedy leads into a refusal: %v", err)
+			}
+		})
+	}
+}
+
 // TestAntigravityWrittenCommand: ownership takes the whole command, because both
 // verbs drop the whole command. Whatever a user put around ours is theirs.
 func TestAntigravityWrittenCommand(t *testing.T) {
@@ -788,34 +835,46 @@ func TestAntigravityWrittenCommand(t *testing.T) {
 // TestAntigravityRelativeHooksDir: agy runs the commands in the plugin's folder, so
 // they have to name the shims by an absolute path.
 func TestAntigravityRelativeHooksDir(t *testing.T) {
-	hooksPath, _, _ := setupAntigravity(t)
-	t.Chdir(t.TempDir())
-	t.Setenv(hooksDirEnv, "hooks")
-	if err := InstallAntigravity(hooksPath); err != nil {
-		t.Fatal(err)
-	}
-	abs, err := filepath.Abs(filepath.Join("hooks", "preinvocation.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !pathExists(abs) {
-		t.Errorf("no shim at %s", abs)
-	}
-	data, err := os.ReadFile(hooksPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := jsonText(t, antigravityAgentMarker+" "+shellquote.Single(abs)); !strings.Contains(string(data), want) {
-		t.Errorf("hooks.json does not run %s:\n%s", want, data)
-	}
-	if p := InspectAntigravity(hooksPath, "hooks"); len(p.Unwired) != 0 {
-		t.Errorf("doctor's reading, given the same variable, finds %v unwired", p.Unwired)
-	}
-	if err := UninstallAntigravity(hooksPath); err != nil {
-		t.Error(err)
-	}
-	if pathExists(abs) {
-		t.Error("uninstall left the shims")
+	for _, dir := range []string{"hooks", "."} {
+		t.Run(dir, func(t *testing.T) {
+			hooksPath, _, _ := setupAntigravity(t)
+			work := filepath.Join(t.TempDir(), "work")
+			if err := os.Mkdir(work, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(work)
+			t.Setenv(hooksDirEnv, dir)
+			if err := InstallAntigravity(hooksPath); err != nil {
+				t.Fatal(err)
+			}
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shim, link := filepath.Join(abs, "preinvocation.sh"), binSymlinkPath(abs)
+			if !pathExists(shim) || !pathExists(link) {
+				t.Errorf("want %s and %s", shim, link)
+			}
+			if got, err := DefaultBinPath(); err != nil || got != link {
+				t.Errorf("doctor looks for the link at %q, %v; it is at %s", got, err, link)
+			}
+			data, err := os.ReadFile(hooksPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := jsonText(t, antigravityAgentMarker+" "+shellquote.Single(shim)); !strings.Contains(string(data), want) {
+				t.Errorf("hooks.json does not run %s:\n%s", want, data)
+			}
+			if p := InspectAntigravity(hooksPath, dir); len(p.Unwired) != 0 {
+				t.Errorf("doctor's reading, given the same variable, finds %v unwired", p.Unwired)
+			}
+			if err := UninstallAntigravity(hooksPath); err != nil {
+				t.Error(err)
+			}
+			if pathExists(shim) || pathExists(link) {
+				t.Errorf("uninstall left %s or %s", shim, link)
+			}
+		})
 	}
 }
 

@@ -353,7 +353,7 @@ func buildGroundTruth(in Input, hub, hookEvent string, ws identity.Workstream, f
 	if flavor == flavorAntigravity {
 		// First of all, and inside the budget: it is how a later hook finds this
 		// block again.
-		preamble = groundTruthMarker(ws) + "\n" + preamble
+		preamble = groundTruthMarker(hub, ws) + "\n" + preamble
 	}
 	// Read once: the block is assembled again on every rung, and an edit between two
 	// reads would leave the budget check and the health line describing another block.

@@ -140,8 +140,9 @@ The first row that fits decides, so one proof never outweighs a foreign file bes
 
 - **Inside a folder that is ours**, both verbs also refuse, before they change anything, when
   something other than a real directory stands where the skills go, or other than a regular
-  file at a `SKILL.md`. Through a symlinked directory, install would overwrite and uninstall
-  delete files outside the folder; a symlinked file would itself be taken.
+  file where Director writes one. Through a symlinked directory, install would overwrite and
+  uninstall delete files outside the folder; a symlinked file would itself be taken. The folder
+  as a whole may be a symlink.
 - **What a refusal tells the user to move.** The refused file, while the other proof is still
   there. When none would be left, the whole folder, and out of the plugins directory, since
   install would refuse what remains and `agy` loads a renamed folder too.
@@ -210,7 +211,7 @@ block is gone or stale. The transcript is the only memory: `agy` records what a 
 injected, so Director looks for its own block there and keeps no delivery state of its own.
 
 On this harness the block opens with a marker, `[Director ground truth: "<workstream>" @
-"<repo key>"]`, and it counts in the block's budget. Both names are written with
+"<repo key>" in "<hub>"]`, and it counts in the block's budget. The names are written with
 `strconv.Quote`. That keeps the marker on one line and never makes two different names look
 alike, which `render.NoControl` can: it is for text people read. A record is our block when
 its `type` is `SYSTEM_MESSAGE`, its `source` is `SYSTEM_SDK` and its `content` contains a
@@ -228,9 +229,9 @@ a block or a `CHECKPOINT`. That record decides:
 | a block, and from it on two neighbouring records are more than 4 hours apart (`render.IdleAfter`) | yes | `resume` |
 | any other block | no | |
 
-"Another checkout" means another repo key or workstream. Two clones that share both share one
-log and one default workstream, so the block for one says what the block for the other would,
-and a move between them sends none.
+"Another checkout" means another hub, repo key or workstream. Two clones that share all three
+share one log and one default workstream, so the block for one says what the block for the
+other would, and a move between them sends none.
 
 **When a due block is sent.** At two moments, each with one retry:
 

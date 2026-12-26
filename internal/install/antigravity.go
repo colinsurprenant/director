@@ -147,7 +147,9 @@ func InstallAntigravity(hooksPath string) error {
 	if err != nil {
 		return err
 	}
-	hooksDir = antigravityShimDir(hooksDir)
+	// agy runs a hook in the plugin's folder, where a relative path to a shim would
+	// name nothing.
+	hooksDir = absHooksDir(hooksDir)
 	folder, err := readAntigravityFolder(hooksPath, hooksDir)
 	if err != nil {
 		return fmt.Errorf("install: refusing to write into %s: %w", filepath.Dir(hooksPath), err)
@@ -186,6 +188,7 @@ func UninstallAntigravity(hooksPath string) error {
 	if hooksErr != nil {
 		hooksDir = ""
 	}
+	hooksDir = absHooksDir(hooksDir)
 	folder, err := readAntigravityFolder(hooksPath, hooksDir)
 	if err != nil {
 		// No package prefix on the uninstall-path errors (see removeManagedEntries).
@@ -294,7 +297,7 @@ func InspectAntigravity(hooksPath, hooksDir string) AntigravityPlugin {
 	if filepath.Base(hooksPath) != antigravityHooksFile {
 		return p
 	}
-	hooksDir = antigravityShimDir(hooksDir)
+	hooksDir = absHooksDir(hooksDir)
 	p.inspectHooks(hooksPath, hooksDir)
 	p.inspectManifest()
 	return p
@@ -666,7 +669,8 @@ func (f antigravityFolder) removeLeftovers() error {
 //   - it is ours, and something other than a real directory stands where the skills
 //     go: through a symlink, install would overwrite and uninstall delete files that
 //     lie outside the folder;
-//   - it is ours, and a skill's own path holds something that is not a regular file.
+//   - it is ours, and a file Director writes there is a symlink or, at a skill's
+//     path, not a regular file.
 //
 // Otherwise the folder is ours (one of the two proofs is there), or it is absent
 // or empty. One proof never outweighs a foreign file beside it.
@@ -715,8 +719,8 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	if !f.proven() && others > 0 {
 		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's; %s", antigravityHooksFile, antigravityManifestFile, moveFolderFirst(f.dir))
 	}
-	// Only in a folder that is ours, and before anything looks inside skillsDir.
-	if err := CheckAntigravitySkillPaths(f.dir); err != nil {
+	// Only for a folder that is ours, and before anything looks inside skillsDir.
+	if err := CheckAntigravityPaths(f.dir); err != nil {
 		return f, err
 	}
 	if scan {
@@ -731,10 +735,28 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	return f, nil
 }
 
-// CheckAntigravitySkillPaths reports what stands in the way of the skills in the
-// plugin folder dir, and what to do about it: something other than a real
-// directory where one goes, or other than a regular file at a skill's own path.
-func CheckAntigravitySkillPaths(dir string) error {
+// CheckAntigravityPaths reports what in the plugin folder dir keeps install and
+// uninstall from it although it is Director's, and what to do about that: something
+// other than a file or a directory of the folder's own where Director writes one.
+// Both verbs would take a link at a file's path, and act outside the folder through
+// one at a directory's. The folder itself may be a link.
+func CheckAntigravityPaths(dir string) error {
+	var links []string
+	proven := false
+	for _, name := range []string{antigravityHooksFile, antigravityManifestFile} {
+		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			links = append(links, filepath.Join(dir, name))
+		} else if err == nil {
+			proven = true
+		}
+	}
+	if len(links) > 0 {
+		first := "move it aside first"
+		if !proven {
+			first = moveFolderFirst(dir) // nothing would show that what is left is Director's
+		}
+		return fmt.Errorf("%s is a symlink; %s", links[0], first)
+	}
 	skillsDir := filepath.Join(dir, antigravitySkillsDir)
 	skills, err := AntigravitySkillFiles(skillsDir)
 	if err != nil {
@@ -820,19 +842,6 @@ func removeEmptyDir(path string) error {
 		return nil
 	}
 	return removeFileIfThere(path)
-}
-
-// antigravityShimDir is hooksDir as the commands have to name it. agy runs a hook in
-// the plugin's folder, where a relative DIRECTOR_HOOKS_DIR would name nothing. ""
-// stays "", which stands for a directory that cannot be resolved.
-func antigravityShimDir(hooksDir string) string {
-	if hooksDir == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(hooksDir); err == nil {
-		return abs
-	}
-	return hooksDir
 }
 
 // antigravityCommandFor builds the command for one shim: the agent tag, then the
