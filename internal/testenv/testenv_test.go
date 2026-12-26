@@ -33,6 +33,7 @@ var pinned = []string{
 	"DIRECTOR_OPENCODE_PLUGIN_PATH",
 	"DIRECTOR_OPENCODE_COMMANDS_DIR",
 	"DIRECTOR_COPILOT_HOOKS_PATH",
+	"DIRECTOR_ANTIGRAVITY_HOOKS_PATH",
 }
 
 // notCleared names each variable the scan finds the code reading that Clear leaves

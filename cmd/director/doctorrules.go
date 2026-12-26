@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/colinsurprenant/director/internal/hook"
+	"github.com/colinsurprenant/director/internal/shellquote"
 )
 
 // codexProbe is one log-writing director invocation put to Codex's own execpolicy
@@ -82,7 +82,7 @@ func codexRulesCheck(in doctorInputs) (check, bool) {
 	return check{"codex execpolicy", levelWarn, fmt.Sprintf(
 		"The user rules in %s let Codex's execpolicy allow %s (checked with `codex execpolicy check`; project .codex/rules and managed policy are not part of this check). A matched allow rule runs it outside Codex's sandbox, so any Codex agent, read-only reviewers included, can write the Director log. Remove the rule and launch Codex with `codex --add-dir %s` instead (<repo-key> ends the first line of `director render` in the repo): it grants only that project's log dir, which covers the one write an emit needs outside the checkout (the health-log line it may also add elsewhere in the hub is optional, and emit ignores its failure), and keeps the sandbox on.",
 		in.codexRulesDir, joinAnd(allowed),
-		hook.ShellSingleQuote(filepath.Join(in.hub, "projects", "<repo-key>")))}, true
+		shellquote.Single(filepath.Join(in.hub, "projects", "<repo-key>")))}, true
 }
 
 // joinAnd renders ["a"] as a, ["a" "b"] as "a and b", and longer lists as

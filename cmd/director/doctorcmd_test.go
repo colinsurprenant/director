@@ -891,7 +891,7 @@ func TestDoctorCopilotOnlyIsHealthy(t *testing.T) {
 // TestDoctorCopilotMissingShimFails: the hooks file naming a shim that isn't
 // there is the silent-no-op state doctor exists to surface — Copilot fires the
 // hook, the shim is gone, and nothing reports it. Unlike Codex, Copilot's entry
-// set covers all four shims, SessionEnd included.
+// set covers the same four shims as Claude Code's, SessionEnd included.
 func TestDoctorCopilotMissingShimFails(t *testing.T) {
 	in := installedFixture(t)
 	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(t.TempDir(), "skills"))
@@ -1209,6 +1209,7 @@ func TestDoctorSandboxCheckHonorsHubOverride(t *testing.T) {
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(root, "no-codex.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", filepath.Join(root, "no-plugin.js"))
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "no-copilot.json"))
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", filepath.Join(root, "no-antigravity", "hooks.json"))
 	t.Setenv("DIRECTOR_HUB", hub)
 	t.Setenv("DIRECTOR_BIN", "")
 	isolateDoctorHome(t, root)
@@ -1336,6 +1337,7 @@ func doctorEnvFixture(t *testing.T) (root, settings string) {
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(root, "no-codex.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", filepath.Join(root, "no-plugin.js"))
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "no-copilot.json"))
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", filepath.Join(root, "no-antigravity", "hooks.json"))
 	t.Setenv("DIRECTOR_HUB", root)
 	t.Setenv("DIRECTOR_BIN", "")
 	t.Setenv("DIRECTOR_DISABLE", "")

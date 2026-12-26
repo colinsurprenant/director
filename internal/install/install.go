@@ -516,16 +516,16 @@ func Uninstall(settingsPath string) error {
 	}
 	// Remove the Director-owned shims too — the inverse of Install's writeShims
 	// (best-effort: only the exact Director filenames, never foreign files) —
-	// UNLESS an install still references them. Three probes, three distinct
-	// reasons: a Codex or Copilot install shares the shims outright (the mirror
-	// of UninstallCodex / UninstallCopilot leaving them for CC), and the CC
+	// UNLESS an install still references them. Four probes: a Codex, Copilot or
+	// Antigravity install shares the shims outright (the mirror of
+	// UninstallCodex and its siblings leaving them for CC), and the CC
 	// SELF-probe covers the custom-`--settings` form, where the DEFAULT
 	// settings.json still carries live entries pointing at these exact files. On
 	// the default-path uninstall the entries were just stripped above, so that
 	// probe reads absent and the reclaim proceeds. The bin symlink is wider than
 	// the shims: the OpenCode plugin's fallback tier probes it too (no shims
 	// involved), so its reclaim additionally gates on that install.
-	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && hooksErr == nil {
+	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && !antigravityInstallPresent() && hooksErr == nil {
 		removeShims(hooksDir)
 		if !opencodeInstallPresent() {
 			removeBinSymlink(hooksDir)
@@ -650,8 +650,8 @@ func stripManagedEntries(root map[string]any, path string, commands []string) er
 
 // claudeInstallPresent reports whether the default CC settings file still
 // carries Director-managed entries — the mirror image of codexInstallPresent,
-// and one of the two signals UninstallCodex uses to spare the shared shims
-// (the other being codexInstallPresent itself, for the custom-`--settings`
+// and one of the signals UninstallCodex uses to spare the shared shims
+// (codexInstallPresent itself among them, for the custom-`--settings`
 // form). Same fail-open
 // stance and KNOWN LIMIT as its mirror (see codexInstallPresent): a missing or
 // unreadable settings.json reads as "no CC install", so only a positive
@@ -833,10 +833,11 @@ func managedEntryPresent(hooks map[string]any, e managedEntry, hooksDir string) 
 	return false
 }
 
-// ClaudeShims, CodexShims and CopilotShims return the shim basenames each
-// target's entry set actually references. The sets differ — Director registers
-// no SessionEnd on Codex, so codexEntries never names sessionend.sh, while the
-// Copilot set covers all four like Claude Code — and a verifier must check
+// ClaudeShims, CodexShims, CopilotShims and AntigravityShims return the shim
+// basenames each target's entry set actually references. The sets differ —
+// Director registers no SessionEnd on Codex, so codexEntries never names
+// sessionend.sh, while the Copilot set matches Claude Code's, and Antigravity
+// alone runs preinvocation.sh — and a verifier must check
 // each target against its OWN set: the full embedded set (ExpectedShims) would
 // fault a Codex-only machine for lacking a shim its hooks never call. Install
 // still writes every embedded shim on every path; the hooks dir is shared, so a
@@ -851,6 +852,10 @@ func CodexShims() []string {
 
 func CopilotShims() []string {
 	return shimsFor(copilotEntries)
+}
+
+func AntigravityShims() []string {
+	return shimsFor(antigravityEntries)
 }
 
 // shimsFor returns the unique shim basenames entries reference, in first-use order.
@@ -874,9 +879,10 @@ func containsName(names []string, name string) bool {
 }
 
 // ExpectedShims returns the basenames of the hook shim scripts install writes
-// into the hooks dir — the FULL embedded set, which is what both install forms
-// materialize and what uninstall reclaims. A consumer verifying one target's
-// wiring wants that target's own set instead (ClaudeShims / CodexShims): the
+// into the hooks dir — the FULL embedded set, which is what every install form
+// that uses shims materializes and what uninstall reclaims. A consumer verifying
+// one target's wiring wants that target's own set instead (ClaudeShims and its
+// siblings): the
 // embedded dir is a superset of what any single entry set references.
 func ExpectedShims() []string {
 	entries, err := fs.ReadDir(shimFS, "shims")

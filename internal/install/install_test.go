@@ -53,6 +53,7 @@ func writeFixture(t *testing.T, contents string) (path, hooksDir string) {
 	t.Setenv(opencodePluginPathEnv, filepath.Join(t.TempDir(), "director.js"))
 	t.Setenv(opencodeCommandsDirEnv, filepath.Join(t.TempDir(), "oc-command"))
 	t.Setenv(copilotHooksPathEnv, filepath.Join(t.TempDir(), "copilot", "director.json"))
+	t.Setenv(antigravityHooksPathEnv, filepath.Join(t.TempDir(), "antigravity", "hooks.json"))
 	// Clear DIRECTOR_HUB so the sandbox grant Install writes is the default
 	// `~/.director` literal regardless of the developer's shell (this repo
 	// dogfoods itself by exporting DIRECTOR_HUB, which would otherwise leak into
@@ -996,6 +997,8 @@ func TestTargetShimSets(t *testing.T) {
 	}{
 		"claude": {ClaudeShims(), map[string]bool{"sessionstart.sh": true, "posttooluse.sh": true, "stop.sh": true, "sessionend.sh": true}},
 		"codex":  {CodexShims(), map[string]bool{"sessionstart.sh": true, "posttooluse.sh": true, "stop.sh": true}},
+
+		"antigravity": {AntigravityShims(), map[string]bool{"preinvocation.sh": true, "posttooluse.sh": true, "stop.sh": true}},
 	}
 	for name, tc := range cases {
 		// Length + membership together also pin the dedup: two SessionStart entries
@@ -1953,7 +1956,7 @@ func TestCodexHooksNeverGainSandboxKey(t *testing.T) {
 // rather than a silently-empty expected set (which would weaken the shim check).
 func TestExpectedShims(t *testing.T) {
 	got := ExpectedShims()
-	want := map[string]bool{"sessionstart.sh": true, "posttooluse.sh": true, "stop.sh": true, "sessionend.sh": true}
+	want := map[string]bool{"sessionstart.sh": true, "posttooluse.sh": true, "stop.sh": true, "sessionend.sh": true, "preinvocation.sh": true}
 	if len(got) != len(want) {
 		t.Fatalf("ExpectedShims() = %v, want the %d embedded shims %v", got, len(want), want)
 	}

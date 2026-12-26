@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/colinsurprenant/director/internal/hook"
 	"github.com/colinsurprenant/director/internal/install"
+	"github.com/colinsurprenant/director/internal/shellquote"
 )
 
 // codexRulesFixture returns doctorInputs for a healthy Codex install whose rules
@@ -315,7 +315,7 @@ func TestDoctorCodexExecpolicyQuotesTheSuggestedPath(t *testing.T) {
 	if !got {
 		t.Fatal("expected the warning")
 	}
-	want := "codex --add-dir " + hook.ShellSingleQuote(filepath.Join(in.hub, "projects", "<repo-key>"))
+	want := "codex --add-dir " + shellquote.Single(filepath.Join(in.hub, "projects", "<repo-key>"))
 	if !strings.Contains(detail, want) || !strings.Contains(detail, `o'\''brien hub`) {
 		t.Errorf("suggested path should be POSIX single-quoted, want %q in %q", want, detail)
 	}
@@ -351,7 +351,7 @@ func TestRunCodexExecpolicyCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		argsFile := filepath.Join(argsDir, "args")
-		fake(t, `printf '%s\n' "$@" > `+hook.ShellSingleQuote(argsFile)+`; echo '{"decision":"allow"}'`)
+		fake(t, `printf '%s\n' "$@" > `+shellquote.Single(argsFile)+`; echo '{"decision":"allow"}'`)
 		got := runCodexExecpolicyCheck(rules, command)
 		if codexDecision(got) != "allow" {
 			t.Fatalf("got %q", got)

@@ -28,7 +28,8 @@ import (
 // writes that arrived after a project's first schema-2 event (late schema-1
 // writes), installed command, skill, plugin and shim copies that differ from what
 // this binary installs (copies), logs holding events from a newer director (newer
-// schema), and the SessionStarts Director stayed out of (mutes). Each returns
+// schema), and the session starts and Antigravity turns Director stayed out of
+// (mutes). Each returns
 // nothing when there is nothing to say, except mutes, which is informational.
 //
 // How these checks read, which holds for every file they open: the path is
@@ -47,9 +48,9 @@ import (
 const firstSchemaV2Release = "v1.24.0"
 
 // reinstallRemedy is the remedy every doctor line uses when a re-install repairs
-// what it found. It does not say a bare --all: that wires all four harnesses, so
-// a user who wired one and followed it would wire three more.
-const reinstallRemedy = "run director install again with the targets you wired (--all only if you wired all four)"
+// what it found. It does not say a bare --all: that wires all five harnesses, so
+// a user who wired one and followed it would wire four more.
+const reinstallRemedy = "run director install again with the targets you wired (--all only if you wired all five)"
 
 const (
 	// lateWriteWindow bounds the late schema-1 writes doctor reports. The log is
@@ -736,6 +737,11 @@ func copiesChecks(in doctorInputs) []check {
 	if in.opencodeCommandsDir != "" {
 		out = append(out, add(install.OpenCodeCommandFiles(in.opencodeCommandsDir))...)
 	}
+	// The Antigravity plugin's skills are copies of ours when its hooks.json holds
+	// a Director command.
+	if in.antigravityHooks != "" && install.InspectAntigravity(in.antigravityHooks, in.hooksDir).Wired {
+		out = append(out, add(install.AntigravitySkillFiles(filepath.Join(filepath.Dir(in.antigravityHooks), "skills")))...)
+	}
 	// Only a plugin that carries Director's marker is Director's copy; a foreign
 	// director.js in OpenCode's plugin dir is not ours to compare. A plugin path
 	// that exists and cannot be read is not reported here: re-installing cannot
@@ -795,7 +801,8 @@ func readAtMost(path string, n int64) ([]byte, error) {
 // --- mutes ------------------------------------------------------------------
 
 // mutesCheck reports how often Director stayed out of a session recently, from
-// the SessionStart lines of the hook health log that carry hook.MutedPrefix. It
+// the lines of the hook health log that carry hook.MutedPrefix, written at a
+// session start or, on Antigravity, at a subagent's turn (countMutes). It
 // reads at most the last mutesTailBytes of the log and counts from the later of
 // mutesWindow ago and the oldest line it read, and it names that date, so a tail
 // shorter than the window does not claim the whole week. It is informational
@@ -831,13 +838,13 @@ func mutesCheck(in doctorInputs) (check, bool) {
 	for i, c := range counts {
 		parts[i] = fmt.Sprintf("%s %d", c.reason, c.n)
 	}
-	detail := fmt.Sprintf("since %s Director stayed out of %d session start(s) (%s). If a session you were driving is among them, see \"Sessions Director stays out of\" in the README.",
+	detail := fmt.Sprintf("since %s Director stayed out of %d start(s) or turn(s) (%s). If a session you were driving is among them, see \"Sessions Director stays out of\" in the README.",
 		since.UTC().Format("2006-01-02"), total, strings.Join(parts, ", "))
 	return check{"mutes", levelOK, detail}, true
 }
 
 // countMutes reads the tail of the health log at path and counts the muted
-// SessionStart lines by reason from since, the later of now-mutesWindow and the
+// SessionStart and PreInvocation lines by reason from since, the later of now-mutesWindow and the
 // oldest line read. A log that is not there counts nothing; one that cannot be
 // read, or that is not a regular file (a FIFO would block the open), is an error.
 func countMutes(path string, now time.Time) (since time.Time, byReason map[string]int, total int, err error) {
@@ -897,7 +904,7 @@ func countMutes(path string, now time.Time) (since time.Time, byReason map[strin
 		if oldest.IsZero() || at.Before(oldest) {
 			oldest = at
 		}
-		if ev == hook.EventSessionStart && strings.HasPrefix(detail, hook.MutedPrefix) {
+		if (ev == hook.EventSessionStart || ev == hook.EventPreInvocation) && strings.HasPrefix(detail, hook.MutedPrefix) {
 			found = append(found, muted{at, strings.TrimSpace(strings.TrimPrefix(detail, hook.MutedPrefix))})
 		}
 	}

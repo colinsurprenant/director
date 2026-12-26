@@ -13,8 +13,8 @@ import (
 // ULID in a note's --refs (concluding is the explicit --conclude), so a
 // /director:complete that still taught `--refs <handoff-ulid>` would fail on
 // every harness at the exact close-out step. The embedded complete.md is the
-// single source for the Claude Code command and the Codex, OpenCode and Copilot
-// skills; these tests check the source and what each harness actually installs
+// single source for the Claude Code command and the Codex, OpenCode, Copilot and
+// Antigravity copies; these tests check the source and what each harness actually installs
 // from it.
 
 const (
@@ -70,6 +70,13 @@ func eachCompleteCopy(t *testing.T, fn func(t *testing.T, what, text string)) {
 			install: func() error { return InstallCopilot(os.Getenv(copilotHooksPathEnv)) },
 			path:    func() string { return filepath.Join(os.Getenv(codexSkillsDirEnv), "director-complete", "SKILL.md") },
 		},
+		{
+			name:    "antigravity",
+			install: func() error { return InstallAntigravity(os.Getenv(antigravityHooksPathEnv)) },
+			path: func() string {
+				return filepath.Join(filepath.Dir(os.Getenv(antigravityHooksPathEnv)), "skills", "complete", "SKILL.md")
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,7 +105,7 @@ func TestCompleteCommandTeachesConclude(t *testing.T) {
 }
 
 // TestCompleteCommandProtectsOtherSessions is case A4: the embedded complete.md
-// and the copy each of the four harnesses installs carry the five pinned
+// and the copy each of the five harnesses installs carry the five pinned
 // sentences. The command-level half of the protections is C7 (exact
 // conclusion, and the refused retry).
 func TestCompleteCommandProtectsOtherSessions(t *testing.T) {

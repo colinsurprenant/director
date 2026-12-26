@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 )
 
 // render.go renders every regular file an install writes as bytes, without
 // touching the disk. The writers (writeShims, writeCommands, writeCodexSkills,
-// writeOpenCodeCommands, writeOpenCodePlugin) write exactly these bytes, and
+// writeOpenCodeCommands, writeOpenCodePlugin, writeAntigravitySkills) write
+// exactly these bytes, and
 // `director doctor` compares what is installed against them, so a transform
 // lives in one place and the check can never drift from the install. Each
 // function takes the directory its files are installed under and returns one
@@ -72,6 +74,17 @@ func OpenCodeCommandFiles(commandsDir string) ([]File, error) {
 	return renderCommands(commandsDir, func(name string, data []byte) File {
 		data = bytes.ReplaceAll(data, []byte("/director:"), []byte("/director-"))
 		return File{Path: filepath.Join(commandsDir, opencodeCommandFilename(name)), Data: data}
+	})
+}
+
+// AntigravitySkillFiles renders the boundary commands as the skills of the
+// Antigravity plugin, <skillsDir>/<name>/SKILL.md with the required `name:`
+// field added. A skill <name> of the plugin `director` runs as
+// /director:<name>, so the references inside them need no rewriting.
+func AntigravitySkillFiles(skillsDir string) ([]File, error) {
+	return renderCommands(skillsDir, func(name string, data []byte) File {
+		skill := strings.TrimSuffix(name, ".md")
+		return File{Path: filepath.Join(skillsDir, skill, antigravitySkillFile), Data: withSkillName(data, skill)}
 	})
 }
 

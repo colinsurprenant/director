@@ -6,28 +6,29 @@ Only the per-harness files are written so far.
 
 ## What install writes for each harness
 
-`director install` wires the harnesses its flags name (`--claude`, `--codex`, `--opencode`, `--copilot`, or `--all`), and Claude Code when it names none. The paths below are the defaults. The README lists the variables that move them, under "Environment variables".
+`director install` wires the harnesses its flags name (`--claude`, `--codex`, `--opencode`, `--copilot`, `--antigravity`, or `--all`), and Claude Code when it names none. The paths below are the defaults. The README lists the variables that move them, under "Environment variables".
 
 | Harness | Hook wiring | Boundary commands |
 |---|---|---|
 | Claude Code | Director's entries, merged into `~/.claude/settings.json`: four events, and a sandbox write grant for the hub | `~/.claude/commands/director/` |
 | Codex | Director's entries, merged into `~/.codex/hooks.json`: three events. `config.toml` is not touched, and Codex asks the user to trust the hooks before it runs them | agent skills, `~/.agents/skills/director-*/` |
 | Copilot CLI | a file of its own, `~/.copilot/hooks/director.json`: four events | the same agent skills |
+| Antigravity CLI | a plugin folder of its own, `~/.gemini/config/plugins/director/`: `hooks.json` with three events, and `plugin.json` | skills in the same folder, `skills/{adopt,complete,handoff}/` |
 | OpenCode | a file of its own, `~/.config/opencode/plugin/director.js` | `~/.config/opencode/command/director-*.md` |
 
-Copilot and OpenCode load every file in those directories, so nothing has to be registered and no configuration file of the user's is edited. The risk there is a different one: writing the whole file would destroy a user's own file of the same name. Install and uninstall therefore refuse either of the two files when they do not recognize it as Director's. The boundary commands have no such check on any harness: their names (`director-*`, or the `director/` folder on Claude Code) are the claim, so a file of the user's under one of those names is overwritten.
+Copilot, OpenCode and Antigravity load every file or folder in those directories, so nothing has to be registered and no configuration file of the user's is edited. The risk there is a different one: writing the whole file would destroy a user's own file of the same name. Install and uninstall therefore refuse a file they do not recognize as Director's, and on Antigravity the whole folder when either `hooks.json` or `plugin.json` in it is not. On the other harnesses the boundary commands have no such check: their names (`director-*`, or the `director/` folder on Claude Code) are the claim, so a file of the user's under one of those names is overwritten.
 
 ## What the harnesses share
 
 | Shared file | Used by | Uninstall removes it when |
 |---|---|---|
-| the hook shims, `~/.claude/director/hooks/` | Claude Code, Codex, Copilot CLI | none of those three is still installed |
+| the hook shims, `~/.claude/director/hooks/` | Claude Code, Codex, Copilot CLI, Antigravity CLI | none of those four is still installed |
 | the agent skills, `~/.agents/skills/director-*/` | Codex, Copilot CLI | neither is still installed |
-| the link to the binary, `~/.claude/director/bin/director` | all four | none of the four is still installed |
+| the link to the binary, `~/.claude/director/bin/director` | all five | none of the five is still installed |
 
 The link lets a hook find the binary when the harness was started without the user's `PATH`. OpenCode uses the link and not the shims, which is why the two have separate rows.
 
-Every hook looks for the binary in the same order: `DIRECTOR_BIN` when it is set, and then nothing else; otherwise the first executable `director` in an absolute `PATH` entry; otherwise the link. Relative and empty `PATH` entries are skipped because a hook runs in the directory of whatever repository the session opened, where such an entry would find that repository's own `./director`. [Section 11](11-risks-and-technical-debt.md#a-repository-the-session-opened) has what this does not cover.
+Every hook looks for the binary in the same order: `DIRECTOR_BIN` when it is set, and then nothing else; otherwise the first executable `director` in an absolute `PATH` entry; otherwise the link. Relative and empty `PATH` entries are skipped because a hook runs in the directory of whatever repository the session opened, where such an entry would find that repository's own `./director`. (Antigravity CLI runs its hooks in the plugin's folder instead, with the same shims.) [Section 11](11-risks-and-technical-debt.md#a-repository-the-session-opened) has what this does not cover.
 
 "Still installed" is read from each harness's default path (or the variable that replaces it). An install written elsewhere with `--settings <path>` is not seen, so uninstalling another harness can remove files it uses. Running its install again restores them.
 

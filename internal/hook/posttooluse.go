@@ -52,6 +52,15 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 	if err != nil {
 		logFailure(hub, EventPostToolUse, in.SessionID, err.Error())
 	}
+	flavor := agentFlavor(in)
+	if flavor == flavorAntigravity {
+		// Neither nudge can reach the model: a PostToolUse hook may replace a tool's
+		// result there and cannot add context, and agy discards an answer it does not
+		// know. So the heartbeat is all this event does, whatever the nudge variables
+		// say, and stdout stays empty.
+		logSuccess(hub, EventPostToolUse, in.SessionID, "antigravity flavor — nudges skipped (its PostToolUse takes no added context)")
+		return nil
+	}
 	if resolved {
 		// Handoff-threshold nudge (handoffnudge.go): it has the real context-fill
 		// signal, so when it fires this call carries ITS nudge alone — never
@@ -66,7 +75,6 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 		// at all, and the path on its Stop payload names an events.jsonl in
 		// Copilot's own format (verified live on copilot 1.0.80). A tail-read
 		// there could only mis-measure a foreign file, once per tool call.
-		flavor := agentFlavor(in)
 		if flavor != "copilot" {
 			if text, usage := runHandoffNudge(in, hub, ws); text != "" {
 				if err := writePostToolUseContext(out, commandNamesFor(text, flavor), flavor); err != nil {
@@ -98,7 +106,7 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 		return nil // between nudge points — stay silent
 	}
 
-	if err := writePostToolUseContext(out, flushNudgeText, agentFlavor(in)); err != nil {
+	if err := writePostToolUseContext(out, flushNudgeText, flavor); err != nil {
 		return fmt.Errorf("write flush nudge: %w", err)
 	}
 	logSuccess(hub, EventPostToolUse, in.SessionID, fmt.Sprintf("flush nudge fired at tool #%d", count))

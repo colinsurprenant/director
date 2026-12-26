@@ -13,8 +13,10 @@ import (
 // is catastrophic — silence reads as healthy. Every Dispatch outcome that runs a
 // handler (success OR failure) is appended here so a broken hook is loud and
 // diffable rather than invisible (§5.4: "success/failure is logged loudly to
-// health/"). A muted hook is the one silence by design: it logs nothing, except
-// that a muted SessionStart logs its one MutedPrefix line. The one writer that
+// health/"). Two silences are by design. A muted hook logs nothing, except that a
+// muted SessionStart, or the first PreInvocation of a muted turn, logs its one
+// MutedPrefix line. And a PreInvocation that had nothing to send and nothing to
+// report logs nothing, or there would be a line per model call. The one writer that
 // is not a hook is `director emit`, which records each line of its handoff
 // report under the event name `emit` (LogHealthQuietly).
 //
@@ -32,7 +34,8 @@ func hookLogPath(hub string) string {
 // `director doctor` reads the file the hooks write, not a second spelling of it.
 func HealthLogPath(hub string) string { return hookLogPath(hub) }
 
-// MutedPrefix starts the detail of the health line a muted SessionStart writes:
+// MutedPrefix starts the detail of the health line a muted start writes (a
+// SessionStart, or a turn's first PreInvocation on Antigravity):
 // MutedPrefix followed by the reason (`muted: subagent`). It is the one
 // spelling both ends use: Dispatch writes the line, and `director doctor`
 // counts the lines that start this way, by reason. A hook mute leaves no other
@@ -129,8 +132,8 @@ func oneField(s string) string {
 // stderr lands in the harness's own debug log, so logSuccess and logFailure print
 // a failed health write there as the last resort, but a verb's stderr is what the
 // session reads, and a health line that could not be written is not something it
-// can act on. Doctor reads only the SessionStart lines of the file (muted
-// starts), and ParseHealthLine reads any record in the form logHealth writes, so a
+// can act on. Doctor reads only the start lines of the file (muted SessionStart
+// and PreInvocation), and ParseHealthLine reads any record in the form logHealth writes, so a
 // record under another event name is ignored by one and parsed by the other.
 func LogHealthQuietly(hub, event, detail string) {
 	_ = logHealth(hub, healthLine{Event: event, OK: true, Detail: detail}, time.Now())

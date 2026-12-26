@@ -226,8 +226,9 @@ func InstallCopilot(hooksPath string) error {
 // The sparing gates name every current user of each shared artifact:
 //   - skills (~/.agents/skills/director-*): shared with Codex, so they survive
 //     while a Codex install — or another (custom-path) Copilot install — remains.
-//   - shims: shared with Claude Code and Codex (both run them as command hooks);
-//     Copilot was a third user, so all three probes must read absent to reclaim.
+//   - shims: shared with Claude Code, Codex and Antigravity (all run them as
+//     command hooks), so their probes and Copilot's own must read absent to
+//     reclaim.
 //   - the bin symlink is wider still: the OpenCode plugin's fallback tier probes
 //     it without using the shims, so its reclaim gates on that install too.
 //
@@ -257,7 +258,7 @@ func UninstallCopilot(hooksPath string) error {
 			removeCodexSkills(skillsDir)
 		}
 	}
-	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() {
+	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && !antigravityInstallPresent() {
 		if hooksDir, err := DefaultHooksDir(); err == nil {
 			removeShims(hooksDir)
 			if !opencodeInstallPresent() {
@@ -269,7 +270,7 @@ func UninstallCopilot(hooksPath string) error {
 }
 
 // copilotInstallPresent reports whether the default Copilot hooks file still
-// holds a live Director command — the signal the CC/Codex/OpenCode uninstalls
+// holds a live Director command — the signal the other targets' uninstalls
 // use to spare the shared shims, skills, and symlink. It asks LIVENESS, not
 // ownership: a file the user has added their own command to is no longer ours to
 // rewrite, but our entries in it still fire, and reclaiming the shims they
