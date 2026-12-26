@@ -73,7 +73,7 @@ Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, Gi
 >
 > **New here?** [`docs/getting-started.md`](docs/getting-started.md) is the task-oriented first-run guide (install → adopt → first session → brief), plus how the model uses Director and a troubleshooting section. This README is the reference.
 >
-> **Upgrading from an earlier release?** Read [Upgrading to v1.25.0](#upgrading-to-v1250). From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
+> **Upgrading from an earlier release?** Read [Upgrading to v1.26.0](#upgrading-to-v1260). From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
 
 ## How it works
 
@@ -208,6 +208,26 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 | `DIRECTOR_HANDOFF_NUDGE_TOKENS` | (unset) | the context-fill handoff nudge (Claude Code-only for now): an absolute token threshold at which sessions are nudged toward `/director:handoff`; unset or `0` disables it. Fires once per crossing and re-arms only after context falls below half the threshold (a compaction or a context clear) |
 
 > **The binary must be findable.** With `DIRECTOR_BIN` set, the shims use it and nothing else; a stale value exits 0 without ever trying the other tiers. Unset, they fall back to `director` on `PATH`, then to the symlink `install` drops next to them at `<hooks dir>/../bin/director` (`~/.claude/director/bin/director` by default; a `DIRECTOR_HOOKS_DIR` override moves it too). This `PATH` lookup skips relative and empty entries: hooks fire inside whatever repository a session opens, and such an entry would find the repository's own `./director`. A `DIRECTOR_BIN` is used as you set it, so make it an absolute path. A miss exits 0 (fail-safe) and coordination silently no-ops. The symlink tier covers the Claude Code **desktop app**, whose Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)). To pin a specific binary explicitly, set `DIRECTOR_BIN` via `"env"` in `~/.claude/settings.json`. `director doctor` flags a stale `DIRECTOR_BIN` that resolves to nothing, the failure mode that silently disables the fallback tiers.
+
+## Upgrading to v1.26.0
+
+**Coming from a release before v1.24.0,** start with [Upgrading to v1.24.0](#upgrading-to-v1240), and do what it asks for **before** you upgrade: once the new binary has written an event, it is too late for the copy that makes a rollback exact.
+
+**Coming from any release before v1.25.0,** steps 3 to 5 of [Upgrading to v1.25.0](#upgrading-to-v1250) apply to you as well: OpenCode has to be restarted, and v1.25.0 changed how a decision is replaced and removed four commands.
+
+From v1.25.0 there is nothing to prepare. The log format does not change, and the two versions read each other's events.
+
+1. **Upgrade every `director` binary** a hook or shell can reach. Do this first: if a harness loads `skills/director/SKILL.md` or the commands straight from a checkout, the new texts teach a form of `resolve` that v1.25.0 refuses.
+2. **Run `director install` again with every target you wired.** It refreshes the boundary commands, which changed. The hook shims and the OpenCode plugin are those of v1.25.0.
+3. **Restart or `/clear` running sessions.** They hold the old protocol text, which closes an item with `director resolve <ulid>` alone. The new binary refuses that, writes nothing and says what to add.
+4. **Update anything of yours that calls these.** Each is refused with exit 2, and nothing is written:
+   - `director resolve <ulid>` without a reason. Add it on stdin (`director resolve <ulid> -`) or as an argument: how the item ended, and where. A close also prints the whole item to stderr now, so a script that wants the ULID must read stdout alone. [ADR 0007](docs/adr/0007-a-close-says-how-the-item-ended.md) explains why.
+   - `director emit --to`. To reach another session, emit an `open-item` from its project's repo. To reach the human, add `--risk escalate`. (After a plain body argument, a leftover `--to` is not refused: it becomes part of the body.)
+   - `director emit` with a standalone `-` beside other body words, such as an unquoted `emit --type note - foo`. A `-` means the body is on stdin.
+   - An empty value, usually an unset shell variable: `--risk` and `--area` on `emit`, `--project` on `show`, `render` and `brief`, `--settings` on `install` and `uninstall`, and the directory of `adopt`. Each was read as if it had not been given. Quote your variables (`"$A"`): an unquoted empty one disappears, and the next word takes its place.
+   - `install` and `uninstall` with a word that is not a flag (`uninstall codex` for `uninstall --codex`), or with every target switched off (`--codex=false`). v1.25.0 ignored such a word and every flag after it, and with no target left it acted on Claude Code.
+
+**To go back to v1.25.0,** return any checkout a harness loads the skill or the commands from, then reinstall that binary and run its `director install` with the same targets, and restart or `/clear` running sessions: they hold the new `resolve` form, which v1.25.0 refuses. v1.25.0 reads an item closed with a reason as closed, and does not show the reason with it.
 
 ## Upgrading to v1.25.0
 
