@@ -844,6 +844,22 @@ func removeEmptyDir(path string) error {
 	return removeFileIfThere(path)
 }
 
+// absHooksDir resolves a relative DIRECTOR_HOOKS_DIR against the working directory,
+// for what install writes and uninstall removes: agy runs a hook in the plugin's
+// folder, and the parent of a path such as "." is not found in its text. "" stays "",
+// which stands for a hooks dir that cannot be resolved. DefaultBinPath keeps the
+// path as given on purpose: doctor must see that it is relative, and not run what a
+// checkout may have put there.
+func absHooksDir(hooksDir string) string {
+	if hooksDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(hooksDir); err == nil {
+		return abs
+	}
+	return hooksDir
+}
+
 // antigravityCommandFor builds the command for one shim: the agent tag, then the
 // shim path quoted for the `sh -c` agy runs it through.
 func antigravityCommandFor(hooksDir, shim string) string {

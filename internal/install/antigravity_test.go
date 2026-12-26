@@ -855,9 +855,6 @@ func TestAntigravityRelativeHooksDir(t *testing.T) {
 			if !pathExists(shim) || !pathExists(link) {
 				t.Errorf("want %s and %s", shim, link)
 			}
-			if got, err := DefaultBinPath(); err != nil || got != link {
-				t.Errorf("doctor looks for the link at %q, %v; it is at %s", got, err, link)
-			}
 			data, err := os.ReadFile(hooksPath)
 			if err != nil {
 				t.Fatal(err)

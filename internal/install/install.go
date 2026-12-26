@@ -145,21 +145,7 @@ func DefaultHooksDir() (string, error) {
 // override (routine tab-completion residue) would otherwise shift the
 // derivation to hooks/bin — a sibling the shims never probe.
 func binDirFor(hooksDir string) string {
-	return filepath.Join(filepath.Dir(filepath.Clean(absHooksDir(hooksDir))), "bin")
-}
-
-// absHooksDir resolves a relative DIRECTOR_HOOKS_DIR against the working directory.
-// The parent of a path such as "." is not found in its text, and the shims look for
-// the bin directory beside the directory they really lie in. "" stays "", which
-// stands for a hooks dir that cannot be resolved.
-func absHooksDir(hooksDir string) string {
-	if hooksDir == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(hooksDir); err == nil {
-		return abs
-	}
-	return hooksDir
+	return filepath.Join(filepath.Dir(filepath.Clean(hooksDir)), "bin")
 }
 
 // DefaultBinPath resolves the shim-fallback binary path,
