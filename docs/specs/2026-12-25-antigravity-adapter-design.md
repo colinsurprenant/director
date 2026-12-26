@@ -195,12 +195,13 @@ One hook does it, `PreInvocation`, at the start of a conversation and again when
 block is gone or stale. The transcript is the only memory: `agy` records what a hook
 injected, so Director looks for its own block there and keeps no delivery state of its own.
 
-On this harness the block opens with a marker, `[Director ground truth: <workstream> @
-<repo key>]`, both names passed through `render.NoControl` and the marker counted in the
-block's budget. A record is our block when its `type` is `SYSTEM_MESSAGE`, its `source` is
-`SYSTEM_SDK` and its `content` contains a marker. It is not at the start of a line there,
-because `agy` puts its own sentence first. The same words in a prompt or a tool result are in
-a different type of record.
+On this harness the block opens with a marker, `[Director ground truth: "<workstream>" @
+"<repo key>"]`, and it counts in the block's budget. Both names are written with
+`strconv.Quote`. That keeps the marker on one line and never makes two different names look
+alike, which `render.NoControl` can: it is for text people read. A record is our block when
+its `type` is `SYSTEM_MESSAGE`, its `source` is `SYSTEM_SDK` and its `content` contains a
+marker. It is not at the start of a line there, because `agy` puts its own sentence first.
+The same words in a prompt or a tool result are in a different type of record.
 
 Before each model call Director reads the transcript backwards to the newest record that is
 a block or a `CHECKPOINT`. That record decides:
@@ -259,6 +260,10 @@ content, budget and after-compaction steps as on Claude Code.
   the number out from the transcript. Each such call writes a health line that says so, and
   nothing that belongs to a turn's first call is done: no registration, no line for a folder
   outside git, and no mute line for a subagent, which stays silent.
+- Without an `invocationNum` and with a transcript that cannot be read, no block is sent at
+  all, not even the first one, until one of the two is back. This is on purpose. Director
+  could not tell a first call from any other, and a session without the block is a smaller
+  fault than the block before every model call. The health lines are what shows it.
 - Outside a git repo there is nothing to send, which is logged at the first call of a turn
   only. A git repo with no Director project does get a block, as on every harness: the
   preamble, an empty charter and an empty digest.
@@ -297,7 +302,7 @@ The user-facing docs name the first one.
 
   | If a release changes this | Then |
   |---|---|
-  | `invocationNum` is gone | nothing is sent or registered at the start of a turn; a compaction inside a turn is still answered. If only the 0 is left out, the second call delivers |
+  | `invocationNum` is gone | nothing is sent or registered at the start of a turn; a compaction inside a turn is still answered. If only the 0 is left out, the second call delivers. If the transcript cannot be read either, nothing is sent at all |
   | the transcript cannot be read | two blocks at the start of every turn, none after a compaction inside one |
   | injected text is not recorded, or `SYSTEM_MESSAGE`, `SYSTEM_SDK` or `content` is renamed | two blocks per turn and two per compaction |
   | `CHECKPOINT` is renamed | no delivery after a compaction: the old block is still in the transcript, so nothing looks missing |
@@ -380,11 +385,11 @@ is reported broken.
   a compaction in the middle of a turn, before its last call, between turns, by `/compact
   <message>`, and twice in a row; six long pauses in a row, each answered; a pause right
   after a block; a pause and a checkout move at the third call, both answered at the next
-  turn; a move to another worktree and back; each row of the table of format changes in
-  section 5, and a missing `invocationNum` together with an unreadable transcript; a
-  half-written last line, a very long line, and nothing found within the read limit; the
-  marker quoted in a prompt and in a tool result; a folder that is not a git repo, then one
-  that is; a subagent.
+  turn; a move to another worktree and back; two workstream names that differ only in a
+  control character; each row of the table of format changes in section 5, and a missing
+  `invocationNum` together with an unreadable transcript; a half-written last line, a very
+  long line, and nothing found within the read limit; the marker quoted in a prompt and in
+  a tool result; a folder that is not a git repo, then one that is; a subagent.
 - **Bookkeeping:** the liveness row at a turn's first call with no block due, and its
   failure logged; every send logged, at any call, worked or failed, with the read error
   when the transcript could not be read; a health line for each call without
