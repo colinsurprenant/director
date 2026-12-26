@@ -267,9 +267,7 @@ func projectTarget(project string) (hub, repoKey string, err error) {
 // shell variable) is refused rather than read as no flag at all: that would answer
 // for this checkout, or for every project, as if it were the one asked about.
 func checkProjectFlag(fs *flag.FlagSet, project string) error {
-	given := false
-	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "project" })
-	if !given {
+	if !flagPassed(fs, "project") {
 		return nil
 	}
 	return validProjectKey(project)

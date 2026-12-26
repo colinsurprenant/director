@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/colinsurprenant/director/internal/install"
 )
@@ -253,16 +254,36 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	if err := fs.Parse(args); err != nil {
 		return nil, 2
 	}
-	// `--settings "$S" --codex` with S empty and unquoted would otherwise take
+	// `--settings $S --codex` with S empty and unquoted would otherwise take
 	// "--codex" as the file name and write the settings into ./--codex.
 	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+		return nil, 2
+	}
+	// Quoted, the same empty variable is an empty value. Read as no flag, it would
+	// install into, or uninstall from, the default files.
+	if flagPassed(fs, "settings") && strings.TrimSpace(path) == "" {
+		fmt.Fprintf(os.Stderr, "%s: --settings is empty: name the target file, or leave the flag out for the default one\n", name)
+		return nil, 2
+	}
+	// Flag parsing stops at the first word that is not a flag, so `uninstall codex`,
+	// or `uninstall "$X" --codex` with X unset, would act on the default files.
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "%s: unexpected argument %q: name the agent with a flag (--claude, --codex, --opencode, --copilot or --all), or a file with --settings <path>\n", name, fs.Arg(0))
 		return nil, 2
 	}
 	if all {
 		claude, codex, opencode, copilot = true, true, true, true
 	}
 	if !claude && !codex && !opencode && !copilot {
+		// `--codex="$WANT"` with WANT=false names no agent; Claude Code is the default
+		// only when no target flag is given.
+		for _, t := range []string{"claude", "codex", "opencode", "copilot", "all"} {
+			if flagPassed(fs, t) {
+				fmt.Fprintf(os.Stderr, "%s: --%s is off and no other agent is named: turn one on, or leave the target flags out for Claude Code\n", name, t)
+				return nil, 2
+			}
+		}
 		claude = true
 	}
 	var names []string
