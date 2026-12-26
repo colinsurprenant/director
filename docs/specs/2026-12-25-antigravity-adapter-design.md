@@ -193,7 +193,7 @@ harness would otherwise get Claude Code's envelope sent to `agy`.
 
 One hook does it, `PreInvocation`, at the start of a conversation and again whenever the
 block is gone or stale. The transcript is the only memory: `agy` records what a hook
-injected, so Director looks for its own block there and stores nothing itself.
+injected, so Director looks for its own block there and keeps no delivery state of its own.
 
 On this harness the block opens with a marker, `[Director ground truth: <workstream> @
 <repo key>]`, both names passed through `render.NoControl` and the marker counted in the
@@ -218,7 +218,8 @@ a block or a `CHECKPOINT`. That record decides:
 - **At the start of a turn:** its first two model calls, whatever the reason.
 - **After a compaction inside the turn** (the `CHECKPOINT` is newer than the turn's
   `USER_INPUT`): while one or two `PLANNER_RESPONSE` records follow the `CHECKPOINT`. The
-  first of those is the call `agy` makes before any hook can run (section 5).
+  first of those is the call `agy` makes before any hook can run (section 5). A line after the
+  `CHECKPOINT` that does not parse counts as a response, so that the window always closes.
 
 At any other call nothing is sent. This is what keeps a fault from flooding the session: if a
 release stopped recording injected text, every call would look due, and the cost is at most
@@ -232,8 +233,9 @@ turn for either.
 A due block is the one `handleSessionStart` builds, with `Source` set, so it has the same
 content, budget and after-compaction steps as on Claude Code.
 
-- **A lost delivery repairs itself.** If the hook is killed, times out or cannot read the
-  log, nothing is recorded, so the retry sends it, and after that the next turn does.
+- **A lost delivery repairs itself.** If the hook is killed, times out or cannot read
+  Director's own log, no block is recorded, so the retry sends it, and after that the next
+  turn does.
 - **Rewinds and forks need no rule of their own.** What counts is the transcript the
   conversation now has. That `agy` rewrites it in both cases is from its changelog and was
   not run.
@@ -245,8 +247,8 @@ content, budget and after-compaction steps as on Claude Code.
   `internal/hook/sessionstart.go:203`), whether or not a block is due. `agy` has no event for
   a resume, so without this a resumed session would have no row until its first tool call.
 - A record is matched by its parsed fields, never by searching the line for a word. A line
-  that does not parse is skipped, and for the 4-hour rule so is one without a valid
-  `created_at`. There is no cap on the length of a line.
+  that does not parse is skipped, except in the count after a `CHECKPOINT`, and for the 4-hour
+  rule so is one without a valid `created_at`. There is no cap on the length of a line.
 - The read goes backwards in pieces and stops at the first record that settles the question.
   From the third call of a turn on, that is the turn's own `USER_INPUT` at the latest. It
   never goes back more than 64 MB; if nothing was found by then, "neither exists" applies.
@@ -254,7 +256,9 @@ content, budget and after-compaction steps as on Claude Code.
 - A transcript that is missing or unreadable counts as "neither exists", and the read error is
   logged with the send.
 - Without an `invocationNum`, a call counts as past the second. Director does not try to work
-  the number out from the transcript. Each such call writes a health line.
+  the number out from the transcript. Each such call writes a health line that says so, and
+  nothing that belongs to a turn's first call is done: no registration, no line for a folder
+  outside git, and no mute line for a subagent, which stays silent.
 - Outside a git repo there is nothing to send, which is logged at the first call of a turn
   only. A git repo with no Director project does get a block, as on every harness: the
   preamble, an empty charter and an empty digest.
@@ -295,9 +299,10 @@ The user-facing docs name the first one.
   |---|---|
   | `invocationNum` is gone | nothing is sent or registered at the start of a turn; a compaction inside a turn is still answered. If only the 0 is left out, the second call delivers |
   | the transcript cannot be read | two blocks at the start of every turn, none after a compaction inside one |
-  | injected text is not recorded, or `SYSTEM_MESSAGE` is renamed | two blocks per turn and two per compaction |
+  | injected text is not recorded, or `SYSTEM_MESSAGE`, `SYSTEM_SDK` or `content` is renamed | two blocks per turn and two per compaction |
   | `CHECKPOINT` is renamed | no delivery after a compaction: the old block is still in the transcript, so nothing looks missing |
-  | `PLANNER_RESPONSE` or `USER_INPUT` is renamed | a compaction inside a turn is answered at the next turn |
+  | `PLANNER_RESPONSE` is renamed | a compaction inside a turn is answered at the next turn |
+  | `USER_INPUT` is renamed | every call reads back to the newest block or `CHECKPOINT`. A compaction between turns counts as one inside the turn, which gives a lost block one more retry |
   | `created_at` is gone or in another form | the 4-hour rule stops |
 
 - **One conversation open in two windows** shares one liveness row, so the first window to
@@ -323,12 +328,14 @@ included. As for Copilot, any Director command in the file is enough to spare th
   Antigravity counts as wired. The row fails unless each of the three events carries its own
   shim, with the prefix and in the shape `agy` needs. It also fails on a `plugin.json` that is
   missing, broken or without its name, and on a missing shim, checked against this harness's
-  own set and not `ExpectedShims`. When a broken file is the reason, the remedy says to move it
-  aside first, since `install` refuses it.
+  own set and not `ExpectedShims`.
 - **It is not wired:** `plugin.json` is ours beside a `hooks.json` with no Director command, or
   neither file proves anything and one of them cannot be read or parsed. The row warns and
   says which, and Antigravity does not count as wired, as for an unreadable OpenCode plugin
   (`cmd/director/doctorcmd.go:585`).
+
+In both cases, when `install` would refuse the folder because one of the two files is broken or
+holds something that is not ours, the remedy says to move that file aside first.
 
 It also warns:
 
@@ -379,18 +386,20 @@ is reported broken.
   marker quoted in a prompt and in a tool result; a folder that is not a git repo, then one
   that is; a subagent.
 - **Bookkeeping:** the liveness row at a turn's first call with no block due, and its
-  failure logged; every send logged, at any call, worked or failed; a health line for each
-  call without `invocationNum`; silence when there is nothing to send and nothing to
-  report; and one mute line per subagent turn, counted by doctor.
+  failure logged; every send logged, at any call, worked or failed, with the read error
+  when the transcript could not be read; a health line for each call without
+  `invocationNum`; silence when there is nothing to send and nothing to report; and one
+  mute line per subagent turn, counted by doctor.
 - **Install:** every row of the ownership table; a stop after each file and inside each
   write, in both directions, on a fresh folder and on a live older install; uninstall,
   reinstall and a second uninstall with a user's own file in the folder; each switch in
-  both positions, kept by a reinstall, and its warning; the notice for a path that is not
-  the default, and another file name refused; a temp file in somebody else's folder left
-  alone; a foreign plugin with our name and repository address, and one of our two files
-  beside a foreign other, both refused; a pipe in place of each file, also for doctor and
-  for another harness's uninstall; a byte-identical re-run; a path with a space and one
-  with an apostrophe; and the sparing matrix in both directions.
+  both positions, kept by a reinstall, and its warning; a broken `config.json`, which warns
+  and does not stop the install; the notice for a path that is not the default, and another
+  file name refused; a temp file in somebody else's folder left alone; a foreign plugin
+  with our name and repository address, and one of our two files beside a foreign other,
+  both refused; a pipe in place of each file, also for doctor and for another harness's
+  uninstall; a byte-identical re-run; a path with a space and one with an apostrophe; and
+  the sparing matrix in both directions.
 - **Doctor:** a machine with only Antigravity is healthy. One case per failure and per
   warning above, plus: `plugin.json` and `config.json` disagreeing in both directions, a
   broken `config.json`, no `config.json`, a path that is not the default, one of our two
@@ -431,7 +440,7 @@ is reported broken.
    session left open that long gets it too, which Claude Code does not do.
 2. **The one-call gap is accepted and documented** (owner, 2026-12-25). A `Stop` hook could
    force one more call to close it, which spends a call and can rewrite a finished answer.
-3. **Nothing is stored.** The first draft kept a transcript offset and a time per
+3. **No delivery state is stored.** The first draft kept a transcript offset and a time per
    conversation. A hook that died after saving lost the block for good, a rewind looked like a
    compaction, and corrupt, shared and leftover files each needed a rule. The second kept only
    a count of sends, and its reset could be fooled into sending without end or into never
