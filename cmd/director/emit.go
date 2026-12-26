@@ -93,13 +93,17 @@ func runEmit(args []string) int {
 		return 2
 	}
 
-	// passed reports whether a flag was PASSED, not whether it has a value: a flag
-	// that came out empty (an unset shell variable) must fail loudly, not degrade to
-	// the default it would have without it.
-	passed := func(name string) bool {
-		set := false
-		fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
-		return set
+	passed := func(name string) bool { return flagPassed(fs, name) }
+
+	// Without its --risk an escalate item never counts as need-you, and nothing says
+	// so.
+	if passed("risk") && strings.TrimSpace(risk) == "" {
+		failf("emit: --risk is empty: give low or escalate, or leave the flag out\n")
+		return 2
+	}
+	if passed("area") && strings.TrimSpace(area) == "" {
+		failf("emit: --area is empty: give a tag, or leave the flag out\n")
+		return 2
 	}
 
 	// A --conclude that came out empty must not degrade to a plain note that
@@ -598,6 +602,15 @@ func (o *onceValue) Set(v string) error {
 	o.set = true
 	*o.dst = v
 	return nil
+}
+
+// flagPassed reports whether a flag was PASSED, not whether it has a value: a flag
+// that came out empty (an unset shell variable) must fail loudly, not degrade to
+// the default it would have without it.
+func flagPassed(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }
 
 // misplacedFlag returns the flag part (-name or --name, without any =value) of

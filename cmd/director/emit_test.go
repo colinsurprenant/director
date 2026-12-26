@@ -1199,6 +1199,30 @@ func TestRunEmitConclude(t *testing.T) {
 	})
 }
 
+// TestRunEmitEmptyRiskOrAreaIsRefused: `--risk "$R"` with R unset stored an item
+// without its risk and exited 0, so an escalate one never reached the human.
+func TestRunEmitEmptyRiskOrAreaIsRefused(t *testing.T) {
+	emitRepo(t)
+	emitCapture(t, "--type", "note", "--area", "x", "so the log is not empty")
+	for _, typ := range []string{"decision", "open-item", "handoff", "note"} {
+		for flag, want := range map[string]string{
+			"--risk": "emit: --risk is empty: give low or escalate, or leave the flag out\n",
+			"--area": "emit: --area is empty: give a tag, or leave the flag out\n",
+		} {
+			for _, given := range [][]string{{flag, ""}, {flag + "="}, {flag, " "}} {
+				args := append(append([]string{"--type", typ}, given...), "a body")
+				if code, stderr := emitRefused(t, args...); code != 2 || stderr != want {
+					t.Errorf("emit %q: exit %d stderr %q, want 2 and %q", args, code, stderr, want)
+				}
+			}
+		}
+	}
+	id, _ := emitCapture(t, "--type", "open-item", "neither flag")
+	if e := storedEvent(t, id); e.Risk != "" || e.Area != "" {
+		t.Errorf("stored risk %q area %q, want none when the flags are left out", e.Risk, e.Area)
+	}
+}
+
 // TestRunEmitEmptyRefsIsRefused: --refs passed with no id in it (an unset shell
 // variable, `--refs "$POS"`) must fail loudly on every event type, as an empty
 // --conclude and an empty --workstream do. Left alone it stores a root, or an

@@ -224,6 +224,52 @@ func TestInstallRefusesAFlagAsTheSettingsValue(t *testing.T) {
 	}
 }
 
+// TestInstallRefusesAnEmptySettingsValue: `uninstall --settings "$S"` with S unset
+// was read as no --settings, and removed the hooks from the default file.
+func TestInstallRefusesAnEmptySettingsValue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install refuses native windows by design; the settings write is exercised on unix")
+	}
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "default-settings.json")
+	codexHooks := filepath.Join(dir, "codex-hooks.json")
+	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(dir, "shims"))
+	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(dir, "commands"))
+	t.Setenv("DIRECTOR_SETTINGS_PATH", settings)
+	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", codexHooks)
+	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(dir, "skills"))
+	if code := runInstall(nil); code != 0 {
+		t.Fatalf("install: exit = %d, want 0", code)
+	}
+	before, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for verb, run := range map[string]func([]string) int{"install": runInstall, "uninstall": runUninstall} {
+		for _, args := range [][]string{
+			{"--settings", ""},
+			{"--settings="},
+			{"--settings", " "},
+			{"--codex", "--settings", ""},
+			{"--claude", "--codex", "--settings", ""},
+		} {
+			var code int
+			stdout, stderr := captureStreams(t, func() { code = run(args) })
+			if want := verb + ": --settings is empty: "; code != 2 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("%s %q: exit %d stdout %q stderr %q, want exit 2, no stdout, one line starting %q", verb, args, code, stdout, stderr, want)
+			}
+		}
+	}
+	after, err := os.ReadFile(settings)
+	if err != nil || string(after) != string(before) {
+		t.Errorf("a refused install or uninstall changed the default settings (%v)", err)
+	}
+	if _, err := os.Stat(codexHooks); !os.IsNotExist(err) {
+		t.Errorf("a refused install wrote the default codex hooks: %v", err)
+	}
+}
+
 // TestInstallAllPartialFailure: a failing target must not block the others —
 // the loop keeps going and the run exits non-zero. Codex is sabotaged by
 // pointing its hooks path under a regular file; claude and opencode must

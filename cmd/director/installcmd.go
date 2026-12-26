@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/colinsurprenant/director/internal/install"
 )
@@ -257,6 +258,12 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	// "--codex" as the file name and write the settings into ./--codex.
 	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+		return nil, 2
+	}
+	// Quoted, the same empty variable is an empty value. Read as no flag, it would
+	// install into, or uninstall from, the default files.
+	if flagPassed(fs, "settings") && strings.TrimSpace(path) == "" {
+		fmt.Fprintf(os.Stderr, "%s: --settings is empty: name the target file, or leave the flag out for the default one\n", name)
 		return nil, 2
 	}
 	if all {

@@ -532,7 +532,7 @@ A handoff without `--refs` is a **root**: a new position that retires nothing, b
 live. Flags go before the body: `emit` refuses its own flags placed after it (any other word there is
 body text), a `-` with anything beside it, and `--refs`, `--supersedes`, `--conclude` or `--workstream` given twice. A `--refs` passed with no id
 (empty, for example from an unset shell variable) is refused on every event type, exit 2 and nothing
-written, with `emit: --refs needs at least one ULID`. A write whose effect depends
+written, with `emit: --refs needs at least one ULID`. So is an empty `--risk`, `--area` or `--workstream`. A write whose effect depends
 on the log (a handoff with `--refs`, a note with `--refs` or `--conclude`, a decision with `--refs` or `--supersedes`) is
 refused, exit 1 and nothing written, when the log cannot be read or holds events from a newer director; to
 record it anyway, drop the flag and cite the ULIDs in the body (except a handoff that continues a position, your own
