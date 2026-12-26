@@ -33,10 +33,10 @@ func shimLookup(t *testing.T, name string) string {
 
 // TestShimsShareOneLookup: the shims are standalone scripts, so each carries its
 // own copy of the lookup. TestShimsRunOnlyAnAbsoluteDirector executes one of them,
-// and this is what makes that speak for the four.
+// and this is what makes that speak for the others.
 func TestShimsShareOneLookup(t *testing.T) {
 	want := shimLookup(t, "sessionstart")
-	for _, name := range []string{"posttooluse", "stop", "sessionend"} {
+	for _, name := range []string{"posttooluse", "stop", "sessionend", "preinvocation"} {
 		if got := shimLookup(t, name); got != want {
 			t.Errorf("%s.sh resolves the binary differently from sessionstart.sh:\n%s\n--- want\n%s", name, got, want)
 		}

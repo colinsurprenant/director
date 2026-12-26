@@ -28,9 +28,9 @@ var checkNow = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 const dayDur = 24 * time.Hour
 
 // wantReinstall is the remedy the doctor lines end with, pinned here as a literal
-// rather than read from the code. A bare `install --all` would wire all four
+// rather than read from the code. A bare `install --all` would wire all five
 // harnesses for a user who wired one.
-const wantReinstall = "run director install again with the targets you wired (--all only if you wired all four)"
+const wantReinstall = "run director install again with the targets you wired (--all only if you wired all five)"
 
 // idAgo mints an id minted `age` before checkNow.
 func idAgo(t *testing.T, age time.Duration) string {
@@ -1379,6 +1379,9 @@ func installAllInto(t *testing.T) (doctorInputs, string) {
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(root, "hooks.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", filepath.Join(root, "plugin", "director.js"))
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "copilot", "director.json"))
+	// Under no override: the default path under the temp HOME, which is the one
+	// doctor does not warn about.
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", "")
 	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(root, "claude", "hooks"))
 	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(root, "commands"))
 	t.Setenv("DIRECTOR_HUB", filepath.Join(root, "hub"))
@@ -1419,6 +1422,9 @@ func TestDoctorCopiesCleanAfterInstallAll(t *testing.T) {
 		func(string) ([]install.File, error) { return install.CommandFiles(in.commandsDir) },
 		func(string) ([]install.File, error) { return install.CodexSkillFiles(in.codexSkillsDir) },
 		func(string) ([]install.File, error) { return install.OpenCodeCommandFiles(in.opencodeCommandsDir) },
+		func(string) ([]install.File, error) {
+			return install.AntigravitySkillFiles(filepath.Join(filepath.Dir(in.antigravityHooks), "skills"))
+		},
 	} {
 		files, err := render("")
 		if err != nil || len(files) == 0 {
@@ -1565,6 +1571,7 @@ func TestDoctorUnreadablePluginDoesNotCountAsWired(t *testing.T) {
 	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", filepath.Join(root, "no-codex.json"))
 	t.Setenv("DIRECTOR_OPENCODE_PLUGIN_PATH", plugin)
 	t.Setenv("DIRECTOR_COPILOT_HOOKS_PATH", filepath.Join(root, "no-copilot.json"))
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", filepath.Join(root, "no-antigravity", "hooks.json"))
 	t.Setenv("DIRECTOR_HUB", filepath.Join(root, "hub"))
 	t.Setenv("DIRECTOR_BIN", "")
 	t.Setenv("DIRECTOR_DISABLE", "")
@@ -1795,7 +1802,7 @@ func TestDoctorMutesCountsByReasonFromSevenDaysBack(t *testing.T) {
 	)
 	c, ok := mutesOf(t, in)
 	since := checkNow.Add(-7 * dayDur).Format("2006-01-02")
-	want := "since " + since + " Director stayed out of 4 session start(s) (subagent 2, claude print mode 1, codex exec 1)" + mutesTail
+	want := "since " + since + " Director stayed out of 4 start(s) or turn(s) (subagent 2, claude print mode 1, codex exec 1)" + mutesTail
 	if !ok || c.level != levelOK || c.detail != want {
 		t.Fatalf("mutes = %+v ok=%v\nwant OK: %s", c, ok, want)
 	}
@@ -1823,7 +1830,7 @@ func TestDoctorMutesShortTailNamesItsOwnStart(t *testing.T) {
 		healthLogLine(checkNow.Add(-2*dayDur), "sessionstart", hook.MutedPrefix+"codex marker"),
 	)
 	c, ok := mutesOf(t, in)
-	want := "since " + checkNow.Add(-3*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex marker 1)" + mutesTail
+	want := "since " + checkNow.Add(-3*dayDur).Format("2006-01-02") + " Director stayed out of 1 start(s) or turn(s) (codex marker 1)" + mutesTail
 	if !ok || c.detail != want {
 		t.Fatalf("mutes = %+v ok=%v\nwant: %s", c, ok, want)
 	}
@@ -1841,7 +1848,7 @@ func TestDoctorMutesShortTailNamesItsOwnStart(t *testing.T) {
 	lines = append(lines, healthLogLine(checkNow.Add(-1*dayDur), "sessionstart", hook.MutedPrefix+"codex exec"))
 	writeHealthLog(t, big.hub, lines...)
 	c, ok = mutesOf(t, big)
-	want = "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (codex exec 1)" + mutesTail
+	want = "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 start(s) or turn(s) (codex exec 1)" + mutesTail
 	if !ok || c.detail != want {
 		t.Fatalf("big log: mutes = %+v ok=%v\nwant: %s", c, ok, want)
 	}
@@ -1886,7 +1893,7 @@ func TestDoctorMutesCutOnARecordBoundary(t *testing.T) {
 		t.Fatalf("setup: the cut must fall after exactly %d records (size %v, err %v)", outside, info.Size(), err)
 	}
 	c, ok := mutesOf(t, aligned)
-	want := "since " + checkNow.Add(-3*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (subagent 1)" + mutesTail
+	want := "since " + checkNow.Add(-3*dayDur).Format("2006-01-02") + " Director stayed out of 1 start(s) or turn(s) (subagent 1)" + mutesTail
 	if !ok || c.detail != want {
 		t.Fatalf("a cut on a record boundary must keep the first record of the tail: mutes = %+v ok=%v\nwant: %s", c, ok, want)
 	}
@@ -1912,7 +1919,7 @@ func TestDoctorMutesIgnoresRecordsFromTheFuture(t *testing.T) {
 		healthLogLine(checkNow.Add(5*dayDur), "posttooluse", "noise"),
 	)
 	c, ok := mutesOf(t, in)
-	want := "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 session start(s) (subagent 1)" + mutesTail
+	want := "since " + checkNow.Add(-2*dayDur).Format("2006-01-02") + " Director stayed out of 1 start(s) or turn(s) (subagent 1)" + mutesTail
 	if !ok || c.detail != want {
 		t.Errorf("mutes = %+v ok=%v\nwant: %s", c, ok, want)
 	}
@@ -1930,7 +1937,7 @@ func TestDoctorMutesIgnoresRecordsFromTheFuture(t *testing.T) {
 	cut := strings.TrimSuffix(healthLogLine(checkNow.Add(-dayDur/2), "sessionstart", hook.MutedPrefix+"codex exec"), "\n")
 	writeHealthLog(t, partial.hub, whole, cut)
 	c, ok = mutesOf(t, partial)
-	if !ok || !strings.Contains(c.detail, "1 session start(s) (subagent 1)") {
+	if !ok || !strings.Contains(c.detail, "1 start(s) or turn(s) (subagent 1)") {
 		t.Errorf("a trailing record with no newline must not count: %+v", c)
 	}
 }

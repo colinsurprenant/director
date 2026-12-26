@@ -64,6 +64,15 @@ func handoffHarnesses() []struct {
 			complete: "$director-complete",
 			noCC:     true,
 		},
+		{
+			// The plugin's skills carry Claude Code's names, so nothing is rewritten.
+			name:    "antigravity",
+			install: func() error { return InstallAntigravity(os.Getenv(antigravityHooksPathEnv)) },
+			path: func(command string) string {
+				return filepath.Join(filepath.Dir(os.Getenv(antigravityHooksPathEnv)), "skills", command, "SKILL.md")
+			},
+			complete: "/director:complete",
+		},
 	}
 }
 
@@ -106,8 +115,8 @@ func TestNoInstalledCommandNamesGhPrView(t *testing.T) {
 	}
 }
 
-// TestHandoffCeremonySurvivesEveryHarness: for Claude Code, Codex, OpenCode and
-// Copilot CLI, the installed handoff command names the line before it emits
+// TestHandoffCeremonySurvivesEveryHarness: for Claude Code, Codex, OpenCode,
+// Copilot CLI and Antigravity CLI, the installed handoff command names the line before it emits
 // anything, flags every emit with --workstream when the line is not the
 // checkout default, has the handoff retire only the positions its --refs names,
 // and says a root retires nothing; its finished-workstream pointer and its

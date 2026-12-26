@@ -52,6 +52,7 @@ func setupCodex(t *testing.T, fixture string) (hooksPath, hooksDir, skillsDir st
 	t.Setenv(opencodePluginPathEnv, filepath.Join(t.TempDir(), "director.js"))
 	t.Setenv(opencodeCommandsDirEnv, filepath.Join(t.TempDir(), "oc-command"))
 	t.Setenv(copilotHooksPathEnv, filepath.Join(t.TempDir(), "copilot", "director.json"))
+	t.Setenv(antigravityHooksPathEnv, filepath.Join(t.TempDir(), "antigravity", "hooks.json"))
 	hooksPath = filepath.Join(t.TempDir(), "hooks.json")
 	t.Setenv(codexHooksPathEnv, hooksPath)
 	if fixture != "" {

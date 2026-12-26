@@ -141,8 +141,8 @@ func InstallOpenCode(pluginPath string) error {
 // UninstallOpenCode removes the managed plugin file and the Director-owned
 // command files. The plugin is removed ONLY when it carries the managed marker —
 // a foreign director.js is never touched. The bin symlink is reclaimed only
-// when no CC, Codex, or Copilot install still references it (their shims probe
-// the same path); the shims themselves are never touched here — OpenCode never
+// when no CC, Codex, Copilot, or Antigravity install still references it (their
+// shims probe the same path); the shims themselves are never touched here — OpenCode never
 // wrote them.
 func UninstallOpenCode(pluginPath string) error {
 	data, err := os.ReadFile(pluginPath)
@@ -166,13 +166,13 @@ func UninstallOpenCode(pluginPath string) error {
 	// custom-path uninstall the DEFAULT plugin is untouched and still live, and
 	// its /director-complete must keep resolving. On the default-path uninstall
 	// the plugin was just removed above, so the probe reads absent and the
-	// reclaim proceeds — the same shape as the Codex/Copilot self-probes.
+	// reclaim proceeds — the same shape as the other targets' self-probes.
 	if !opencodeInstallPresent() {
 		if commandsDir, err := DefaultOpenCodeCommandsDir(); err == nil {
 			removeOpenCodeCommands(commandsDir)
 		}
 	}
-	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && !opencodeInstallPresent() {
+	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && !antigravityInstallPresent() && !opencodeInstallPresent() {
 		if hooksDir, err := DefaultHooksDir(); err == nil {
 			removeBinSymlink(hooksDir)
 		}
@@ -181,8 +181,8 @@ func UninstallOpenCode(pluginPath string) error {
 }
 
 // opencodeInstallPresent reports whether the default OpenCode plugin path holds
-// a Director-managed plugin — the signal the CC/Codex uninstalls use to spare
-// the shared bin symlink. Same fail-open stance and KNOWN LIMIT as
+// a Director-managed plugin — the signal the other targets' uninstalls use to
+// spare the shared bin symlink. Same fail-open stance and KNOWN LIMIT as
 // codexInstallPresent: an unreadable/missing file reads as "no OpenCode
 // install" (anything else would make symlink reclaim permanently leaky), and
 // only the default path (or its env override) is consulted.
