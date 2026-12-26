@@ -47,7 +47,8 @@ var vars = []string{
 
 	// Where install, uninstall and doctor read and write. A test that sets only
 	// some of these relies on the others being absent (the install-target test
-	// leaves codex and copilot with "no override left to resolve through").
+	// leaves codex, copilot and antigravity with "no override left to resolve
+	// through").
 	"DIRECTOR_SETTINGS_PATH",
 	"DIRECTOR_HOOKS_DIR",
 	"DIRECTOR_COMMANDS_DIR",
@@ -57,6 +58,7 @@ var vars = []string{
 	"DIRECTOR_OPENCODE_PLUGIN_PATH",
 	"DIRECTOR_OPENCODE_COMMANDS_DIR",
 	"DIRECTOR_COPILOT_HOOKS_PATH",
+	"DIRECTOR_ANTIGRAVITY_HOOKS_PATH",
 }
 
 // Clear unsets every variable in the list above. A TestMain calls it so that a

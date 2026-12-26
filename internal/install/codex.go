@@ -136,7 +136,8 @@ func InstallCodex(hooksPath string) error {
 // the bin symlink that travels with them) are spared while ANY default
 // install still references them: the default CC settings.json carrying
 // Director-managed entries (the mirror of the CC Uninstall's
-// codexInstallPresent gate), the default Copilot hooks file, or the default
+// codexInstallPresent gate), the default Copilot hooks file, the default
+// Antigravity plugin's hooks.json, or the default
 // Codex hooks.json still carrying them — a custom `--settings <path>` uninstall
 // must not strand the default install's shims. On the default-path uninstall
 // the entries were just stripped above, so the codex probe reads "absent" and
@@ -166,7 +167,7 @@ func UninstallCodex(hooksPath string) error {
 			removeCodexSkills(skillsDir)
 		}
 	}
-	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && hooksErr == nil {
+	if !claudeInstallPresent() && !codexInstallPresent() && !copilotInstallPresent() && !antigravityInstallPresent() && hooksErr == nil {
 		removeShims(hooksDir)
 		// The bin symlink outlives the shims when an OpenCode install remains:
 		// its plugin probes the same fallback path without using the shims.

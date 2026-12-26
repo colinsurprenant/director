@@ -11,8 +11,8 @@ import (
 
 // copilot_test.go exercises the Copilot delivery target: the whole-file drop
 // (a complete hooks JSON, no merge machinery anywhere), the recognizer that
-// guards both the install overwrite and the uninstall removal, and the four-way
-// sparing matrix around the artifacts Copilot SHARES — the shims (with Claude
+// guards both the install overwrite and the uninstall removal, and the sparing
+// matrix around the artifacts Copilot SHARES — the shims (with Claude
 // Code and Codex), the agent skills (with Codex), and the bin symlink (with all
 // three others).
 
@@ -49,6 +49,7 @@ func setupCopilot(t *testing.T, fixture string) (hooksPath, hooksDir, skillsDir 
 	t.Setenv(codexHooksPathEnv, filepath.Join(t.TempDir(), "codex-hooks.json"))
 	t.Setenv(opencodePluginPathEnv, filepath.Join(t.TempDir(), "director.js"))
 	t.Setenv(opencodeCommandsDirEnv, filepath.Join(t.TempDir(), "oc-command"))
+	t.Setenv(antigravityHooksPathEnv, filepath.Join(t.TempDir(), "antigravity", "hooks.json"))
 	// The hooks file lands one level down (Copilot's real layout is
 	// ~/.copilot/hooks/director.json), so the uninstall's parent-dir prune is
 	// exercised on a dir the install itself created.
