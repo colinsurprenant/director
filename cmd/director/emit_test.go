@@ -1204,9 +1204,10 @@ func TestRunEmitConclude(t *testing.T) {
 func TestRunEmitEmptyRiskOrAreaIsRefused(t *testing.T) {
 	emitRepo(t)
 	emitCapture(t, "--type", "note", "--area", "x", "so the log is not empty")
+	healthBefore := healthLogText(t)
 	for _, typ := range []string{"decision", "open-item", "handoff", "note"} {
 		for flag, want := range map[string]string{
-			"--risk": "emit: --risk is empty: give low or escalate, or leave the flag out\n",
+			"--risk": "emit: --risk is empty: give low or escalate on a decision or an open-item, or leave the flag out\n",
 			"--area": "emit: --area is empty: give a tag, or leave the flag out\n",
 		} {
 			for _, given := range [][]string{{flag, ""}, {flag + "="}, {flag, " "}} {
@@ -1216,6 +1217,9 @@ func TestRunEmitEmptyRiskOrAreaIsRefused(t *testing.T) {
 				}
 			}
 		}
+	}
+	if got := healthLogText(t); got != healthBefore {
+		t.Errorf("a refused emit wrote to the health log:\nbefore: %q\nafter:  %q", healthBefore, got)
 	}
 	id, _ := emitCapture(t, "--type", "open-item", "neither flag")
 	if e := storedEvent(t, id); e.Risk != "" || e.Area != "" {

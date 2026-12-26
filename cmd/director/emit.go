@@ -98,7 +98,7 @@ func runEmit(args []string) int {
 	// Without its --risk an escalate item never counts as need-you, and nothing says
 	// so.
 	if passed("risk") && strings.TrimSpace(risk) == "" {
-		failf("emit: --risk is empty: give low or escalate, or leave the flag out\n")
+		failf("emit: --risk is empty: give low or escalate on a decision or an open-item, or leave the flag out\n")
 		return 2
 	}
 	if passed("area") && strings.TrimSpace(area) == "" {

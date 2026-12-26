@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -224,50 +226,82 @@ func TestInstallRefusesAFlagAsTheSettingsValue(t *testing.T) {
 	}
 }
 
-// TestInstallRefusesAnEmptySettingsValue: `uninstall --settings "$S"` with S unset
-// was read as no --settings, and removed the hooks from the default file.
-func TestInstallRefusesAnEmptySettingsValue(t *testing.T) {
+// TestInstallRefusesToGuessItsTarget: `uninstall --settings "$S"` with S unset, and
+// `uninstall codex` with the dashes forgotten, were read as no target at all, and
+// removed the hooks from the default files. Both verbs refuse such a line whole: an
+// install on a clean machine writes nothing, and an uninstall changes nothing.
+func TestInstallRefusesToGuessItsTarget(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("install refuses native windows by design; the settings write is exercised on unix")
 	}
+	const empty, stray = ": --settings is empty: ", ": unexpected argument "
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--settings", ""}, empty},
+		{[]string{"--settings="}, empty},
+		{[]string{"--settings", " "}, empty},
+		{[]string{"--codex", "--settings", ""}, empty},
+		{[]string{"--all", "--settings", ""}, empty},
+		{[]string{"codex"}, stray + `"codex"`},
+		{[]string{""}, stray + `""`},
+		{[]string{"", "--codex"}, stray + `""`},
+		{[]string{"", "--settings", "other.json"}, stray + `""`},
+		{[]string{"--all", "", "--settings", ""}, stray + `""`},
+	}
 	dir := t.TempDir()
-	settings := filepath.Join(dir, "default-settings.json")
-	codexHooks := filepath.Join(dir, "codex-hooks.json")
-	t.Setenv("DIRECTOR_HOOKS_DIR", filepath.Join(dir, "shims"))
-	t.Setenv("DIRECTOR_COMMANDS_DIR", filepath.Join(dir, "commands"))
-	t.Setenv("DIRECTOR_SETTINGS_PATH", settings)
-	t.Setenv("DIRECTOR_CODEX_HOOKS_PATH", codexHooks)
-	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(dir, "skills"))
-	if code := runInstall(nil); code != 0 {
-		t.Fatalf("install: exit = %d, want 0", code)
+	for env, name := range map[string]string{
+		"DIRECTOR_SETTINGS_PATH":         "settings.json",
+		"DIRECTOR_CODEX_HOOKS_PATH":      "hooks.json",
+		"DIRECTOR_OPENCODE_PLUGIN_PATH":  "director.js",
+		"DIRECTOR_COPILOT_HOOKS_PATH":    "copilot.json",
+		"DIRECTOR_HOOKS_DIR":             "shims",
+		"DIRECTOR_COMMANDS_DIR":          "commands",
+		"DIRECTOR_CODEX_SKILLS_DIR":      "skills",
+		"DIRECTOR_OPENCODE_COMMANDS_DIR": "occommands",
+	} {
+		t.Setenv(env, filepath.Join(dir, name))
 	}
-	before, err := os.ReadFile(settings)
-	if err != nil {
-		t.Fatal(err)
+	tree := func() map[string]string {
+		t.Helper()
+		files := map[string]string{}
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			files[path] = string(b)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
 	}
-
-	for verb, run := range map[string]func([]string) int{"install": runInstall, "uninstall": runUninstall} {
-		for _, args := range [][]string{
-			{"--settings", ""},
-			{"--settings="},
-			{"--settings", " "},
-			{"--codex", "--settings", ""},
-			{"--claude", "--codex", "--settings", ""},
-		} {
+	refuse := func(verb string, run func([]string) int) {
+		t.Helper()
+		before := tree()
+		for _, tc := range cases {
 			var code int
-			stdout, stderr := captureStreams(t, func() { code = run(args) })
-			if want := verb + ": --settings is empty: "; code != 2 || stdout != "" || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "\n") != 1 {
-				t.Errorf("%s %q: exit %d stdout %q stderr %q, want exit 2, no stdout, one line starting %q", verb, args, code, stdout, stderr, want)
+			stdout, stderr := captureStreams(t, func() { code = run(tc.args) })
+			if code != 2 || stdout != "" || !strings.HasPrefix(stderr, verb+tc.want) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("%s %q: exit %d stdout %q stderr %q, want exit 2, no stdout, one line starting %q", verb, tc.args, code, stdout, stderr, verb+tc.want)
+			}
+			if after := tree(); !maps.Equal(before, after) {
+				t.Fatalf("%s %q changed files: %d before, %d after", verb, tc.args, len(before), len(after))
 			}
 		}
 	}
-	after, err := os.ReadFile(settings)
-	if err != nil || string(after) != string(before) {
-		t.Errorf("a refused install or uninstall changed the default settings (%v)", err)
+
+	refuse("install", runInstall)
+	if files := tree(); len(files) != 0 {
+		t.Fatalf("a refused install wrote %d files", len(files))
 	}
-	if _, err := os.Stat(codexHooks); !os.IsNotExist(err) {
-		t.Errorf("a refused install wrote the default codex hooks: %v", err)
+	if code := runInstall([]string{"--all"}); code != 0 {
+		t.Fatalf("install --all: exit = %d, want 0", code)
 	}
+	refuse("uninstall", runUninstall)
 }
 
 // TestInstallAllPartialFailure: a failing target must not block the others —

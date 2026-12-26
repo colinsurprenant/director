@@ -254,7 +254,7 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	if err := fs.Parse(args); err != nil {
 		return nil, 2
 	}
-	// `--settings "$S" --codex` with S empty and unquoted would otherwise take
+	// `--settings $S --codex` with S empty and unquoted would otherwise take
 	// "--codex" as the file name and write the settings into ./--codex.
 	if err := flagAsValue(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
@@ -264,6 +264,12 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	// install into, or uninstall from, the default files.
 	if flagPassed(fs, "settings") && strings.TrimSpace(path) == "" {
 		fmt.Fprintf(os.Stderr, "%s: --settings is empty: name the target file, or leave the flag out for the default one\n", name)
+		return nil, 2
+	}
+	// Flag parsing stops at the first word that is not a flag, so `uninstall codex`,
+	// or `uninstall "$X" --codex` with X unset, would act on the default files.
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "%s: unexpected argument %q: name the agent with a flag (--claude, --codex, --opencode, --copilot or --all), or a file with --settings <path>\n", name, fs.Arg(0))
 		return nil, 2
 	}
 	if all {
