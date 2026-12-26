@@ -421,7 +421,7 @@ func TestEmbeddedOpenCodePluginPassesDoctorShapeCheck(t *testing.T) {
 		t.Errorf("the embedded plugin has no default export at the start of a line (doctor would fail it on OpenCode 2):\n%.600s", data)
 	}
 	in := doctorInputs{opencodePlugin: pluginPath, opencodeVersion: func() string { return "opencode v2.1.0\n" }}
-	if msg := opencodePluginShapeFailure(in, data, nil); msg != "" {
+	if msg := opencodePluginShapeFailure(in, data); msg != "" {
 		t.Errorf("shape check rejects the embedded plugin on OpenCode 2: %s", msg)
 	}
 }

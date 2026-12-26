@@ -77,6 +77,8 @@ func TestParsePrefix(t *testing.T) {
 		"01M8T…",
 		"01M8TſK", // ſ upper-cases to S
 		"#101234",
+		"ZZZZZZ", // no ULID starts above 7
+		"8AAAAA",
 	} {
 		if got, err := ParsePrefix(in); err == nil {
 			t.Errorf("ParsePrefix(%q) = %q, want an error", in, got)

@@ -173,8 +173,8 @@ func archiveRow(hub, src string, row Row, now time.Time) error {
 // Deliberately no branch-alive guard: archiving a still-active workstream by
 // mistake self-heals — Heartbeat is create-or-update, so the live session's
 // next hook fire re-materializes its row (liveness only; RepoKey/Branch/Dir
-// return on its next SessionStart register, so the cockpit's blocked-on and
-// branch check are degraded until then).
+// return on its next SessionStart register, so
+// Status's blocked-on and branch checks are degraded until then).
 func DoneWorkstream(hub, workstream string, now time.Time) (int, error) {
 	if workstream == "" {
 		return 0, fmt.Errorf("fleet: done requires a workstream")

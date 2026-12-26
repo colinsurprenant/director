@@ -291,7 +291,7 @@ func SearchText(res SearchResult) string {
 
 // EventLine is ev on one line: id, kind, date, and at most max runes of its body.
 func EventLine(ev event.Event, max int) string {
-	return fmt.Sprintf("%s %s %s%s", NoControl(ev.ID), NoControl(string(ev.Type)), dateTag(ev.TS), headline(NoControl(ev.Body), max))
+	return fmt.Sprintf("%s %s %s%s", NoControl(ev.ID), NoControl(string(ev.Type)), dateTag(ev.TS), headline(ev.Body, max))
 }
 
 // label is the hit's lifecycle in the words of show's lifecycle line.

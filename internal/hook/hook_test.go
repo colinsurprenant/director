@@ -539,7 +539,7 @@ func TestSessionStartThrowawayDoesNotRegister(t *testing.T) {
 
 // TestSessionStartRegistersBranchForGone locks the branch-liveness cleanup:
 // a real SessionStart stamps the row's branch + dir, so once that branch is gone
-// (its worktree merged away and was deleted) the cockpit derives the workstream
+// (its worktree merged away and was deleted) the fleet derives the workstream
 // gone even though its heartbeat is still fresh.
 func TestSessionStartRegistersBranchForGone(t *testing.T) {
 	hub := t.TempDir()
@@ -1259,7 +1259,7 @@ func TestDecisionLikeSignalsList(t *testing.T) {
 }
 
 // TestStopBlockKeepsFleetRowLive verifies a BLOCKED stop does NOT archive the
-// row: the session keeps running, so it must stay live in the cockpit (H2).
+// row: the session keeps running, so it must stay live in the fleet (H2).
 func TestStopBlockKeepsFleetRowLive(t *testing.T) {
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "main")
@@ -1284,7 +1284,7 @@ func TestStopBlockKeepsFleetRowLive(t *testing.T) {
 		t.Fatalf("setup: expected a block, got %q", out.String())
 	}
 	if !fleetRowExists(t, hub, ws.ID) {
-		t.Error("blocked stop archived the row — the still-active session vanished from the cockpit")
+		t.Error("blocked stop archived the row — the still-active session vanished from the fleet")
 	}
 	if fleetArchivedRowExists(t, hub, ws.ID) {
 		t.Error("blocked stop should not have archived the row")

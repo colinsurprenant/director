@@ -17,13 +17,24 @@ Finds events containing any of the words, best match first; without words, lists
 filters select, newest first. Put -- before a word that starts with a dash.
 `
 
+// searchHelp says what each flag selects. It follows the usage line in -h and after a
+// flag error.
+const searchHelp = `  --kind         decision, open-item, handoff or note; several with commas
+  --area         the whole tag, not a part of it
+  --workstream   the whole name
+  --live         leave out what is closed, superseded, concluded or promoted
+  --limit        how many hits to print (default 10)
+  --json         the hits in the versioned JSON envelope
+  --project      the project to search (default: this checkout's)
+`
+
 // runSearch finds events across a project's whole log by word and by filter, each
 // with its folded lifecycle. It is the pull path for what the digest leaves out:
 // decision bodies past the index, notes, and everything closed or superseded.
 // Read-only, like show.
 func runSearch(args []string) int {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(fs.Output(), searchUsage) }
+	fs.Usage = func() { fmt.Fprint(fs.Output(), searchUsage, searchHelp) }
 	q := render.SearchQuery{}
 	var project string
 	var jsonOutput bool

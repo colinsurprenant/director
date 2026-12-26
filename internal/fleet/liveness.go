@@ -59,11 +59,11 @@ type Liveness struct {
 // is testable without git; it is passed the newest row so it can read that
 // workstream's branch + dir, and a workstream whose branch is gone reads gone
 // regardless of heartbeat age. Entries are returned sorted by workstream for a
-// deterministic cockpit ordering. A missing fleet dir is not an error — it
+// deterministic order. A missing fleet dir is not an error — it
 // yields an empty fleet.
 //
 // A single corrupt row (unreadable, or an unparseable heartbeat) is SKIPPED, not
-// fatal: one bad file must never blind the whole cockpit (§9 — silence reads as
+// fatal: one bad file must never hide the whole fleet (§9 — silence reads as
 // healthy). The number skipped is returned so the caller can surface "N unreadable
 // rows" rather than silently dropping them (no silent caps). This is deliberately
 // more lenient than the event log's scan, which stays fail-loud: a liveness row is
@@ -98,7 +98,7 @@ func List(hub string, now time.Time, idleAfter, dormantAfter time.Duration, bran
 		path := filepath.Join(dir, e.Name())
 		row, err := readRow(path)
 		if err != nil {
-			skipped++ // a corrupt/unreadable row must not take down the whole cockpit
+			skipped++ // a corrupt/unreadable row must not hide the whole fleet
 			continue
 		}
 		if row.Workstream == "" {

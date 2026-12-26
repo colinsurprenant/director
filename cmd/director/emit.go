@@ -313,7 +313,7 @@ func runEmit(args []string) int {
 		// of it still holds. The body is stored as written, so an escape sequence in
 		// it must not reach the terminal and hide this very line.
 		for _, d := range replaced {
-			fmt.Fprintf(os.Stderr, "supersedes %s\n", render.NoControl(render.DecisionLine(d)))
+			fmt.Fprintf(os.Stderr, "supersedes %s\n", render.DecisionLine(d))
 		}
 	}
 	for _, l := range logged {
@@ -452,7 +452,7 @@ func vetNoteRefs(store *event.Store, refs, conclude []string) (int, error) {
 		case !found:
 			return 2, fmt.Errorf("--conclude id %s is not in this project's log; it must name a handoff (copy it from the digest's handoffs, or director render)", c)
 		case !isHandoff[c]:
-			return 2, fmt.Errorf("--conclude id %s is not a handoff (kind: %s); --conclude takes handoff ULIDs only (cross-link anything else with --refs)", c, k)
+			return 2, fmt.Errorf("--conclude id %s is not a handoff (kind: %s); --conclude takes handoff ULIDs only (cross-link anything else with --refs)", c, render.NoControl(string(k)))
 		case !live[c]:
 			return 2, fmt.Errorf("--conclude id %s is not a live position (already concluded or replaced); list live positions with director render, or emit the note without --conclude if this close-out already ran", c)
 		}

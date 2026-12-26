@@ -127,6 +127,9 @@
 #     from the OLD pass's `render --json` (the surviving positions) and its
 #     manifest (the newest id), by hack/replay/agelines, which decodes ULID times
 #     by hand and shares no code with the brief it checks.
+# Not permitted, so reported as a difference when it occurs: since 2026-12-25 a list
+# line shows a space for a tab or any other control character of a stored body, where
+# an older binary printed it.
 # Each rewrite is confined to the lines the binary generates: the digest's marker
 # only inside "## handoffs", and in a brief only inside a project's "where we are"
 # section. A project's CHARTER text sits between "## outlook" and "## where we

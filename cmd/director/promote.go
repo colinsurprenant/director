@@ -3,10 +3,18 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/colinsurprenant/director/internal/event"
 )
+
+const promoteUsage = "usage: director promote <ulid>... --to <doc>\n"
+
+// promoteHelp follows the usage line in -h.
+const promoteHelp = `Records that the rationale of these decisions now lives in <doc>: they leave the digest, and
+one line pointing at the doc stays. Write the doc first, and give each ULID whole.
+`
 
 // runPromote folds aged-but-durable decision rationale into a slow-layer doc by
 // appending one promote-marker (decision + status promoted + refs + promoted_to).
@@ -23,10 +31,15 @@ func runPromote(args []string) int {
 		if msg != "" {
 			failf("promote: %s\n", msg)
 		}
-		failf("usage: director promote <ulid>... --to <doc>\n")
+		failf("%s", promoteUsage)
 		return 2
 	}
 
+	// The flag package answers -h for the other verbs; this one scans its own args.
+	if slices.ContainsFunc(args, isHelpFlag) {
+		failf("%s%s", promoteUsage, promoteHelp)
+		return 2
+	}
 	targets, doc, errMsg := parsePromoteArgs(args)
 	if errMsg != "" {
 		return usageErr(errMsg)
@@ -50,7 +63,7 @@ func runPromote(args []string) int {
 			failf("promote: %s\n", newerSchemaRefusal(n))
 			return 1
 		}
-		failf("promote: %v\n", err)
+		failf("%v\n", err) // the error already starts with "promote: "
 		// A rejected target or destination is the user's mistake (exit 2), not a
 		// system fault.
 		if errors.Is(err, event.ErrPromoteTargetNotFound) ||
@@ -64,6 +77,10 @@ func runPromote(args []string) int {
 	}
 	fmt.Println(marker.ID)
 	return 0
+}
+
+func isHelpFlag(arg string) bool {
+	return arg == "-h" || arg == "-help" || arg == "--help" || arg == "--h"
 }
 
 // parsePromoteArgs is the pure argument scan behind runPromote, split out so

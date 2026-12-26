@@ -194,7 +194,7 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 }
 
 // refreshFleet registers + heartbeats the workstream's row so a freshly-started
-// (or resumed/compacted) session shows up live in the cockpit. Register is
+// (or resumed/compacted) session counts as live for its siblings. Register is
 // create-or-refresh, so calling it on every start — first run or resume — keeps
 // one row current rather than spawning duplicates. The caller resolves uuid via
 // sessionUUID so every surface keys the same row. cwd (the session's working dir)
@@ -266,8 +266,7 @@ func utf16Units(s string) int {
 // (with the truncation contract), the write-side protocol (managed repos only),
 // the project CHARTER (graceful when absent), and the deterministic digest
 // folded from the LOG. Under budget — the normal case — the digest is
-// byte-for-byte the `director render` / `--verify` output, so what the session
-// is handed is exactly what the cockpit shows. Over injectionBudgetUnits it
+// byte-for-byte the `director render` / `--verify` output. Over injectionBudgetUnits it
 // degrades down a deterministic ladder: first DigestCompact (older decisions
 // collapse to a count+pointer line, the newest — anchored to the oldest live
 // position of the checkout default's workstream, a size heuristic for the ones a
@@ -556,8 +555,7 @@ func commandNamesFor(s, flavor string) string {
 //
 // siblings > 0 appends the concurrent-session marker to the relayed line — the
 // banner is the one line the HUMAN is guaranteed to see, so the checkout
-// collision surfaces to them at the exact moment it becomes true, not only in
-// the cockpit.
+// collision surfaces to them at the exact moment it becomes true.
 func startupBanner(workstreamID string, proj render.Projection, siblings int) string {
 	needYou := 0
 	for _, o := range proj.OpenItems {
@@ -568,9 +566,7 @@ func startupBanner(workstreamID string, proj render.Projection, siblings int) st
 	// workstreamID is the checkout default, read from a hand-editable file that is
 	// only trimmed: a line break in it must not forge a line of the injection.
 	banner := fmt.Sprintf("▸ Director: %s · %d open-item(s), %d need-you", render.NoControl(workstreamID), len(proj.OpenItems), needYou)
-	// "other" is load-bearing: the banner counts SIBLINGS (self excluded), while
-	// the cockpit's ×N counts every fresh row — the same collision reads "1
-	// other" here and "×2" there, and the wording must make both frames legible.
+	// "other" is load-bearing: the banner counts SIBLINGS, self excluded.
 	if siblings > 0 {
 		banner += fmt.Sprintf(" · ⚠ %d other live session(s) on this checkout", siblings)
 	}

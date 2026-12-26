@@ -12,6 +12,13 @@ import (
 	"github.com/colinsurprenant/director/internal/render"
 )
 
+const showUsage = `usage: director show [--project <repo-key>] [--json] <ulid or unique prefix>
+Prints one event in full, and how it ended if it did. The first 6 or more characters of a
+ULID are enough when only one event starts with them.
+  --project   the project to read (default: this checkout's)
+  --json      the event and its lifecycle in the versioned JSON envelope
+`
+
 // runShow prints one event's full record by ULID — the read affordance the
 // line-capped digest points at (§15.5): digest entries are headlines, `show` is
 // the full body one deterministic hop away. Read-only; it adds no event kind
@@ -19,10 +26,11 @@ import (
 // commands) is untouched.
 func runShow(args []string) int {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), showUsage) }
 	var project string
 	var jsonOutput bool
-	fs.StringVar(&project, "project", "", "repo-key to read (default: current workstream's repo)")
-	fs.BoolVar(&jsonOutput, "json", false, "print the versioned machine-readable event and lifecycle")
+	fs.StringVar(&project, "project", "", "")
+	fs.BoolVar(&jsonOutput, "json", false, "")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -30,14 +38,12 @@ func runShow(args []string) int {
 		fmt.Fprintf(os.Stderr, "show: %v\n", err)
 		return 2
 	}
-	if project != "" {
-		if err := validProjectKey(project); err != nil {
-			fmt.Fprintf(os.Stderr, "show: %v\n", err)
-			return 2
-		}
+	if err := checkProjectFlag(fs, project); err != nil {
+		fmt.Fprintf(os.Stderr, "show: %v\n", err)
+		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: director show [--project <repo-key>] [--json] <ulid or unique prefix>")
+		fmt.Fprint(os.Stderr, showUsage)
 		return 2
 	}
 	// A whole ULID is strict-parsed and canonicalized as resolve does it
@@ -131,7 +137,8 @@ func eventsWithPrefix(events []event.Event, prefix string) []event.Event {
 
 // formatEvent renders one event in full: a headline line mirroring the digest
 // grammar (so the two are visually relatable), the remaining metadata, then the
-// untruncated body verbatim. Every field is printed AS RECORDED — a resolved
+// untruncated body verbatim. Every field is printed AS RECORDED, except that a
+// control character in a header line becomes a space — a resolved
 // open-item still shows [status:open], because that is what the log says. The
 // derived additions are the trailing `lifecycle:` line, which the fold (not
 // this function) decides, and the `reason:` line a close adds to it: they correct
@@ -141,23 +148,23 @@ func eventsWithPrefix(events []event.Event, prefix string) []event.Event {
 // lifecycle string `show --json` carries for the same event.
 func formatEvent(ev event.Event, retirement render.Retirement, closing render.Closing) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s", render.NoControl(ev.ID), ev.Type)
+	fmt.Fprintf(&b, "%s %s", render.NoControl(ev.ID), render.NoControl(string(ev.Type)))
 	if ev.Status != "" {
-		fmt.Fprintf(&b, " [status:%s]", ev.Status)
+		fmt.Fprintf(&b, " [status:%s]", render.NoControl(string(ev.Status)))
 	}
 	if ev.Area != "" {
 		fmt.Fprintf(&b, " [%s]", render.NoControl(ev.Area))
 	}
 	if ev.Risk != "" {
-		fmt.Fprintf(&b, " [risk:%s]", ev.Risk)
+		fmt.Fprintf(&b, " [risk:%s]", render.NoControl(string(ev.Risk)))
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "workstream: %s\n", render.NoControl(ev.Workstream))
 	if ev.TS != "" {
-		fmt.Fprintf(&b, "ts: %s\n", ev.TS)
+		fmt.Fprintf(&b, "ts: %s\n", render.NoControl(ev.TS))
 	}
 	if ev.PromotedTo != "" {
-		fmt.Fprintf(&b, "promoted_to: %s\n", ev.PromotedTo)
+		fmt.Fprintf(&b, "promoted_to: %s\n", render.NoControl(ev.PromotedTo))
 	}
 	if len(ev.Refs) > 0 {
 		fmt.Fprintf(&b, "refs: %s\n", render.NoControl(strings.Join(ev.Refs, " ")))
