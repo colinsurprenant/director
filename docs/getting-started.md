@@ -160,7 +160,7 @@ director brief
 > re-run `director install` to refresh the shims. The same applies after **upgrading**: re-run
 > `director install` with every target you wired (the bare curl one-liner does it for Claude Code
 > only). It also refreshes the installed boundary commands and the OpenCode plugin, which a new
-> release may have changed: see [Upgrading to v1.25.0](../README.md#upgrading-to-v1250). Upgrading across v1.24.0, which
+> release may have changed: see [Upgrading to v1.26.0](../README.md#upgrading-to-v1260). Upgrading across v1.24.0, which
 > changes how a handoff retires positions, takes more than that: before you upgrade, read
 > [Upgrading to v1.24.0](../README.md#upgrading-to-v1240) (what to do first, and what a rollback costs).
 >
