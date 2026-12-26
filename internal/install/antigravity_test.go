@@ -757,7 +757,17 @@ func TestAntigravityNeverActsThroughALinkInside(t *testing.T) {
 // verbs would replace or remove it. Doing what the refusal says lets install go on.
 func TestAntigravityRefusesLinkedProofs(t *testing.T) {
 	skipIfNoSymlinks(t)
-	for name, linked := range map[string][]string{"hooks.json": {"hooks.json"}, "plugin.json": {"plugin.json"}, "both": {"hooks.json", "plugin.json"}} {
+	for name, c := range map[string]struct {
+		linked []string
+		broken string // a proof file that is no longer Director's
+	}{
+		"hooks.json":                       {linked: []string{"hooks.json"}},
+		"plugin.json":                      {linked: []string{"plugin.json"}},
+		"both":                             {linked: []string{"hooks.json", "plugin.json"}},
+		"hooks.json beside a broken file":  {linked: []string{"hooks.json"}, broken: "plugin.json"},
+		"plugin.json beside a broken file": {linked: []string{"plugin.json"}, broken: "hooks.json"},
+	} {
+		linked := c.linked
 		t.Run(name, func(t *testing.T) {
 			hooksPath, folder, _ := setupAntigravity(t)
 			if err := InstallAntigravity(hooksPath); err != nil {
@@ -772,10 +782,16 @@ func TestAntigravityRefusesLinkedProofs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if c.broken != "" {
+				writeFile(t, filepath.Join(folder, c.broken), "{")
+			}
 			inside, outside := pluginTree(t, folder), pluginTree(t, mine)
 			var err error
 			for _, verb := range []func(string) error{UninstallAntigravity, InstallAntigravity} {
-				if err = verb(hooksPath); err == nil || !strings.Contains(err.Error(), filepath.Join(folder, linked[0])+" is a symlink; move ") {
+				if err = verb(hooksPath); err == nil || !strings.Contains(err.Error(), "; move ") {
+					t.Fatalf("err = %v, want a refusal that says what to move", err)
+				}
+				if c.broken != "hooks.json" && !strings.Contains(err.Error(), filepath.Join(folder, linked[0])+" is a symlink") {
 					t.Fatalf("err = %v, want the link named", err)
 				}
 			}
@@ -786,8 +802,8 @@ func TestAntigravityRefusesLinkedProofs(t *testing.T) {
 			if strings.Contains(err.Error(), "move "+folder+" out of") {
 				move = folder
 			}
-			if (move == folder) != (len(linked) == 2) {
-				t.Errorf("says to move %s with %v linked: %v", move, linked, err)
+			if (move == folder) != (len(linked) == 2 || c.broken != "") {
+				t.Errorf("says to move %s with %v linked and %q broken: %v", move, linked, c.broken, err)
 			}
 			if err := os.Rename(move, filepath.Join(t.TempDir(), "moved")); err != nil {
 				t.Fatal(err)

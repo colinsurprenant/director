@@ -361,6 +361,34 @@ func TestDoctorAntigravityCopiesUseTheReportedHooksDir(t *testing.T) {
 	}
 }
 
+// TestDoctorAntigravityLinkedProofs: a proof behind a link works, and both verbs
+// refuse it. The row says so, with a remedy that holds beside a broken file too, and
+// goes on reporting what else is wrong.
+func TestDoctorAntigravityLinkedProofs(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		in := antigravityOnly(t)
+		folder := filepath.Dir(in.antigravityHooks)
+		target := filepath.Join(t.TempDir(), "hooks.json")
+		if err := os.Rename(in.antigravityHooks, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, in.antigravityHooks); err != nil {
+			t.Fatal(err)
+		}
+		drop(t, filepath.Join(folder, "skills", "complete", "SKILL.md"))
+		level := levelWarn
+		if broken {
+			put(t, manifestOf(in), "{")
+			level = levelFail
+		}
+		row := antigravityRow(t, diagnose(in))
+		if row.level != level || !strings.Contains(row.detail, in.antigravityHooks+" is a symlink") || !strings.Contains(row.detail, "skills are missing from") {
+			t.Errorf("broken manifest %v: row = %+v, want the link and the missing skill", broken, row)
+		}
+		followRemedy(t, in, row.detail)
+	}
+}
+
 // TestDoctorAntigravityOtherFileName: install refuses the name and agy reads no
 // such file, so the variable is what is wrong, whatever the file holds.
 func TestDoctorAntigravityOtherFileName(t *testing.T) {

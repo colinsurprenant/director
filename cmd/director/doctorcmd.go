@@ -623,7 +623,7 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	// Said wherever the remedy leaves the folder in its place: install refuses it
 	// over what stands where a skill goes.
 	blocked := ""
-	if err := install.CheckAntigravityPaths(folder); err != nil {
+	if err := install.CheckAntigravitySkillPaths(folder); err != nil {
 		blocked = fmt.Sprintf("%v, because install and uninstall refuse the folder over it", err)
 	}
 	// What keeps agy from running the plugin however good its files are. It is said

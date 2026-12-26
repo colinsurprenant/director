@@ -274,13 +274,13 @@ type AntigravityPlugin struct {
 
 	HooksPresent bool
 	HooksErr     error    // hooks.json is there and cannot be read or is not a JSON object
-	HooksRefusal string   // why install and uninstall refuse hooks.json; "" when absent or Director's
+	HooksRefusal string   // why install and uninstall refuse hooks.json; "" when absent, or Director's and no link
 	Wired        bool     // hooks.json holds a Director command
 	Unwired      []string // the events without their own command, as install writes it, in the shape agy needs
 
 	ManifestPresent bool
 	ManifestErr     error  // plugin.json is there and cannot be read or is not a JSON object
-	ManifestRefusal string // why install and uninstall refuse plugin.json; "" when absent or Director's
+	ManifestRefusal string // why install and uninstall refuse plugin.json; "" when absent, or Director's and no link
 	ManifestOurs    bool
 	ManifestNamed   bool // it names the plugin "director"
 
@@ -300,7 +300,23 @@ func InspectAntigravity(hooksPath, hooksDir string) AntigravityPlugin {
 	hooksDir = absHooksDir(hooksDir)
 	p.inspectHooks(hooksPath, hooksDir)
 	p.inspectManifest()
+	// A link is read, so it is known what runs, and refused like a file that is not
+	// ours, whatever it leads to: the link is the user's, and install would replace it
+	// and uninstall remove it. The folder itself may be one.
+	if p.HooksRefusal == "" && isSymlink(hooksPath) {
+		p.HooksRefusal = symlinkRefusal
+	}
+	if p.ManifestRefusal == "" && isSymlink(p.ManifestPath) {
+		p.ManifestRefusal = symlinkRefusal
+	}
 	return p
+}
+
+const symlinkRefusal = "is a symlink, which install would replace and uninstall remove"
+
+func isSymlink(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
 }
 
 // MoveFirst says what the user has to move before install takes the folder of
@@ -669,8 +685,7 @@ func (f antigravityFolder) removeLeftovers() error {
 //   - it is ours, and something other than a real directory stands where the skills
 //     go: through a symlink, install would overwrite and uninstall delete files that
 //     lie outside the folder;
-//   - it is ours, and a file Director writes there is a symlink or, at a skill's
-//     path, not a regular file.
+//   - it is ours, and a skill's own path holds something that is not a regular file.
 //
 // Otherwise the folder is ours (one of the two proofs is there), or it is absent
 // or empty. One proof never outweighs a foreign file beside it.
@@ -720,7 +735,7 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's; %s", antigravityHooksFile, antigravityManifestFile, moveFolderFirst(f.dir))
 	}
 	// Only for a folder that is ours, and before anything looks inside skillsDir.
-	if err := CheckAntigravityPaths(f.dir); err != nil {
+	if err := CheckAntigravitySkillPaths(f.dir); err != nil {
 		return f, err
 	}
 	if scan {
@@ -735,28 +750,10 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	return f, nil
 }
 
-// CheckAntigravityPaths reports what in the plugin folder dir keeps install and
-// uninstall from it although it is Director's, and what to do about that: something
-// other than a file or a directory of the folder's own where Director writes one.
-// Both verbs would take a link at a file's path, and act outside the folder through
-// one at a directory's. The folder itself may be a link.
-func CheckAntigravityPaths(dir string) error {
-	var links []string
-	proven := false
-	for _, name := range []string{antigravityHooksFile, antigravityManifestFile} {
-		if fi, err := os.Lstat(filepath.Join(dir, name)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			links = append(links, filepath.Join(dir, name))
-		} else if err == nil {
-			proven = true
-		}
-	}
-	if len(links) > 0 {
-		first := "move it aside first"
-		if !proven {
-			first = moveFolderFirst(dir) // nothing would show that what is left is Director's
-		}
-		return fmt.Errorf("%s is a symlink; %s", links[0], first)
-	}
+// CheckAntigravitySkillPaths reports what stands in the way of the skills in the
+// plugin folder dir, and what to do about it: something other than a real
+// directory where one goes, or other than a regular file at a skill's own path.
+func CheckAntigravitySkillPaths(dir string) error {
 	skillsDir := filepath.Join(dir, antigravitySkillsDir)
 	skills, err := AntigravitySkillFiles(skillsDir)
 	if err != nil {

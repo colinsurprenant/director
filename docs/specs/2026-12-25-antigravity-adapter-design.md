@@ -140,9 +140,10 @@ The first row that fits decides, so one proof never outweighs a foreign file bes
 
 - **Inside a folder that is ours**, both verbs also refuse, before they change anything, when
   something other than a real directory stands where the skills go, or other than a regular
-  file where Director writes one. Through a symlinked directory, install would overwrite and
-  uninstall delete files outside the folder; a symlinked file would itself be taken. The folder
-  as a whole may be a symlink.
+  file at a `SKILL.md`. Through a symlinked directory, install would overwrite and uninstall
+  delete files outside the folder; a symlinked file would itself be taken. For that reason a
+  symlinked `hooks.json` or `plugin.json` is refused like one that is not ours. The folder as a
+  whole may be a symlink.
 - **What a refusal tells the user to move.** The refused file, while the other proof is still
   there. When none would be left, the whole folder, and out of the plugins directory, since
   install would refuse what remains and `agy` loads a renamed folder too.
