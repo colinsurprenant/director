@@ -23,6 +23,8 @@ changelog, and not run.
 | `PreInvocation` runs before every model call, and what it injects reaches the model, in `agy -p` and in the interactive UI | live |
 | The transcript the payload names exists at the first call, and the user's message is its last record by then | live |
 | Every transcript record has a `type`, a `source`, a `created_at` (RFC 3339, whole seconds) and, when it has text, a `content` | live |
+| Every record has a `step_index`, one above the record before it. `/rewind` removes nothing from the file: the records that follow number on from the step it went back to. A rewind to the first message, and `/fork`, start a new conversation instead, whose transcript does not hold the earlier records | live, 2026-12-26; 770 records in 61 transcripts |
+| `agy` can attach to a shared server (`agy server`, off by default), and hooks then run in the server's environment, not the client's | live, 2026-12-26 |
 | An injected text is recorded whole, in the `content` of a record of `type` `SYSTEM_MESSAGE` and `source` `SYSTEM_SDK`, after a sentence of `agy`'s own on the same line | live |
 | A user message is a `USER_INPUT`. Each model call adds one `PLANNER_RESPONSE`, with or without tool calls | live |
 | `invocationNum` is sent on every call, the 0 of a turn's first call included | live |
@@ -39,7 +41,7 @@ changelog, and not run.
 | In the `hooks.json` format used here, `PostToolUse` can replace a tool's result and cannot add context | doc |
 | There is no session-end event and no compaction event | doc |
 | A skill `handoff` in a plugin `director` is listed as `director:handoff` and runs as `/director:handoff` | live |
-| `director emit -` with a quoted heredoc runs from `agy -p`, with and without an allow rule | live |
+| `director emit -` with a quoted heredoc runs from `agy -p`, with and without an allow rule, and from an interactive session, where the default permissions ask first | live |
 | A plugin folder in `~/.gemini/config/plugins/` is discovered and enabled, and its hooks fire, with no change to `config.json` | live, 2026-12-26, first check of the build |
 | A folder built exactly as in section 1 passes `agy plugin validate`: three skills, one hook | live |
 
@@ -220,6 +222,12 @@ a block or a `CHECKPOINT`. That record decides:
   first of those is the call `agy` makes before any hook can run (section 5). A line after the
   `CHECKPOINT` that does not parse counts as a response, so that the window always closes.
 
+**What a rewind undid does not count.** `agy` leaves the undone records in the file, so a block
+or a `CHECKPOINT` there may be gone from the context. Steps only count up otherwise. So, going
+backwards, a record whose `step_index` is not below that of every later record is passed over
+as if it were not there. Without this, `/compact`, a question, and a rewind to that question
+left the session with no block and Director silent (seen live).
+
 At any other call nothing is sent. This is what keeps a fault from flooding the session: if a
 release stopped recording injected text, every call would look due, and the cost is at most
 two blocks per turn and two per compaction. No counter has to be kept, reset or cleaned up.
@@ -235,9 +243,8 @@ content, budget and after-compaction steps as on Claude Code.
 - **A lost delivery repairs itself.** If the hook is killed, times out or cannot read
   Director's own log, no block is recorded, so the retry sends it, and after that the next
   turn does.
-- **Rewinds and forks need no rule of their own.** What counts is the transcript the
-  conversation now has. That `agy` rewrites it in both cases is from its changelog and was
-  not run.
+- **A fork needs no rule of its own.** Its transcript starts empty, so it gets a block at its
+  first call, beside the one its context inherited.
 - **A conversation that began before the install** has no block, so it gets one.
 
 **Details that matter to the build.**
@@ -308,10 +315,15 @@ The user-facing docs name the first one.
   | `PLANNER_RESPONSE` is renamed | a compaction inside a turn is answered at the next turn |
   | `USER_INPUT` is renamed | every call reads back to the newest block or `CHECKPOINT`. A compaction between turns counts as one inside the turn, which gives a lost block one more retry |
   | `created_at` is gone or in another form | the 4-hour rule stops |
+  | `step_index` is gone | a block that a rewind undid counts as there |
+  | `step_index` stops counting up | two blocks at the start of every turn, none after a compaction inside one |
 
 - **One conversation open in two windows** shares one liveness row, so the first window to
   end a turn archives it for both until the other's next tool call or turn. Two calls at the
   same moment can also send the block twice.
+- **Under a shared `agy` server, hooks see the server's environment.** A `DIRECTOR_DISABLE` or
+  `DIRECTOR_HUB` set for one client does not reach them, and one set where the server starts
+  applies to every session it serves, as on OpenCode 2 and on a shared Codex service.
 - **The shared skills name Codex's commands.** On a machine that also has Codex or Copilot
   wired, `agy` lists `director-handoff` beside `director:handoff`. It works, but it calls its
   sibling `$director-complete`, where `agy` would say `/director-complete`. Rewriting the
@@ -366,7 +378,8 @@ is reported broken.
   tool calls and token counts, so both look possible later, each as its own change.
 - **No special case for headless runs.** `agy -p` sends the same payload fields and
   environment variable names as an interactive session, so it is treated like one.
-  `DIRECTOR_DISABLE=1` keeps Director out, as on the other harnesses.
+  `DIRECTOR_DISABLE=1` keeps Director out, as on the other harnesses. `agy -p` cannot attach
+  to a shared server, so the variable always reaches its hooks.
 - **No claim about the Antigravity desktop app or IDE.** They may read the same global
   folder, in which case the hooks would run there too. Not tested.
 - **No Gemini CLI support.** It is a different harness with different hooks.
