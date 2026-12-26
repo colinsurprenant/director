@@ -868,8 +868,11 @@ func TestAntigravityRelativeHooksDir(t *testing.T) {
 				t.Fatal(err)
 			}
 			shim, link := filepath.Join(abs, "preinvocation.sh"), binSymlinkPath(abs)
-			if !pathExists(shim) || !pathExists(link) {
-				t.Errorf("want %s and %s", shim, link)
+			if !pathExists(shim) {
+				t.Errorf("no shim at %s", shim)
+			}
+			if runtime.GOOS != "windows" && !pathExists(link) { // writeBinSymlink no-ops on windows
+				t.Errorf("no bin symlink at %s", link)
 			}
 			data, err := os.ReadFile(hooksPath)
 			if err != nil {
