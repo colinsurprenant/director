@@ -286,9 +286,13 @@ type AntigravityPlugin struct {
 
 // InspectAntigravity reads hooks.json at hooksPath and the plugin.json beside it.
 // hooksDir is where the commands' shims live; "" leaves only the agent tag to
-// recognize a command by. Neither file is opened unless it is a regular file.
+// recognize a command by. Neither file is opened unless it is a regular file. A
+// path with another file name reads as holding nothing, since agy reads no such file.
 func InspectAntigravity(hooksPath, hooksDir string) AntigravityPlugin {
 	p := AntigravityPlugin{ManifestPath: filepath.Join(filepath.Dir(hooksPath), antigravityManifestFile)}
+	if filepath.Base(hooksPath) != antigravityHooksFile {
+		return p
+	}
 	p.inspectHooks(hooksPath, hooksDir)
 	p.inspectManifest()
 	return p
@@ -635,11 +639,11 @@ func (f antigravityFolder) removeLeftovers() error {
 // returns an error for a folder that neither verb may touch:
 //
 //   - hooks.json or plugin.json is there and is not ours, or does not parse;
-//   - something other than a real directory stands where the skills go: through a
-//     symlink, install would overwrite and uninstall delete files that lie outside
-//     the folder;
-//   - a skill's own path holds something that is not a regular file;
-//   - the folder holds other files only.
+//   - the folder holds other files only;
+//   - it is ours, and something other than a real directory stands where the skills
+//     go: through a symlink, install would overwrite and uninstall delete files that
+//     lie outside the folder;
+//   - it is ours, and a skill's own path holds something that is not a regular file.
 //
 // Otherwise the folder is ours (one of the two proofs is there), or it is absent
 // or empty. One proof never outweighs a foreign file beside it.
@@ -664,18 +668,12 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 	if reason := f.plugin.ManifestRefusal; reason != "" {
 		return f, fmt.Errorf("%s %s; %s", f.plugin.ManifestPath, reason, f.plugin.MoveFirst(hooksPath))
 	}
-	if err := CheckAntigravitySkillPaths(f.dir); err != nil {
-		return f, err
-	}
-	skills, err := AntigravitySkillFiles(filepath.Join(f.dir, antigravitySkillsDir))
-	if err != nil {
-		return f, err
-	}
 	entries, err := os.ReadDir(f.dir)
 	if err != nil {
 		return f, err
 	}
-	others := 0 // the entries of the folder itself that are not leftovers
+	skillsDir := filepath.Join(f.dir, antigravitySkillsDir)
+	others, scan := 0, false // the entries of the folder itself that are not leftovers; whether one is skillsDir
 	for _, e := range entries {
 		path := filepath.Join(f.dir, e.Name())
 		if antigravityLeftover(e, antigravityHooksFile) || antigravityLeftover(e, antigravityManifestFile) {
@@ -685,16 +683,27 @@ func readAntigravityFolder(hooksPath, hooksDir string) (antigravityFolder, error
 		others++
 		switch {
 		case e.Name() == antigravityHooksFile || e.Name() == antigravityManifestFile:
-		case e.Name() == antigravitySkillsDir && e.IsDir():
-			if err := f.scanSkills(path, skills); err != nil {
-				return f, err
-			}
+		case path == skillsDir:
+			scan = true
 		default:
 			f.users = append(f.users, path)
 		}
 	}
 	if !f.proven() && others > 0 {
 		return f, fmt.Errorf("it holds files, but neither %s nor %s to show that it is Director's; %s", antigravityHooksFile, antigravityManifestFile, moveFolderFirst(f.dir))
+	}
+	// Only in a folder that is ours, and before anything looks inside skillsDir.
+	if err := CheckAntigravitySkillPaths(f.dir); err != nil {
+		return f, err
+	}
+	if scan {
+		skills, err := AntigravitySkillFiles(skillsDir)
+		if err != nil {
+			return f, err
+		}
+		if err := f.scanSkills(skillsDir, skills); err != nil {
+			return f, err
+		}
 	}
 	return f, nil
 }

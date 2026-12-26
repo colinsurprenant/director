@@ -28,7 +28,7 @@ Copilot, OpenCode and Antigravity load every file or folder in those directories
 
 The link lets a hook find the binary when the harness was started without the user's `PATH`. OpenCode uses the link and not the shims, which is why the two have separate rows.
 
-Every hook looks for the binary in the same order: `DIRECTOR_BIN` when it is set, and then nothing else; otherwise the first executable `director` in an absolute `PATH` entry; otherwise the link. Relative and empty `PATH` entries are skipped because a hook runs in the directory of whatever repository the session opened (on Antigravity CLI, in the plugin's folder), where such an entry would find that repository's own `./director`. [Section 11](11-risks-and-technical-debt.md#a-repository-the-session-opened) has what this does not cover.
+Every hook looks for the binary in the same order: `DIRECTOR_BIN` when it is set, and then nothing else; otherwise the first executable `director` in an absolute `PATH` entry; otherwise the link. Relative and empty `PATH` entries are skipped because a hook runs in the directory of whatever repository the session opened, where such an entry would find that repository's own `./director`. (Antigravity CLI runs its hooks in the plugin's folder instead, with the same shims.) [Section 11](11-risks-and-technical-debt.md#a-repository-the-session-opened) has what this does not cover.
 
 "Still installed" is read from each harness's default path (or the variable that replaces it). An install written elsewhere with `--settings <path>` is not seen, so uninstalling another harness can remove files it uses. Running its install again restores them.
 

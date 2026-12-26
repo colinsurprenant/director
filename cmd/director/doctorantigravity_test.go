@@ -189,6 +189,11 @@ func TestDoctorAntigravityFailures(t *testing.T) {
 				directorHook(r)["PostToolUse"].([]any)[0].(map[string]any)["matcher"] = 123
 			})
 		}, "does not carry Director's command for PostToolUse ", false},
+		"a type that is no string": {func(t *testing.T, in doctorInputs) {
+			editJSON(t, in.antigravityHooks, func(r map[string]any) {
+				directorHook(r)["Stop"].([]any)[0].(map[string]any)["type"] = nil
+			})
+		}, "does not carry Director's command for Stop ", true},
 		"no plugin.json":       {func(t *testing.T, in doctorInputs) { drop(t, manifestOf(in)) }, "plugin.json is missing", false},
 		"a broken plugin.json": {func(t *testing.T, in doctorInputs) { put(t, manifestOf(in), "{") }, "plugin.json (", true},
 		"a plugin.json without its name": {func(t *testing.T, in doctorInputs) {
@@ -318,6 +323,24 @@ func TestDoctorAntigravityBlockedSkills(t *testing.T) {
 	}
 }
 
+// TestDoctorAntigravityCopiesUseTheReportedHooksDir: the skills are checked when
+// the row counts the plugin as wired, by the same hooks dir, whatever this process
+// has in its environment.
+func TestDoctorAntigravityCopiesUseTheReportedHooksDir(t *testing.T) {
+	in := antigravityOnly(t)
+	// No tag, so the shim path alone tells that the commands are Director's.
+	data, err := os.ReadFile(in.antigravityHooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, in.antigravityHooks, strings.ReplaceAll(string(data), "DIRECTOR_HOOK_AGENT=antigravity ", ""))
+	put(t, filepath.Join(filepath.Dir(in.antigravityHooks), "skills", "adopt", "SKILL.md"), "stale")
+	t.Setenv("DIRECTOR_HOOKS_DIR", t.TempDir())
+	if rep := diagnose(in); !hasCheck(rep, "copies") {
+		t.Errorf("want the stale skill reported: %+v", rep.checks)
+	}
+}
+
 // TestDoctorAntigravityOtherFileName: install refuses the name and agy reads no
 // such file, so the variable is what is wrong, whatever the file holds.
 func TestDoctorAntigravityOtherFileName(t *testing.T) {
@@ -327,7 +350,11 @@ func TestDoctorAntigravityOtherFileName(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.antigravityHooks = other
+	put(t, filepath.Join(filepath.Dir(other), "skills", "adopt", "SKILL.md"), "stale")
 	rep := diagnose(in)
+	if hasCheck(rep, "copies") {
+		t.Errorf("nothing there is wired, so nothing there is a stale copy: %+v", rep.checks)
+	}
 	if row := antigravityRow(t, rep); row.level != levelWarn || !strings.Contains(row.detail, "DIRECTOR_ANTIGRAVITY_HOOKS_PATH") {
 		t.Errorf("row = %+v, want a warning that names the variable", row)
 	}
@@ -337,14 +364,22 @@ func TestDoctorAntigravityOtherFileName(t *testing.T) {
 }
 
 // TestDoctorAntigravityNotWiredAndIdle: the remedy alone would not make agy run a
-// plugin that is switched off, or that is where agy does not look.
+// plugin that is switched off, or that is where agy does not look, and install
+// would refuse one whose skills are a link.
 func TestDoctorAntigravityNotWiredAndIdle(t *testing.T) {
 	in := antigravityOnly(t)
 	put(t, in.antigravityHooks, usersHooksJSON)
 	editJSON(t, manifestOf(in), func(r map[string]any) { r["disabled"] = true })
 	in.antigravityStandard = filepath.Join(t.TempDir(), "hooks.json")
+	skills := filepath.Join(filepath.Dir(in.antigravityHooks), "skills")
+	if err := os.RemoveAll(skills); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), skills); err != nil {
+		t.Fatal(err)
+	}
 	row := antigravityRow(t, diagnose(in))
-	for _, want := range []string{"holds no Director command", `"disabled": true`, "agy may not load a plugin from"} {
+	for _, want := range []string{skills + " is not a directory of the plugin's own", "holds no Director command", `"disabled": true`, "agy may not load a plugin from"} {
 		if !strings.Contains(row.detail, want) {
 			t.Errorf("row lacks %q: %+v", want, row)
 		}

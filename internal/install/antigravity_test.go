@@ -284,6 +284,7 @@ func TestAntigravityOwnershipTable(t *testing.T) {
 		{name: "no folder"},
 		{name: "an empty folder", mkdir: "."},
 		{name: "other files only", files: map[string]string{"notes.md": "x"}, refuse: neither},
+		{name: "other files beside something in the skills' place", files: map[string]string{"notes.md": "x", "skills": "x"}, refuse: neither},
 		{name: "skills without a proof", files: map[string]string{"skills/adopt/SKILL.md": "x"}, refuse: neither},
 		{name: "an empty directory without a proof", mkdir: "rules", refuse: neither},
 		{name: "our temp file inside a directory without a proof", files: map[string]string{"skills/adopt/.SKILL.md.tmp-1": "x"}, refuse: neither},

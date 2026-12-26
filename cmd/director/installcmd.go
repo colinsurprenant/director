@@ -342,10 +342,13 @@ func installTargetFlags(name string, args []string) (targets []installTarget, co
 	for _, t := range names {
 		p := path
 		var err error
-		if t == "antigravity" && p != "" {
-			p, err = install.AbsAntigravityHooksPath(p)
-		}
-		if p == "" {
+		if path != "" {
+			// Never falls through to a default path: a path that cannot be resolved is
+			// an error, not a request for the default install.
+			if t == "antigravity" {
+				p, err = install.AbsAntigravityHooksPath(path)
+			}
+		} else {
 			switch t {
 			case "codex":
 				p, err = install.DefaultCodexHooksPath()

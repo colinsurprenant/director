@@ -506,3 +506,45 @@ func TestInstallAntigravityOutput(t *testing.T) {
 		t.Errorf("uninstall beside a user's file: exit %d, stdout %q", code, stdout)
 	}
 }
+
+// TestUnresolvablePathIsNotTheDefault: with the working directory gone, a relative
+// --settings is an error on Linux, while macOS still resolves it. Either way it is
+// never the default path, which would uninstall an install nobody named.
+func TestUnresolvablePathIsNotTheDefault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows keeps a working directory from being removed")
+	}
+	byDefault := filepath.Join(t.TempDir(), "director", "hooks.json")
+	t.Setenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH", byDefault)
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	targets, code := installTargetFlags("uninstall", []string{"--antigravity", "--settings", "hooks.json"})
+	if len(targets) == 0 && code == 0 {
+		t.Error("nothing was targeted and nothing was reported")
+	}
+	for _, target := range targets {
+		if target.path == byDefault || filepath.Base(filepath.Dir(target.path)) != "gone" {
+			t.Errorf("target %+v: want the path that was named, or none", target)
+		}
+	}
+}
+
+// TestAntigravitySettingsPathIsResolved: the plugin's name in agy's config.json is
+// its folder's, which a path given relative to that folder does not hold.
+func TestAntigravitySettingsPathIsResolved(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "director")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	targets, code := installTargetFlags("install", []string{"--antigravity", "--settings", "hooks.json"})
+	if code != 0 || len(targets) != 1 || !filepath.IsAbs(targets[0].path) || filepath.Base(filepath.Dir(targets[0].path)) != "director" {
+		t.Errorf("targets = %+v, code %d; want hooks.json in %s", targets, code, folder)
+	}
+}

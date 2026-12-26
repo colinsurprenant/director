@@ -614,8 +614,15 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	if first := p.MoveFirst(in.antigravityHooks); first != "" {
 		remedy = first + ", then " + remedy
 	}
+	folder := filepath.Dir(in.antigravityHooks)
+	// Said wherever the remedy leaves the folder in its place: install refuses it
+	// over what stands where a skill goes.
+	blocked := ""
+	if err := install.CheckAntigravitySkillPaths(folder); err != nil {
+		blocked = fmt.Sprintf("%v, because install and uninstall refuse the folder over it", err)
+	}
 	// What keeps agy from running the plugin however good its files are. It is said
-	// on every row, since the remedy alone would not cure it.
+	// on every row about the files, since the remedy alone would not cure it.
 	idle := install.AntigravitySwitchWarnings(in.antigravityHooks, in.antigravityConfig)
 	if in.antigravityStandard != "" && filepath.Clean(in.antigravityHooks) != in.antigravityStandard {
 		idle = append(idle, antigravityPathNotice(in.antigravityHooks))
@@ -637,6 +644,9 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 			why = strings.Join(unread, "; ") + ": Director cannot tell whether its Antigravity plugin is installed there"
 		default:
 			return check{}, false, false
+		}
+		if blocked != "" && p.ManifestOurs {
+			idle = append([]string{blocked}, idle...)
 		}
 		detail := why + "; " + remedy + "."
 		if len(idle) > 0 {
@@ -673,10 +683,9 @@ func antigravityHooksCheck(in doctorInputs) (c check, show, wired bool) {
 	if p.ManifestRefusal != "" && p.ManifestErr == nil {
 		warnings = append(warnings, fmt.Sprintf("%s %s, so install and uninstall refuse the folder: %s", p.ManifestPath, p.ManifestRefusal, p.MoveFirst(in.antigravityHooks)))
 	}
-	folder := filepath.Dir(in.antigravityHooks)
 	skillsDir := filepath.Join(folder, "skills")
-	if err := install.CheckAntigravitySkillPaths(folder); err != nil {
-		warnings = append(warnings, fmt.Sprintf("%v, because install and uninstall refuse the folder over it", err))
+	if blocked != "" {
+		warnings = append(warnings, blocked)
 	} else if files, err := install.AntigravitySkillFiles(skillsDir); err != nil {
 		warnings = append(warnings, fmt.Sprintf("cannot render the skills this binary installs: %v", err))
 	} else {
