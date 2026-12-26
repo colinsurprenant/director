@@ -139,6 +139,26 @@ func antigravityRow(t *testing.T, rep doctorReport) check {
 	return got[0]
 }
 
+// TestDoctorWithoutAHome: with no home directory the Antigravity default cannot be
+// resolved, which must not keep doctor from the harnesses whose paths are set.
+func TestDoctorWithoutAHome(t *testing.T) {
+	skipUnixOnlyDoctor(t)
+	stubDoctorProbes(t)
+	dir := t.TempDir()
+	for _, name := range []string{"DIRECTOR_SETTINGS_PATH", "DIRECTOR_HOOKS_DIR", "DIRECTOR_CODEX_HOOKS_PATH", "CODEX_HOME", "DIRECTOR_CODEX_SKILLS_DIR", "DIRECTOR_COMMANDS_DIR",
+		"DIRECTOR_OPENCODE_PLUGIN_PATH", "DIRECTOR_OPENCODE_COMMANDS_DIR", "DIRECTOR_COPILOT_HOOKS_PATH"} {
+		t.Setenv(name, filepath.Join(dir, name))
+	}
+	t.Setenv("HOME", "")
+	in, err := doctorInputsFromEnv()
+	if err != nil {
+		t.Fatalf("doctor gives up: %v", err)
+	}
+	if in.antigravityHooks != "" || hasCheck(diagnose(in), antigravityCheckTitle) {
+		t.Errorf("nothing to check for Antigravity, got %q", in.antigravityHooks)
+	}
+}
+
 func TestDoctorAntigravityOnlyIsHealthy(t *testing.T) {
 	in := antigravityOnly(t)
 	rep := diagnose(in)

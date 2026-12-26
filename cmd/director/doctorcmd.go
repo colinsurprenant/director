@@ -218,7 +218,12 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 	}
 	antigravityHooks, err := install.DefaultAntigravityHooksPath()
 	if err != nil {
-		return doctorInputs{}, err
+		if os.Getenv("DIRECTOR_ANTIGRAVITY_HOOKS_PATH") != "" {
+			return doctorInputs{}, err
+		}
+		// With no home directory there is no default to look at, which must not keep
+		// doctor from the harnesses whose paths are set.
+		antigravityHooks = ""
 	}
 	// Both are under the home directory with no override. Without one they are
 	// "", which skips what needs them.

@@ -489,6 +489,24 @@ func TestLastDeliveryReading(t *testing.T) {
 			t.Errorf("the pause spans the two lines, and neither is an unparsable one: %+v", d)
 		}
 	})
+	t.Run("a late call stops once nothing can be due", func(t *testing.T) {
+		for name, add := range map[string]func(*agySession){
+			"responses":              func(s *agySession) { s.record("PLANNER_RESPONSE", "MODEL", "") },
+			"lines that don't parse": func(s *agySession) { s.raw("{not json\n") },
+		} {
+			s := newAgySession(t)
+			s.compaction()
+			for range 5 {
+				add(s)
+			}
+			if d := read(t, s, false); d.responses != deliveryCalls+1 || d.compaction {
+				t.Errorf("%s: read on to %+v, past the %d that settle it", name, d, deliveryCalls)
+			}
+			if d := read(t, s, true); !d.compaction {
+				t.Errorf("%s: an opening call must read on to the compaction: %+v", name, d)
+			}
+		}
+	})
 	t.Run("a very long line", func(t *testing.T) {
 		s := newAgySession(t)
 		s.block(groundTruthMarker(s.ws))
@@ -1004,6 +1022,32 @@ func TestStopAntigravitySkipsEmitGuard(t *testing.T) {
 	t.Setenv(hookAgentEnv, "")
 	if got := f.dispatch(EventStop, stopInput(f.repo, loud, false)); !strings.Contains(got, `"decision":"block"`) {
 		t.Errorf("control: the fixture must block on Claude Code: %q", got)
+	}
+}
+
+// TestAntigravityRelativeHub: agy runs a hook in the plugin's folder, so a relative
+// DIRECTOR_HUB has to be taken from the session's directory, where the commands the
+// session runs take it. Nothing may land where the hook happens to run.
+func TestAntigravityRelativeHub(t *testing.T) {
+	f := newAgyFixture(t)
+	f.hub = filepath.Join(f.repo, "hub")
+	adoptRepo(t, f.hub, f.ws.RepoKey)
+	plugin := t.TempDir()
+	t.Chdir(plugin)
+	abs := f.hub
+	f.hub = "hub"
+	f.record("USER_INPUT", "USER_EXPLICIT", "go")
+	if got := f.callN(0); !strings.Contains(got, "## Director protocol") {
+		t.Errorf("the block does not come from the session's hub:\n%.400s", got)
+	}
+	f.dispatch(EventPostToolUse, agyPayload("PostToolUse", "conv-1", "conv-1", f.repo, f.path))
+	f.dispatch(EventStop, "{not json")
+	f.dispatch(EventStop, "{}")
+	if entries, err := os.ReadDir(plugin); err != nil || len(entries) != 0 {
+		t.Errorf("the hooks wrote %v where they ran (%v)", entries, err)
+	}
+	if !fleetRowExists(t, abs, f.ws.ID) || readHealth(t, abs) == "" {
+		t.Error("the row and the health log belong in the session's hub")
 	}
 }
 

@@ -104,7 +104,8 @@ are not, as `agy` requires:
   machine that also has Codex or Copilot wired lists both sets (section 5).
 - **Shims.** The shared ones, plus a new `preinvocation.sh`. The path is quoted with
   `shellquote.Single`, because `agy` runs the command through `sh -c`, in the folder that holds
-  `hooks.json` and not in the session's. That function moved
+  `hooks.json` and not in the session's. For the same reason a relative `DIRECTOR_HOOKS_DIR` is
+  made absolute in the commands. That function moved
   from `internal/hook` to a leaf package: `internal/hook`'s tests import `internal/install`,
   so an import the other way would be a cycle.
 - **Path override.** `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` or `--settings` moves the `hooks.json`,
@@ -117,8 +118,10 @@ are not, as `agy` requires:
 **Ownership.** Two files can prove that the folder is ours:
 
 - `hooks.json`, when it holds at least one Director command and nothing Director does not
-  write, the rule Copilot's file follows (`copilotManaged`, `internal/install/copilot.go`).
-  An empty `{}` proves nothing.
+  write. A command counts only whole: the prefix and one quoted path to one of our shims, or
+  the bare path of a shim in the current hooks directory. With anything of the user's around
+  it, such as `&& notify`, it is theirs, because both verbs would drop it. An empty `{}` proves
+  nothing.
 - `plugin.json`, when its three fields are exactly the ones above. The description is the
   marker, as `_managedBy` is in the OpenCode plugin (`internal/install/opencode.go`). A
   name and a repository address alone prove nothing: another plugin can carry both.
@@ -136,8 +139,9 @@ The first row that fits decides, so one proof never outweighs a foreign file bes
 | no folder, or an empty one | writes everything | nothing to do |
 
 - **Inside a folder that is ours**, both verbs also refuse, before they change anything, when
-  something other than a real directory stands where the skills go. Through a symlink there,
-  install would overwrite and uninstall delete files outside the folder.
+  something other than a real directory stands where the skills go, or other than a regular
+  file at a `SKILL.md`. Through a symlinked directory, install would overwrite and uninstall
+  delete files outside the folder; a symlinked file would itself be taken.
 - **What a refusal tells the user to move.** The refused file, while the other proof is still
   there. When none would be left, the whole folder, and out of the plugins directory, since
   install would refuse what remains and `agy` loads a renamed folder too.
@@ -196,6 +200,9 @@ in code: the handoff nudge, as for Copilot (`internal/hook/posttooluse.go`), and
 nudge, which every other flavor may run. A user who set `DIRECTOR_FLUSH_NUDGE_EVERY` for another
 harness would otherwise get Claude Code's envelope sent to `agy`.
 
+A relative `DIRECTOR_HUB` is taken from the payload's `cwd`, because the hook itself runs in the
+plugin's folder while the commands a session runs take the variable from the session's.
+
 ### 3. Delivering the ground truth
 
 One hook does it, `PreInvocation`, at the start of a conversation and again whenever the
@@ -220,6 +227,10 @@ a block or a `CHECKPOINT`. That record decides:
 | a block for another checkout: its marker differs from the one Director would write now | yes | `resume` |
 | a block, and from it on two neighbouring records are more than 4 hours apart (`render.IdleAfter`) | yes | `resume` |
 | any other block | no | |
+
+"Another checkout" means another repo key or workstream. Two clones that share both share one
+log and one default workstream, so the block for one says what the block for the other would,
+and a move between them sends none.
 
 **When a due block is sent.** At two moments, each with one retry:
 
@@ -263,7 +274,8 @@ content, budget and after-compaction steps as on Claude Code.
   that does not parse is skipped, except in the count after a `CHECKPOINT`, and for the 4-hour
   rule so is one without a valid `created_at`. There is no cap on the length of a line.
 - The read goes backwards in pieces and stops at the first record that settles the question.
-  From the third call of a turn on, that is the turn's own `USER_INPUT` at the latest. It
+  From the third call of a turn on, that is the turn's own `USER_INPUT` at the latest, or the
+  third response, after which no compaction could be answered any more. It
   never goes back more than 64 MB; if nothing was found by then, "neither exists" applies.
   Going through 32 MB, parsing included, took 0.2 to 0.25 s; the usual answer is in the last
   256 KB. The existing hooks take about 20 ms end to end.

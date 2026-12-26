@@ -182,8 +182,9 @@ func (r antigravityRecord) marker() (string, bool) {
 
 // lastDelivery reads the transcript at path backwards to the newest record that is
 // a block or a CHECKPOINT. marker is the one Director would write now. Past the
-// turn's opening calls only a compaction inside the turn matters, so the read then
-// ends at the turn's own USER_INPUT at the latest. On an error the result is the
+// turn's opening calls only a compaction inside the turn matters, and only while few
+// responses follow it, so the read then ends at the turn's own USER_INPUT at the
+// latest, and at once after more responses than that. On an error the result is the
 // zero delivery, which reads as "neither is there".
 //
 // What a rewind undid is not in the context any more, but agy leaves it in the
@@ -200,7 +201,7 @@ func lastDelivery(path, marker string, opening bool) (delivery, error) {
 			// It may have been a response, and counting it as none could leave the window
 			// after a compaction open for good.
 			d.responses++
-			return true
+			return opening || d.responses <= deliveryCalls
 		}
 		if n := rec.Step.n; n != nil {
 			if step != nil && *n >= *step {
@@ -220,6 +221,7 @@ func lastDelivery(path, marker string, opening bool) (delivery, error) {
 			return false
 		case "PLANNER_RESPONSE":
 			d.responses++
+			return opening || d.responses <= deliveryCalls
 		case "USER_INPUT":
 			return opening
 		default:

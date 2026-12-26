@@ -147,6 +147,7 @@ func InstallAntigravity(hooksPath string) error {
 	if err != nil {
 		return err
 	}
+	hooksDir = antigravityShimDir(hooksDir)
 	folder, err := readAntigravityFolder(hooksPath, hooksDir)
 	if err != nil {
 		return fmt.Errorf("install: refusing to write into %s: %w", filepath.Dir(hooksPath), err)
@@ -293,6 +294,7 @@ func InspectAntigravity(hooksPath, hooksDir string) AntigravityPlugin {
 	if filepath.Base(hooksPath) != antigravityHooksFile {
 		return p
 	}
+	hooksDir = antigravityShimDir(hooksDir)
 	p.inspectHooks(hooksPath, hooksDir)
 	p.inspectManifest()
 	return p
@@ -473,12 +475,32 @@ func antigravityOwnedEntry(e map[string]json.RawMessage, hooksDir string) bool {
 			return false
 		}
 	}
-	return copilotStringField(e, "type") == "command" && antigravityOwnedCommand(copilotStringField(e, "command"), hooksDir)
+	return copilotStringField(e, "type") == "command" && antigravityWrittenCommand(copilotStringField(e, "command"), hooksDir)
 }
 
-// antigravityOwnedCommand is copilotOwnedCommand for this target: our tag as its
-// own shell word, or one of our shim paths, plain or quoted.
-func antigravityOwnedCommand(command, hooksDir string) bool {
+// antigravityWrittenCommand reports whether command is, whole, one Director writes:
+// our tag and then one quoted path to one of our shims, in any directory, since an
+// earlier install may have used another. The same without the tag is ours too when
+// the path is under hooksDir, so that a reinstall can repair it. Anything around it
+// is the user's, and both verbs would lose it.
+func antigravityWrittenCommand(command, hooksDir string) bool {
+	word, tagged := strings.CutPrefix(command, antigravityAgentMarker+" ")
+	path := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(word, "'"), "'"), `'\''`, "'")
+	if shellquote.Single(path) != word && (tagged || path != word) {
+		return false
+	}
+	return slices.ContainsFunc(ExpectedShims(), func(shim string) bool {
+		if tagged {
+			return filepath.Base(path) == shim
+		}
+		return hooksDir != "" && path == commandFor(hooksDir, shim)
+	})
+}
+
+// antigravityLiveCommand reports whether command would run one of our shims: it
+// holds our tag as its own shell word, or one of our shim paths, plain or quoted. It
+// is the generous one of the two, for asking whether anything still needs the shims.
+func antigravityLiveCommand(command, hooksDir string) bool {
 	if slices.Contains(strings.Fields(command), antigravityAgentMarker) {
 		return true
 	}
@@ -496,11 +518,12 @@ func antigravityOwnedCommand(command, hooksDir string) bool {
 
 // antigravityHoldsCommand reports whether any object in the decoded tree holds a
 // Director command. It is the liveness walk, so it is as generous as it can be: a
-// command under a hook the user added, or with a field of theirs, still runs.
+// command under a hook the user added, or with something of theirs around it, still
+// runs.
 func antigravityHoldsCommand(node any, hooksDir string) bool {
 	switch v := node.(type) {
 	case map[string]any:
-		if antigravityOwnedCommand(stringAt(v, "command"), hooksDir) {
+		if antigravityLiveCommand(stringAt(v, "command"), hooksDir) {
 			return true
 		}
 		for _, child := range v {
@@ -730,7 +753,9 @@ func CheckAntigravitySkillPaths(dir string) error {
 		}
 	}
 	for _, s := range skills {
-		switch fi, err := os.Stat(s.Path); {
+		// Lstat: what a link at this path leads to is not Director's to judge, and both
+		// verbs would take the link.
+		switch fi, err := os.Lstat(s.Path); {
 		case err != nil && !event.PathTrulyAbsent(s.Path, err):
 			return fmt.Errorf("%s cannot be read (%w); move it aside first", s.Path, err)
 		case err == nil && !fi.Mode().IsRegular():
@@ -795,6 +820,19 @@ func removeEmptyDir(path string) error {
 		return nil
 	}
 	return removeFileIfThere(path)
+}
+
+// antigravityShimDir is hooksDir as the commands have to name it. agy runs a hook in
+// the plugin's folder, where a relative DIRECTOR_HOOKS_DIR would name nothing. ""
+// stays "", which stands for a directory that cannot be resolved.
+func antigravityShimDir(hooksDir string) string {
+	if hooksDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(hooksDir); err == nil {
+		return abs
+	}
+	return hooksDir
 }
 
 // antigravityCommandFor builds the command for one shim: the agent tag, then the

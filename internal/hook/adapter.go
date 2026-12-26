@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/colinsurprenant/director/internal/fleet"
 )
@@ -418,6 +419,16 @@ func Dispatch(event string, in io.Reader, out io.Writer, hub string) (code int) 
 	}
 
 	parsed, err := parseInput(in)
+	if hookAgentFromEnv() == flavorAntigravity && !filepath.IsAbs(hub) {
+		// agy runs a hook in the plugin's folder and names the session's directory in
+		// the payload. The commands a session runs take a relative DIRECTOR_HUB from
+		// there, so the hook has to as well, before anything is read or logged.
+		if parsed.CWD == "" {
+			fmt.Fprintf(os.Stderr, "director hook: the hub %q is relative and the payload names no directory to take it from, skipping\n", hub)
+			return 0
+		}
+		hub = filepath.Join(parsed.CWD, hub)
+	}
 	if err != nil {
 		// Malformed/empty stdin: log loudly, inject/return nothing, exit 0. A
 		// contract drift must degrade to a no-op, never to a blocked start.

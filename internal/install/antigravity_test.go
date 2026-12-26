@@ -195,7 +195,7 @@ func TestAntigravityCommandsRunThroughSh(t *testing.T) {
 					t.Errorf("sh -c %q: %q, %v", command, got, err)
 				}
 			}
-			if !antigravityOwnedCommand(shellquote.Single(filepath.Join(hooksDir, "stop.sh")), hooksDir) {
+			if !antigravityWrittenCommand(shellquote.Single(filepath.Join(hooksDir, "stop.sh")), hooksDir) {
 				t.Errorf("a quoted shim path without the tag is not recognized under %s", hooksDir)
 			}
 			if err := InstallAntigravity(hooksPath); err != nil {
@@ -302,6 +302,8 @@ func TestAntigravityOwnershipTable(t *testing.T) {
 			"hooks.json": edit(hooks, func(r map[string]any) { r["mine"] = map[string]any{"Stop": []any{own}} })}, refuse: content},
 		{name: "a command of the user's under our event", files: map[string]string{
 			"hooks.json": edit(hooks, func(r map[string]any) { director(r)["Stop"] = append(director(r)["Stop"].([]any), own) })}, refuse: content},
+		{name: "something of the user's after our command", files: map[string]string{
+			"hooks.json": edit(hooks, func(r map[string]any) { firstStop(r)["command"] = firstStop(r)["command"].(string) + " && notify" })}, refuse: content},
 		{name: "a field of the user's on our command", files: map[string]string{
 			"hooks.json": edit(hooks, func(r map[string]any) { firstStop(r)["cwd"] = "/tmp" })}, refuse: content},
 		{name: "an event Director does not write", files: map[string]string{
@@ -715,7 +717,7 @@ func TestAntigravityLeavesASymlinkedFolder(t *testing.T) {
 // delete them. Both refuse, and nothing changes on either side.
 func TestAntigravityNeverActsThroughALinkInside(t *testing.T) {
 	skipIfNoSymlinks(t)
-	for _, link := range []string{"skills", filepath.Join("skills", "handoff")} {
+	for _, link := range []string{"skills", filepath.Join("skills", "handoff"), filepath.Join("skills", "handoff", "SKILL.md")} {
 		for name, verb := range map[string]func(string) error{"install": InstallAntigravity, "uninstall": UninstallAntigravity} {
 			t.Run(name+" through "+filepath.ToSlash(link), func(t *testing.T) {
 				hooksPath, folder, _ := setupAntigravity(t)
@@ -727,12 +729,16 @@ func TestAntigravityNeverActsThroughALinkInside(t *testing.T) {
 				if err := os.RemoveAll(filepath.Join(folder, link)); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(mine, filepath.Join(folder, link)); err != nil {
+				target, refusal := mine, " is not a directory of the plugin's own"
+				if filepath.Base(link) == "SKILL.md" {
+					target, refusal = filepath.Join(mine, "SKILL.md"), " is not a regular file"
+				}
+				if err := os.Symlink(target, filepath.Join(folder, link)); err != nil {
 					t.Fatal(err)
 				}
 				inside, outside := pluginTree(t, folder), pluginTree(t, mine)
 				err := verb(hooksPath)
-				if err == nil || !strings.Contains(err.Error(), filepath.Join(folder, link)+" is not a directory of the plugin's own") {
+				if err == nil || !strings.Contains(err.Error(), filepath.Join(folder, link)+refusal) {
 					t.Errorf("err = %v, want the link named and refused", err)
 				}
 				if got := pluginTree(t, mine); !reflect.DeepEqual(got, outside) {
@@ -743,6 +749,73 @@ func TestAntigravityNeverActsThroughALinkInside(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAntigravityWrittenCommand: ownership takes the whole command, because both
+// verbs drop the whole command. Whatever a user put around ours is theirs.
+func TestAntigravityWrittenCommand(t *testing.T) {
+	const tag = antigravityAgentMarker
+	dir := filepath.Join(string(filepath.Separator)+"home", "o'brien", "hooks")
+	stop := shellquote.Single(filepath.Join(dir, "stop.sh"))
+	for command, want := range map[string]bool{
+		tag + " " + stop: true,
+		tag + " " + shellquote.Single(filepath.Join("elsewhere", "stop.sh")): true,
+		stop:                              true,
+		filepath.Join(dir, "stop.sh"):     true,
+		tag + " " + stop + " && notify":   false,
+		"nice " + tag + " " + stop:        false,
+		tag + " " + stop + " " + stop:     false,
+		stop + " | tee /tmp/log":          false,
+		filepath.Join(dir, "stop.sh.bak"): false,
+		tag + " " + shellquote.Single(filepath.Join(dir, "stop.sh.bak")): false,
+		tag + " " + shellquote.Single(filepath.Join(dir, "mine.sh")):     false,
+		tag + " " + filepath.Join(dir, "stop.sh"):                        false,
+		shellquote.Single(filepath.Join("elsewhere", "stop.sh")):         false,
+		tag:       false,
+		tag + " ": false,
+		"":        false,
+	} {
+		if got := antigravityWrittenCommand(command, dir); got != want {
+			t.Errorf("%q: written by Director = %v, want %v", command, got, want)
+		}
+	}
+	if !antigravityLiveCommand(tag+" "+stop+" && notify", dir) {
+		t.Error("the shims are still needed by a command with something added")
+	}
+}
+
+// TestAntigravityRelativeHooksDir: agy runs the commands in the plugin's folder, so
+// they have to name the shims by an absolute path.
+func TestAntigravityRelativeHooksDir(t *testing.T) {
+	hooksPath, _, _ := setupAntigravity(t)
+	t.Chdir(t.TempDir())
+	t.Setenv(hooksDirEnv, "hooks")
+	if err := InstallAntigravity(hooksPath); err != nil {
+		t.Fatal(err)
+	}
+	abs, err := filepath.Abs(filepath.Join("hooks", "preinvocation.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pathExists(abs) {
+		t.Errorf("no shim at %s", abs)
+	}
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := jsonText(t, antigravityAgentMarker+" "+shellquote.Single(abs)); !strings.Contains(string(data), want) {
+		t.Errorf("hooks.json does not run %s:\n%s", want, data)
+	}
+	if p := InspectAntigravity(hooksPath, "hooks"); len(p.Unwired) != 0 {
+		t.Errorf("doctor's reading, given the same variable, finds %v unwired", p.Unwired)
+	}
+	if err := UninstallAntigravity(hooksPath); err != nil {
+		t.Error(err)
+	}
+	if pathExists(abs) {
+		t.Error("uninstall left the shims")
 	}
 }
 
