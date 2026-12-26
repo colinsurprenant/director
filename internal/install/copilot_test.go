@@ -12,9 +12,9 @@ import (
 // copilot_test.go exercises the Copilot delivery target: the whole-file drop
 // (a complete hooks JSON, no merge machinery anywhere), the recognizer that
 // guards both the install overwrite and the uninstall removal, and the sparing
-// matrix around the artifacts Copilot SHARES — the shims (with Claude
-// Code and Codex), the agent skills (with Codex), and the bin symlink (with all
-// three others).
+// matrix around the artifacts Copilot SHARES — the shims (with Claude Code,
+// Codex and Antigravity), the agent skills (with Codex), and the bin symlink
+// (with all the others).
 
 // copilotForeignFile is a plausible user-owned ~/.copilot/hooks/director.json:
 // same filename, same schema, someone else's command. Nothing Director writes

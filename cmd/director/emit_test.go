@@ -1477,7 +1477,7 @@ func TestRunEmitNoteRefsClassifyLikeTheFold(t *testing.T) {
 // placeholders filled. If a later edit makes either shape something emit
 // refuses (the way a handoff in a note's --refs is), the close-out would break
 // for every harness at once, and only a model would notice. The embedded file
-// is read from its source path: it is the single source the four harness
+// is read from its source path: it is the single source the five harness
 // renderings copy. The without-conclude shape is the first with its
 // --conclude flag taken out ("the same note without --conclude" in the text).
 func TestCompleteCommandTemplateIsAcceptedByEmit(t *testing.T) {

@@ -891,7 +891,7 @@ func TestDoctorCopilotOnlyIsHealthy(t *testing.T) {
 // TestDoctorCopilotMissingShimFails: the hooks file naming a shim that isn't
 // there is the silent-no-op state doctor exists to surface — Copilot fires the
 // hook, the shim is gone, and nothing reports it. Unlike Codex, Copilot's entry
-// set covers all four shims, SessionEnd included.
+// set covers the same four shims as Claude Code's, SessionEnd included.
 func TestDoctorCopilotMissingShimFails(t *testing.T) {
 	in := installedFixture(t)
 	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(t.TempDir(), "skills"))
