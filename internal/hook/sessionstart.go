@@ -168,21 +168,28 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 		}
 	}
 
+	return injectGroundTruth(in, out, hub, EventSessionStart, ws, fmt.Sprintf("throwaway=%t", throwaway))
+}
+
+// injectGroundTruth builds the block for ws and writes it in the session's own
+// dialect. It is the one delivery path, shared by the two events that deliver:
+// SessionStart, and PreInvocation on Antigravity. in.Source says what the delivery
+// follows, event is the name its health lines carry, and note ends the line of a
+// delivery that worked. A block that cannot be built is logged and nothing is
+// written, so the session goes on without it.
+func injectGroundTruth(in Input, out io.Writer, hub, event string, ws identity.Workstream, note string) error {
 	// One resolution for both uses: the flavor picks the command namespace INSIDE
 	// the block and the wire shape the block travels in.
 	flavor := agentFlavor(in)
-	ctx, err := buildGroundTruth(hub, ws.RepoKey, ws.ID, in.SessionID, sessionUUID(in), flavor, in.Source == sourceCompact)
+	ctx, err := buildGroundTruth(in, hub, event, ws, flavor)
 	if err != nil {
-		logFailure(hub, EventSessionStart, in.SessionID, fmt.Sprintf("build ground truth: %v", err))
+		logFailure(hub, event, in.SessionID, fmt.Sprintf("build ground truth: %v", err))
 		return nil
 	}
-
 	if err := writeSessionStartContext(out, ctx, flavor); err != nil {
-		return fmt.Errorf("write session-start context: %w", err)
+		return fmt.Errorf("write ground truth: %w", err)
 	}
-
-	logSuccess(hub, EventSessionStart, in.SessionID,
-		fmt.Sprintf("injected ground truth for %s (source=%s, throwaway=%t)", ws.RepoKey, in.Source, throwaway))
+	logSuccess(hub, event, in.SessionID, fmt.Sprintf("injected ground truth for %s (source=%s, %s)", ws.RepoKey, in.Source, note))
 	return nil
 }
 
@@ -232,9 +239,10 @@ func refreshFleet(hub string, ws identity.Workstream, uuid, cwd string) error {
 // cap. The JSON envelope on the wire runs larger (escaping of <>, quotes, and
 // newlines); that layer is the harness's to strip and does not count.
 //
-// One budget serves all four delivery flavors: Claude Code's cap is the only
-// one MEASURED, so it sizes the constant; for codex/opencode/copilot (whose
-// inline caps are unknown and presumably different) the same figure stands in
+// One budget serves all five delivery flavors: Claude Code's cap is the only
+// one MEASURED, so it sizes the constant; for codex/opencode/copilot/antigravity
+// (whose inline caps are unknown and presumably different; Antigravity took a
+// 16,000-character injection whole) the same figure stands in
 // as the context-economy bound. A future measurement of another flavor's cap
 // belongs in this comment, not in a reflexive per-flavor split.
 const injectionBudgetUnits = 10_000
@@ -269,15 +277,15 @@ func utf16Units(s string) int {
 // Open-items and handoff positions are never dropped, and a shortened
 // open-item's full text is one `director show` away. Every rung is
 // deliberately NOT the render output: the divergence is announced in the
-// digest itself and health-logged. sessionID is only for health-logging a
-// concurrency-check failure (fail-open, never blocking the injection);
-// uuid is this session's fleet-row key, used to exclude its own row from the
+// digest itself and health-logged, under the name of the event that delivers it.
+// The session's fleet-row key (sessionUUID) keeps its own row out of the
 // concurrent-session count. flavor switches the protocol command names
-// to the starting agent's namespace (see commandNamesFor) and, on Codex, adds
-// the protocol's add-dir line (see protocolFor). compacted says the start follows a
-// compaction: a block still over budget after the ladder then gets
-// afterCompactionSteps.
-func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string, compacted bool) (string, error) {
+// to the starting agent's namespace (see commandNamesFor), adds the protocol's
+// add-dir line on Codex (see protocolFor) and the marker line on Antigravity (see
+// groundTruthMarker). When in.Source says the delivery follows a compaction, a
+// block still over budget after the ladder gets afterCompactionSteps.
+func buildGroundTruth(in Input, hub, hookEvent string, ws identity.Workstream, flavor string) (string, error) {
+	repoKey, workstreamID, compacted := ws.RepoKey, ws.ID, in.Source == sourceCompact
 	store := event.NewStore(hub, repoKey)
 	events, err := store.ReadAll()
 	if err != nil {
@@ -311,10 +319,11 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		// Truth.
 		siblings := 0
 		if uuids, err := fleet.LiveSessions(hub, workstreamID, time.Now().UTC(), render.IdleAfter); err != nil {
-			logFailure(hub, EventSessionStart, sessionID, fmt.Sprintf("concurrent-session check: %v", err))
+			logFailure(hub, hookEvent, in.SessionID, fmt.Sprintf("concurrent-session check: %v", err))
 		} else {
+			own := sessionUUID(in)
 			for _, u := range uuids {
-				if u != uuid {
+				if u != own {
 					siblings++
 				}
 			}
@@ -340,6 +349,11 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 	preamble := groundTruthPreamble
 	if proj.NewerSchema > 0 {
 		preamble = newerSchemaLead(proj.NewerSchema) + groundTruthDeliveryCheck
+	}
+	if flavor == flavorAntigravity {
+		// First of all, and inside the budget: it is how a later hook finds this
+		// block again.
+		preamble = groundTruthMarker(ws) + "\n" + preamble
 	}
 	// Read once: the block is assembled again on every rung, and an edit between two
 	// reads would leave the budget check and the health line describing another block.
@@ -463,7 +477,7 @@ func buildGroundTruth(hub, repoKey, workstreamID, sessionID, uuid, flavor string
 		} else {
 			detail += fmt.Sprintf("; groom the log (%s)", groom)
 		}
-		logFailure(hub, EventSessionStart, sessionID, detail)
+		logFailure(hub, hookEvent, in.SessionID, detail)
 	}
 
 	return ctx, nil
@@ -495,8 +509,14 @@ func isCodexTranscript(path string) bool {
 // writeSessionStartContext). The Copilot hooks file therefore states it
 // outright: every command string it registers is prefixed
 // DIRECTOR_HOOK_AGENT=copilot, which the shim's exec passes into this process
-// (see internal/install/copilot.go).
+// (see internal/install/copilot.go). The Antigravity plugin does the same, and
+// there the variable also says which payload to expect (parseInput).
 const hookAgentEnv = "DIRECTOR_HOOK_AGENT"
+
+// hookAgentFromEnv is what that channel says, "" when it says nothing.
+func hookAgentFromEnv() string {
+	return strings.TrimSpace(os.Getenv(hookAgentEnv))
+}
 
 // agentFlavor resolves which agent this hook is running under — the namespace
 // for the injected protocol block AND the output dialect. Priority: an
@@ -510,7 +530,7 @@ func agentFlavor(in Input) string {
 	if in.Agent != "" {
 		return in.Agent
 	}
-	if v := strings.TrimSpace(os.Getenv(hookAgentEnv)); v != "" {
+	if v := hookAgentFromEnv(); v != "" {
 		return v
 	}
 	if isCodexTranscript(in.TranscriptPath) {

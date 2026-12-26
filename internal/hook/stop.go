@@ -136,12 +136,15 @@ func handleStop(in Input, out io.Writer, hub string) error {
 	// on a transcript it was never validated against. Inertness by enforcement,
 	// not by assumption.
 	//
-	// Everything else in this handler still runs on Copilot, per-turn fleet
-	// archiving included.
+	// Antigravity is skipped for the same reason: its transcript is a format of its
+	// own too.
+	//
+	// Everything else in this handler still runs on both, per-turn fleet archiving
+	// included.
 	flavor := agentFlavor(in)
-	if flavor == "copilot" {
+	if flavor == "copilot" || flavor == flavorAntigravity {
 		markFleetDone(in, EventStop, hub)
-		logSuccess(hub, EventStop, in.SessionID, "copilot flavor — emit-guard skipped (it needs a Claude Code transcript)")
+		logSuccess(hub, EventStop, in.SessionID, flavor+" flavor — emit-guard skipped (it needs a Claude Code transcript)")
 		return nil
 	}
 

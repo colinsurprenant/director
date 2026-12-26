@@ -12,8 +12,8 @@ import (
 // fleet rows). Set it in the shell, job, or dispatched agent's env that should
 // stay out of Director.
 //
-// The switch covers all four harnesses (Claude Code, Codex, Copilot CLI,
-// OpenCode) because every one of them reaches Director through the one hidden
+// The switch covers all five harnesses (Claude Code, Codex, Copilot CLI,
+// OpenCode, Antigravity) because every one of them reaches Director through the one hidden
 // entry point, `director _hook <event>` (the bash shims and the OpenCode plugin
 // both spawn it), and Dispatch honors the switch before anything else. It is
 // scoped to hooks only: the CLI verbs (emit, resolve, render, ...) keep

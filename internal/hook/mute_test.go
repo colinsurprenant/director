@@ -762,7 +762,7 @@ func TestSubagentToolCallRecreatesTheParentRow(t *testing.T) {
 
 // TestSubagentRefreshNeedsAllThreeConditions pins the three conditions under
 // which a muted subagent PostToolUse refreshes the row, and that every other
-// case creates nothing: the flavor is claude or codex; session_id differs from
+// case creates nothing: the flavor is claude, codex or antigravity; session_id differs from
 // agent_id (a Copilot child carries one value in both); the print-mode pair is
 // not exported (muteReason answers subagent first, so it is checked on its own);
 // and a payload with no session_id is a throwaway that never gets a row.
@@ -776,10 +776,13 @@ func TestSubagentRefreshNeedsAllThreeConditions(t *testing.T) {
 		flavorEnv  string // DIRECTOR_HOOK_AGENT
 		agentField string // the payload's `agent` member, as the OpenCode plugin sets it
 		pair       bool
+		agyChild   string // sends Antigravity's payload instead, from this conversation
 		wantRow    bool
 	}{
 		{name: "claude", session: "s-A", extra: agent, wantRow: true},
 		{name: "codex", session: "s-A", extra: agent, transcript: parentRollout, wantRow: true},
+		{name: "antigravity", session: "s-A", flavorEnv: "antigravity", agyChild: "agent-7", wantRow: true},
+		{name: "print-mode pair on antigravity", session: "s-A", flavorEnv: "antigravity", agyChild: "agent-7", pair: true},
 		{name: "copilot flavor with distinct ids", session: "s-A", extra: agent, flavorEnv: "copilot"},
 		{name: "opencode flavor", session: "s-A", extra: agent, agentField: "opencode"},
 		{name: "session_id equals agent_id", session: "agent-7", extra: agent},
@@ -802,8 +805,12 @@ func TestSubagentRefreshNeedsAllThreeConditions(t *testing.T) {
 			if c.agentField != "" {
 				extra = append(extra, `"agent":`+jsonString(c.agentField))
 			}
+			payload := toolJSON(c.session, f.repo, c.transcript, extra...)
+			if c.agyChild != "" {
+				payload = agyPayload("PostToolUse", c.session, c.agyChild, f.repo, f.transcript, `"toolCall":{"name":"run_command"}`)
+			}
 			before := hubSnapshot(t, f.hub)
-			if out := f.run(t, EventPostToolUse, toolJSON(c.session, f.repo, c.transcript, extra...)); out != "" {
+			if out := f.run(t, EventPostToolUse, payload); out != "" {
 				t.Errorf("wrote %q", out)
 			}
 			if got := fleetRowExists(t, f.hub, f.wsID); got != c.wantRow {

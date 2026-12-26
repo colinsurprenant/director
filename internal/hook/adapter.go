@@ -5,9 +5,12 @@
 // That includes the other harnesses' dialects: Codex and the OpenCode plugin
 // speak the CC shapes verbatim, and Copilot differs in exactly one place (a flat
 // additionalContext instead of CC's hookSpecificOutput wrapper — see
-// copilotContextOutput), which is why the context writers take a flavor. The
-// handlers (sessionstart/posttooluse/stop/sessionend) work against the typed
-// Input/control helpers in this file and never touch raw JSON or os.Stdin.
+// copilotContextOutput), which is why the context writers take a flavor.
+// Antigravity differs in both directions: its payload has names of its own
+// (antigravityInput) and so has its answer (antigravityContextOutput). The
+// handlers (sessionstart/preinvocation/posttooluse/stop/sessionend) work against
+// the typed Input/control helpers in this file and never touch raw JSON or
+// os.Stdin.
 //
 // The cardinal rule (§13 t5, §5.4): a hook must NEVER block a session on
 // internal failure. Dispatch wraps every handler so a panic or an error is
@@ -115,6 +118,11 @@ type Input struct {
 	// deliberately unmodeled: a top-level session started with --agent carries it
 	// on every payload and is no subagent.
 	AgentID lenientString `json:"agent_id"`
+
+	// Invocation is which model call of the turn a PreInvocation precedes, from 0.
+	// Only Antigravity sends it (antigravityInput), and nil means it did not: that is
+	// never read as 0, see handlePreInvocation.
+	Invocation *int `json:"-"`
 }
 
 // subagent reports whether this hook fired inside a subagent: its payload
@@ -140,10 +148,73 @@ func (s *lenientString) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// flavorAntigravity is what the Antigravity plugin's hooks.json puts in
+// DIRECTOR_HOOK_AGENT, in front of every command it registers.
+const flavorAntigravity = "antigravity"
+
+// antigravityInput is Antigravity's hook payload, camelCase throughout, mapped
+// onto Input so that no handler learns a second set of names. The payload also
+// carries lastUserInput, what the user typed: it is left out on purpose, so
+// Director never decodes, logs or stores it.
+type antigravityInput struct {
+	ConversationID     lenientString `json:"conversationId"`
+	RootConversationID lenientString `json:"rootConversationId"`
+	TranscriptPath     string        `json:"transcriptPath"`
+	CWD                string        `json:"cwd"`
+	HookEventName      string        `json:"hookEventName"`
+	ContinuationActive bool          `json:"continuationActive"`
+	InvocationNum      lenientCount  `json:"invocationNum"`
+	ToolCall           struct {
+		Name string `json:"name"`
+	} `json:"toolCall"`
+}
+
+// input maps the payload. A subagent runs the hooks under its own conversationId
+// and its parent's rootConversationId, and in a top-level session the two are
+// equal, so the pair gives what session_id and agent_id give on Claude Code. A
+// payload with no root (agy before 1.5.22) reads as a top-level session.
+func (p antigravityInput) input() Input {
+	in := Input{
+		SessionID:      string(p.RootConversationID),
+		TranscriptPath: p.TranscriptPath,
+		CWD:            p.CWD,
+		HookEventName:  p.HookEventName,
+		StopHookActive: p.ContinuationActive,
+		ToolName:       p.ToolCall.Name,
+		Agent:          flavorAntigravity,
+		Invocation:     p.InvocationNum.n,
+	}
+	switch p.RootConversationID {
+	case "":
+		in.SessionID = string(p.ConversationID)
+	case p.ConversationID:
+	default:
+		in.AgentID = p.ConversationID
+	}
+	return in
+}
+
+// lenientCount decodes a JSON integer from 0 up and reads anything else as
+// absent (n stays nil) with no error, for the reason lenientString gives.
+type lenientCount struct{ n *int }
+
+func (c *lenientCount) UnmarshalJSON(b []byte) error {
+	var v *int
+	if err := json.Unmarshal(b, &v); err != nil || v == nil || *v < 0 {
+		v = nil
+	}
+	c.n = v
+	return nil
+}
+
 // parseInput decodes CC's stdin JSON into an Input. A malformed or empty body is
 // a real, expected failure mode (a contract drift, a truncated pipe) — it is
 // surfaced as an error so the fail-safe boundary logs it, NOT silently treated as
 // an empty Input that would then take a wrong branch.
+//
+// Which names to expect is known before the parse, from the environment: a
+// payload in the other dialect would decode without an error into an Input that
+// is empty but for its cwd.
 func parseInput(r io.Reader) (Input, error) {
 	// Read at most the cap + 1 byte: enough to detect an over-cap payload without
 	// pulling an unbounded blob into memory.
@@ -156,6 +227,13 @@ func parseInput(r io.Reader) (Input, error) {
 	}
 	if len(data) > maxHookStdinBytes {
 		return Input{}, fmt.Errorf("hook: payload exceeds the %d-byte cap", maxHookStdinBytes)
+	}
+	if hookAgentFromEnv() == flavorAntigravity {
+		var p antigravityInput
+		if err := json.Unmarshal(data, &p); err != nil {
+			return Input{}, fmt.Errorf("hook: parse stdin JSON (antigravity): %w", err)
+		}
+		return p.input(), nil
 	}
 	var in Input
 	if err := json.Unmarshal(data, &in); err != nil {
@@ -190,10 +268,25 @@ type copilotContextOutput struct {
 	AdditionalContext string `json:"additionalContext"`
 }
 
-// writeSessionStartContext writes the SessionStart control JSON that injects ctx
-// as the session's authoritative current state. An empty ctx writes nothing
+// antigravityContextOutput is what Antigravity takes from a PreInvocation hook: a
+// list of steps to put in front of the model call. The shape is exact, since agy
+// discards an answer that has an unknown key and says nothing about it (verified
+// live on agy 1.6.4, where the CC envelope injects nothing).
+type antigravityContextOutput struct {
+	InjectSteps []antigravityStep `json:"injectSteps"`
+}
+
+type antigravityStep struct {
+	SystemMessage struct {
+		SystemMessage string `json:"systemMessage"`
+	} `json:"systemMessage"`
+}
+
+// writeSessionStartContext writes the control JSON that injects ctx as the
+// session's authoritative current state. An empty ctx writes nothing
 // (some sessions have no Ground Truth to inject), keeping the output minimal.
-// flavor selects the wire dialect: "copilot" gets the flat shape, every other
+// flavor selects the wire dialect: "copilot" gets the flat shape, "antigravity"
+// an injected step (from PreInvocation, its only delivery event), and every other
 // agent the CC control envelope (Codex and the OpenCode plugin both consume the
 // CC one).
 func writeSessionStartContext(out io.Writer, ctx, flavor string) error {
@@ -202,6 +295,11 @@ func writeSessionStartContext(out io.Writer, ctx, flavor string) error {
 	}
 	if flavor == "copilot" {
 		return writeJSON(out, copilotContextOutput{AdditionalContext: ctx})
+	}
+	if flavor == flavorAntigravity {
+		var step antigravityStep
+		step.SystemMessage.SystemMessage = ctx
+		return writeJSON(out, antigravityContextOutput{InjectSteps: []antigravityStep{step}})
 	}
 	var o sessionStartOutput
 	o.HookSpecificOutput.HookEventName = "SessionStart"
@@ -223,7 +321,8 @@ type postToolUseOutput struct {
 // An empty ctx writes nothing — the common case, since the nudge is gated to fire
 // rarely (see posttooluse.go). flavor selects the dialect on the same rule as
 // writeSessionStartContext: Copilot reads the flat shape here too, everyone else
-// the CC envelope.
+// the CC envelope. It has no Antigravity form, because a PostToolUse hook cannot
+// add context there: handlePostToolUse returns before either nudge.
 func writePostToolUseContext(out io.Writer, ctx, flavor string) error {
 	if ctx == "" {
 		return nil
@@ -283,8 +382,9 @@ type handler func(in Input, out io.Writer, hub string) error
 // path that blocks is the Stop emit-guard, which writes its block from inside the
 // handler before returning nil. When DIRECTOR_DISABLE is truthy it does none of
 // that: it returns 0 at once and writes nothing anywhere. A muted event (see
-// muteReason) returns 0 before its handler runs; only a muted SessionStart
-// leaves a health line. The one thing a muted event still does is a subagent's
+// muteReason) returns 0 before its handler runs; only a muted SessionStart, and on
+// Antigravity the first PreInvocation of a muted turn, leaves a health line. The
+// one thing a muted event still does is a subagent's
 // PostToolUse refreshing its parent's fleet row (subagentRefreshesRow), with no
 // output, no nudge, no counter and no health line.
 //
@@ -335,11 +435,11 @@ func Dispatch(event string, in io.Reader, out io.Writer, hub string) (code int) 
 
 	// The mutes run once, here, before any handler: a muted event reaches no
 	// counter, nudge marker or guard, and no fleet row except in the one case
-	// below. Only a SessionStart leaves a trace, so a mute that should not have
-	// happened can be found.
+	// below. Only a start leaves a trace, so a mute that should not have happened
+	// can be found: a SessionStart, or a turn's first call where that is the event.
 	if reason := muteReason(parsed); reason != "" {
 		switch {
-		case event == EventSessionStart:
+		case event == EventSessionStart, event == EventPreInvocation && parsed.firstCall():
 			logSuccess(hub, event, parsed.SessionID, MutedPrefix+reason)
 		case event == EventPostToolUse && reason == muteSubagent && subagentRefreshesRow(parsed):
 			// A subagent's tool call refreshes a row under its parent's session id on
@@ -406,14 +506,14 @@ func inClaudePrintEnv() bool {
 }
 
 // subagentRefreshesRow reports whether a PostToolUse muted as a subagent still
-// refreshes the fleet row of the session it carries. On Claude Code and Codex a
-// subagent's payload holds its parent's session_id beside its own agent_id, and
+// refreshes the fleet row of the session it carries. On Claude Code, Codex and
+// Antigravity a subagent's payload holds its parent's id beside its own, and
 // every Stop archives the parent's row, so without this the row would be missing
 // while a subagent edits the tree (a turn that begins by dispatching one, a
 // background one that outlives its parent's turn) and a session opening the same
 // checkout would get no "Other sessions" note. All three must hold:
-//  1. the flavor is claude or codex, the two harnesses that carry the parent's
-//     id (an OpenCode child never reaches a hook; Copilot's does not);
+//  1. the flavor is claude, codex or antigravity, the harnesses that carry the
+//     parent's id (an OpenCode child never reaches a hook; Copilot's does not);
 //  2. session_id differs from agent_id: a Copilot child carries one value in
 //     both, and its row would be a phantom;
 //  3. the print-mode pair is not exported: muteReason answers subagent before it
@@ -426,7 +526,9 @@ func inClaudePrintEnv() bool {
 // can keep the parent counted that long unless the parent's next Stop or
 // SessionEnd archives it.
 func subagentRefreshesRow(in Input) bool {
-	if f := agentFlavor(in); f != "claude" && f != "codex" {
+	switch agentFlavor(in) {
+	case "claude", "codex", flavorAntigravity:
+	default:
 		return false
 	}
 	if in.SessionID == string(in.AgentID) {
@@ -441,6 +543,8 @@ func route(event string) (handler, bool) {
 	switch event {
 	case EventSessionStart:
 		return handleSessionStart, true
+	case EventPreInvocation:
+		return handlePreInvocation, true
 	case EventPostToolUse:
 		return handlePostToolUse, true
 	case EventStop:
