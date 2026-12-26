@@ -58,7 +58,17 @@ plugin folder that belongs to Director:
 ~/.gemini/config/plugins/director/
 ├── hooks.json
 ├── skills/{adopt,complete,handoff}/SKILL.md
-└── plugin.json    {"name": "director", "repository": "https://github.com/colinsurprenant/director"}
+└── plugin.json
+```
+
+The whole `plugin.json`. All three fields are ones `agy` accepts:
+
+```json
+{
+  "name": "director",
+  "description": "Managed by director install --antigravity, do not edit",
+  "repository": "https://github.com/colinsurprenant/director"
+}
 ```
 
 The whole `hooks.json`. `PostToolUse` is grouped under a matcher and the other two events
@@ -96,21 +106,29 @@ are not, as `agy` requires:
   `ShellSingleQuote`, because `agy` runs the command through `sh -c`. That function moves
   from `internal/hook/sessionstart.go:128` to a leaf package: `internal/hook`'s tests import
   `internal/install`, so an import the other way would be a cycle.
-- **Path override.** The target is the `hooks.json`; `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` moves
-  it, and the other files are its siblings.
+- **Path override.** The target is the `hooks.json`; `DIRECTOR_ANTIGRAVITY_HOOKS_PATH` or
+  `--settings` moves it, and the other files are its siblings. `agy` looks for plugins only in
+  its own folders and in those a `plugins.json` lists, so a plugin written anywhere else does
+  not load. The override is for tests and for people who register the folder themselves. For
+  any path but the default, `install` says so. Doctor looks at the default path or the
+  variable's, never at one given with `--settings`, as for Copilot
+  (`internal/install/copilot.go:276`); for the variable's, its row warns that it cannot tell
+  whether `agy` loads the plugin.
 
 **Ownership.** Two files can prove that the folder is ours:
 
 - `hooks.json`, when it holds at least one Director command and nothing Director does not
   write, the rule Copilot's file follows (`copilotManaged`, `internal/install/copilot.go:403`).
   An empty `{}` proves nothing.
-- `plugin.json`, when it is what Director writes. The repository address, a field `agy`
-  documents, is what tells it from somebody else's plugin called `director`.
+- `plugin.json`, when its `description` is the one above and it holds no other fields than
+  Director writes. The description is the marker, as `_managedBy` is in the OpenCode plugin
+  (`internal/install/opencode.go:51`). A name and a repository address alone prove nothing:
+  another plugin can carry both.
 
 The user's switches, `"enabled"` on the hook and `"disabled"` in `plugin.json`, do not make a
 file foreign, whichever value they have, and a reinstall keeps them.
 
-The first row that fits decides:
+The first row that fits decides, so one proof never outweighs a foreign file beside it:
 
 | Found | Install | Uninstall |
 |---|---|---|
@@ -237,11 +255,15 @@ content, budget and after-compaction steps as on Claude Code.
   From the third call of a turn on, that is the turn's own `USER_INPUT` at the latest. It
   never goes back more than 64 MB; if nothing was found by then, "neither exists" applies.
   Reading 32 MB took about 12 ms, and the existing hooks take about 20 ms end to end.
-- A transcript that is missing or unreadable counts as "neither exists".
+- A transcript that is missing or unreadable counts as "neither exists": as long as the
+  payload has `invocationNum`, the block is sent at the start of each turn.
 - If a release drops `invocationNum`, a call counts as a turn's first only when the transcript
   can be read and nothing but `SYSTEM_MESSAGE` records follow its newest `USER_INPUT`. Any
   other call counts as past the second. That costs the retry at the start of a turn, and it
-  keeps the bound even if the transcript is unreadable or `PLANNER_RESPONSE` is renamed too.
+  keeps the bound even if `PLANNER_RESPONSE` is renamed too. If the transcript cannot be read
+  either, no call can be told from another, and nothing is sent until it can: a session
+  without the block is a smaller fault than the block before every model call. Each of these
+  calls writes a health line, since nothing else would show it.
 - Outside a git repo there is nothing to send, which is logged at the first call of a turn
   only. A git repo with no Director project does get a block, as on every harness: the
   preamble, an empty charter and an empty digest.
@@ -360,12 +382,15 @@ is reported broken.
 - **Install:** every row of the ownership table; a stop after each file and inside each write,
   in both directions, on a fresh folder and on a live older install; uninstall, reinstall and
   a second uninstall with a user's own file in the folder; each switch in both positions, kept
-  by a reinstall; a temp file in somebody else's folder left alone; a pipe in place of each
+  by a reinstall; a temp file in somebody else's folder left alone; a
+  foreign plugin with our name and repository address, and one of our two files beside a
+  foreign other, both refused; a pipe in place of each
   file, also for doctor and for another harness's uninstall; a byte-identical re-run; a path
   with a space and one with an apostrophe; and the sparing matrix in both directions.
 - **Doctor:** a machine with only Antigravity is healthy. One case per failure and per
   warning above, plus: `plugin.json` and `config.json` disagreeing in both directions, a
-  broken `config.json`, one of our two files broken while the other is fine, a user's own hook
+  broken `config.json`, a path that is not the default, one of our two files broken while the
+  other is fine, a user's own hook
   in our `hooks.json`, and somebody else's plugin called `director`, which gets no row.
 - **Existing lists of harnesses in tests** gain a fifth entry: `handoffHarnesses`,
   `eachCompleteCopy`, `TestSubagentRefreshNeedsAllThreeConditions` and the Stop-skip test.
