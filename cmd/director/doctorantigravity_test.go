@@ -624,3 +624,84 @@ func TestDoctorMutesCountsAntigravityTurns(t *testing.T) {
 		t.Errorf("mutes = %+v ok=%v, want %q", c, ok, want)
 	}
 }
+
+// TestDoctorAntigravityOldDirector: a director older than the first release that
+// knows agy's hooks answers them with nothing, so doctor names every one it finds,
+// and only where the plugin is wired.
+func TestDoctorAntigravityOldDirector(t *testing.T) {
+	rows := func(t *testing.T, in doctorInputs, version string) []check {
+		t.Helper()
+		dir, path := fakeBinary(t)
+		in.pathDirs, in.binPath = []string{dir}, ""
+		return titled(diagnose(in.withVersions(map[string]string{path: version})).checks, binariesCheckTitle)
+	}
+	for version, old := range map[string]bool{
+		"director v1.24.0\n":      true,
+		"director v1.26.0\n":      true,
+		"director v1.27.0-rc.1\n": false,
+		"director v1.27.0\n":      false,
+		"director v2.0.0\n":       false,
+	} {
+		t.Run(strings.TrimSpace(version), func(t *testing.T) {
+			got := rows(t, antigravityOnly(t), version)
+			if !old {
+				if len(got) != 0 {
+					t.Errorf("rows = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].level != levelWarn || !strings.Contains(got[0].detail, "older than v1.27.0") || !strings.Contains(got[0].detail, "Antigravity CLI") {
+				t.Errorf("rows = %+v, want one warning that names v1.27.0 and Antigravity CLI", got)
+			}
+		})
+	}
+
+	t.Run("every old one, by its path", func(t *testing.T) {
+		in := antigravityOnly(t)
+		currentDir, current := fakeBinary(t)
+		oldDir, old := fakeBinary(t)
+		_, fallback := fakeBinary(t)
+		in.pathDirs, in.binPath = []string{currentDir, oldDir}, fallback
+		got := titled(diagnose(in.withVersions(map[string]string{
+			current: "director v1.27.0\n", old: "director v1.26.0\n", fallback: "director v1.25.0\n",
+		})).checks, binariesCheckTitle)
+		if len(got) != 2 || !strings.HasPrefix(got[0].detail, old+" is v1.26.0") || !strings.HasPrefix(got[1].detail, fallback+" is v1.25.0") {
+			t.Errorf("rows = %+v, want one for %s and one for %s", got, old, fallback)
+		}
+	})
+
+	for name, unwire := range map[string]func(t *testing.T, in doctorInputs){
+		"not wired": func(t *testing.T, in doctorInputs) {
+			if err := install.UninstallAntigravity(in.antigravityHooks); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a hooks.json that is not ours": func(t *testing.T, in doctorInputs) {
+			put(t, in.antigravityHooks, usersHooksJSON)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := antigravityOnly(t)
+			unwire(t, in)
+			if got := rows(t, in, "director v1.26.0\n"); len(got) != 0 {
+				t.Errorf("rows = %+v, want none: v1.26.0 serves the other agents", got)
+			}
+		})
+	}
+
+	t.Run("older than schema 2 as well", func(t *testing.T) {
+		got := rows(t, antigravityOnly(t), "director v1.23.0\n")
+		if len(got) != 1 || got[0].level != levelWarn || !strings.Contains(got[0].detail, "older than "+firstSchemaV2Release) {
+			t.Errorf("rows = %+v, want the schema warning alone: its remedy covers both", got)
+		}
+	})
+
+	for _, version := range []string{"director dev\n", "director v1.26.0+dirty\n"} {
+		t.Run("a build with no number to judge, "+strings.TrimSpace(version), func(t *testing.T) {
+			got := rows(t, antigravityOnly(t), version)
+			if len(got) != 1 || !strings.Contains(got[0].detail, "compatibility unverified") {
+				t.Errorf("rows = %+v, want the unverified row alone", got)
+			}
+		})
+	}
+}

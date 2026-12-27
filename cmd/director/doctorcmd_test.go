@@ -1369,8 +1369,8 @@ func isolateDoctorHome(t *testing.T, root string) {
 // lookup, the OpenCode version probe, the Codex execpolicy runner) the way
 // installGOOS is swapped, and restores them when the test ends. The stubs execute
 // nothing and do not read PATH: the version probe records the paths it was asked
-// about and answers with the first release that reads schema 2 (no finding), and
-// the others report "not found" or "unavailable".
+// about and answers with a release no check calls too old (no finding), and the
+// others report "not found" or "unavailable".
 func stubDoctorProbes(t *testing.T) *[]string {
 	t.Helper()
 	origVersion, origPath, origLook := doctorDirectorVersion, doctorPathDirs, doctorLookDirector
@@ -1382,7 +1382,7 @@ func stubDoctorProbes(t *testing.T) *[]string {
 	probed := new([]string)
 	doctorDirectorVersion = func(path string) string {
 		*probed = append(*probed, path)
-		return "director " + firstSchemaV2Release + "\n"
+		return "director " + firstAntigravityRelease + "\n"
 	}
 	doctorPathDirs = func() []string { return nil }
 	doctorLookDirector = func() (string, bool) { return "", false }

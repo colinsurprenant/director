@@ -24,13 +24,13 @@ import (
 
 // doctorchecks.go holds the doctor checks that look at the hub's logs, the
 // installed copies and the hook health log, rather than at how the hooks are
-// wired: which director binaries can misread schema-2 events (binaries), schema-1
-// writes that arrived after a project's first schema-2 event (late schema-1
-// writes), installed command, skill, plugin and shim copies that differ from what
-// this binary installs (copies), logs holding events from a newer director (newer
-// schema), and the session starts and Antigravity turns Director stayed out of
-// (mutes). Each returns
-// nothing when there is nothing to say, except mutes, which is informational.
+// wired: which director binaries can misread schema-2 events or are too old for the
+// Antigravity hooks (binaries), schema-1 writes that arrived after a project's
+// first schema-2 event (late schema-1 writes), installed command, skill, plugin and
+// shim copies that differ from what this binary installs (copies), logs holding
+// events from a newer director (newer schema), and the session starts and
+// Antigravity turns Director stayed out of (mutes). Each returns nothing when there
+// is nothing to say, except mutes, which is informational.
 //
 // How these checks read, which holds for every file they open: the path is
 // statted first and anything that is not a regular file (a FIFO, whose open would
@@ -46,6 +46,11 @@ import (
 // older than this misreads one: it folds a root handoff as retiring everything
 // older, and a conclusion as retiring only up to the mark.
 const firstSchemaV2Release = "v1.24.0"
+
+// firstAntigravityRelease is the first release that knows the hooks of the
+// Antigravity plugin. An older binary they reach logs an unknown event and sends
+// nothing.
+const firstAntigravityRelease = "v1.27.0"
 
 // reinstallRemedy is the remedy every doctor line uses when a re-install repairs
 // what it found. It does not say a bare --all: that wires all five harnesses, so
@@ -593,15 +598,20 @@ func (in doctorInputs) expandTilde(entry string) (string, bool) {
 // older than firstSchemaV2Release (a failure when the hub already holds a
 // schema-2 event, or when the scan of the logs was incomplete and so may have
 // missed one: hubScanIncomplete; a warning only when every log was read and none
-// holds one). Nothing is reported for a release at or past firstSchemaV2Release. A candidate reached through doctor's working directory is
-// never run: the directory may be an untrusted checkout, and the file its relative
-// PATH entry names is the checkout's own. It is a warning that says so. A nil
-// probe skips the check.
+// holds one). Where the Antigravity plugin is wired, a release older than
+// firstAntigravityRelease is a warning too, whichever candidate it is: agy may run
+// its hooks in another environment than doctor's, so which one they reach is not
+// known here. Nothing is reported for any other release. A candidate reached
+// through doctor's working directory is never run: the directory may be an
+// untrusted checkout, and the file its relative PATH entry names is the checkout's
+// own. It is a warning that says so. A nil probe skips the check.
 func binariesChecks(in doctorInputs, hubHasV2, scanIncomplete bool) []check {
 	if in.directorVersion == nil {
 		return nil
 	}
 	first, firstNums, _ := parseDirectorVersion("director " + firstSchemaV2Release)
+	firstAgy, firstAgyNums, _ := parseDirectorVersion("director " + firstAntigravityRelease)
+	agyWired := in.antigravityHooks != "" && install.InspectAntigravity(in.antigravityHooks, in.hooksDir).Wired
 	var out []check
 	for _, c := range binaryCandidates(in) {
 		if c.via != "" {
@@ -626,6 +636,9 @@ func binariesChecks(in doctorInputs, hubHasV2, scanIncomplete bool) []check {
 		case versionLess(nums, firstNums):
 			level = levelWarn
 			msg = fmt.Sprintf("%s is %s, older than %s, and it will misread schema-2 events once they are written; upgrade it", c.path, version, first)
+		case agyWired && versionLess(nums, firstAgyNums):
+			level = levelWarn
+			msg = fmt.Sprintf("%s is %s, older than %s, the first release that knows the Antigravity CLI hooks: an agy session whose hooks reach it gets no ground truth; upgrade or remove it", c.path, version, firstAgy)
 		default:
 			continue
 		}
