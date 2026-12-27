@@ -27,8 +27,9 @@ curl -fsSL https://raw.githubusercontent.com/colinsurprenant/director/main/insta
 
 One command downloads the right prebuilt binary for your platform (checksum-verified), installs it to
 `~/.local/bin`, and runs `director install` to wire Claude Code (wire Codex instead with
-`… | sh -s -- --codex`, OpenCode with `--opencode`, GitHub Copilot CLI with `--copilot`, all four with
-`--all`; wire flags combine, and `… | sh -s -- --no-wire` installs the binary only).
+`… | sh -s -- --codex`, OpenCode with `--opencode`, GitHub Copilot CLI with `--copilot`, Google
+Antigravity CLI with `--antigravity`, all five with `--all`; wire flags combine, and
+`… | sh -s -- --no-wire` installs the binary only).
 **Already ran it?** The binary is in place: run `director doctor` to confirm the wiring, then skip
 to section 2.
 
@@ -94,7 +95,7 @@ director install
 
 Bare `install` wires Claude Code. The target flags mirror the one-liner's wire flags and combine:
 `--codex`, `--opencode`, `--copilot`, `--antigravity`, `--claude` name targets (`--codex --opencode` wires
-exactly those two), and `--all` wires all five in one run. The one-liner has no `--antigravity` flag yet.
+exactly those two), and `--all` wires all five in one run.
 
 ```text
 installed Director hooks into /Users/you/.claude/settings.json (set DIRECTOR_SETTINGS_PATH to override)
@@ -329,7 +330,7 @@ Copilot-specific notes:
   inert on Copilot CLI, whose transcript is a different format. The rest runs as on Claude Code:
   session-start injection, the `PostToolUse` heartbeat, end-of-turn bookkeeping, and the `SessionEnd`
   row reaper, so a session that exits archives its row instead of aging out by TTL (Director has no such
-  hook on Codex and OpenCode). The remaining liveness details are in
+  hook on Codex, OpenCode and Antigravity CLI). The remaining liveness details are in
   [architecture section 6](architecture/06-runtime-view.md#how-liveness-differs-between-harnesses).
 - The hooks resolve the `director` binary exactly as the Claude Code path does: `DIRECTOR_BIN`, then
   `PATH`, then the symlink `install` drops at `<hooks dir>/../bin/director`.
