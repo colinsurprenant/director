@@ -67,7 +67,7 @@ Install is one line (macOS / Linux / WSL); it wires Claude Code:
 curl -fsSL https://raw.githubusercontent.com/colinsurprenant/director/main/install.sh | sh
 ```
 
-Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, GitHub Copilot CLI with `--copilot`, all four with `--all` (flags combine; see [Install](#install)).
+Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, GitHub Copilot CLI with `--copilot`, Google Antigravity CLI with `--antigravity`, all five with `--all` (flags combine; see [Install](#install)).
 
 > **Scope:** single-machine for now, single-human by design; multi-machine sync is on the roadmap (see [Status & scope](#status--scope)).
 >
@@ -119,7 +119,7 @@ One command downloads the right prebuilt binary for your platform (checksum-veri
 curl -fsSL https://raw.githubusercontent.com/colinsurprenant/director/main/install.sh | sh
 ```
 
-Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, GitHub Copilot CLI with `--copilot`, all four agents with `--all` (wire flags combine: `--codex --opencode` wires exactly those two); install the binary only with `… | sh -s -- --no-wire`.
+Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, GitHub Copilot CLI with `--copilot`, Google Antigravity CLI with `--antigravity`, all five agents with `--all` (wire flags combine: `--codex --opencode` wires exactly those two); install the binary only with `… | sh -s -- --no-wire`.
 
 > **On Windows?** Run the one-liner inside [WSL](https://learn.microsoft.com/windows/wsl/) with the Linux binary: everything works there, hooks included. Native Windows is CLI-only for now: the binary is built and CI-tested, and every manual verb (`emit`, `render`, `brief`, `show`, `resolve`, …) works from PowerShell, but the hook shims are bash, so the ambient layer (session-start injection, heartbeats, boundary nudges) is not yet wired natively.
 
@@ -132,7 +132,7 @@ go build -o bin/director ./cmd/director
 sudo install bin/director /usr/local/bin/director   # or copy it anywhere on PATH
 ```
 
-Then wire it into your agent. The one-liner already wired Claude Code; the sections below spell out what that does, and how to add Codex, OpenCode, Copilot CLI, and Antigravity CLI. The target flags combine, and naming any of them replaces the Claude Code default: `director install --claude --codex` wires exactly those two, and `director install --all` wires all five in one go. When you **upgrade**, re-run `director install` with every target you wired: it refreshes the hook shims, the boundary commands and the OpenCode plugin, which a release may have changed. The bare one-liner does that for Claude Code only; it takes the same flags for the others (`... | sh -s -- --claude --codex`), except Antigravity CLI, which it has no flag for yet. Upgrading across v1.24.0 takes more than that (what to do before, and what a rollback costs): see [Upgrading to v1.24.0](#upgrading-to-v1240).
+Then wire it into your agent. The one-liner already wired Claude Code; the sections below spell out what that does, and how to add Codex, OpenCode, Copilot CLI, and Antigravity CLI. The target flags combine, and naming any of them replaces the Claude Code default: `director install --claude --codex` wires exactly those two, and `director install --all` wires all five in one go. When you **upgrade**, re-run `director install` with every target you wired: it refreshes the hook shims, the boundary commands and the OpenCode plugin, which a release may have changed. The bare one-liner does that for Claude Code only; it takes the same flags for the others (`... | sh -s -- --claude --codex`). Upgrading across v1.24.0 takes more than that (what to do before, and what a rollback costs): see [Upgrading to v1.24.0](#upgrading-to-v1240).
 
 ### Wire into Claude Code
 
@@ -220,7 +220,7 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 
 ## Upgrading to v1.27.0
 
-**If you use `--all` with `director install` or `uninstall`,** read step 3 before you run it, here or in a section below: it now covers a fifth agent.
+**If you use `--all`, with `director install`, `director uninstall` or the one-line installer,** read step 3 before you run it, here or in a section below: it now covers a fifth agent.
 
 **Coming from a release before v1.24.0,** all of [Upgrading to v1.24.0](#upgrading-to-v1240) applies to you. Start with what it asks for **before** you upgrade: once the new binary has written an event, it is too late for the copy that makes a rollback exact.
 
@@ -230,9 +230,9 @@ From v1.26.0, replacing the binary is the whole upgrade, unless you want Antigra
 
 1. **Upgrade every `director` binary** a hook or shell can reach. Do this before you wire Antigravity CLI: its hooks use an event that v1.26.0 does not know. When they reach an older `director`, the session gets no ground truth, and no `doctor` reports it: that of v1.27.0 says the hooks are wired, an older one does not mention them.
 2. **To add Antigravity CLI,** run `director install --antigravity`: see [Wire into Google Antigravity CLI](#wire-into-google-antigravity-cli). Then check it in `agy` itself: a new conversation in an adopted repo opens with the `▸ Director:` line.
-3. **Check where you use `director install --all`.** It now wires five agents, so it also creates `~/.gemini/config/plugins/director/`, even on a machine without `agy`. If a folder of that name is already there and is not Director's, `install` leaves it alone, wires the other four and exits 1. `director uninstall --all` covers the same five, and also exits 1 over such a folder once the other four are removed. To leave Antigravity CLI out, name the targets you want instead.
+3. **Check where you use `director install --all`,** or `--all` with the one-line installer. It now wires five agents, so it also creates `~/.gemini/config/plugins/director/`, even on a machine without `agy`. If a folder of that name is already there and is not Director's, `install` leaves it alone, wires the other four and exits 1. `director uninstall --all` covers the same five, and also exits 1 over such a folder once the other four are removed. To leave Antigravity CLI out, name the targets you want instead.
 
-**To go back to v1.26.0 or older,** first run `director uninstall --antigravity` with v1.27.0 if you wired Antigravity CLI (`--all` does). For v1.26.0, reinstall the old binary and you are done: the other four agents need nothing. For an older release, go on with the way back in the sections below, and undo in your own scripts what step 4 of [Upgrading to v1.26.0](#upgrading-to-v1260) had you change: v1.25.0 refuses a `resolve` with a reason. No older release can remove that plugin: v1.26.0 does not know the flag, its `uninstall --all` deletes two of the three scripts the plugin calls and leaves the plugin itself, and its `doctor` does not mention it. If an old binary is already back, delete `~/.gemini/config/plugins/director/` by hand, after moving out anything you added to it.
+**To go back to v1.26.0 or older,** first run `director uninstall --antigravity` with v1.27.0 if you wired Antigravity CLI (`--all` does). For v1.26.0, reinstall the old binary and you are done: the other four agents need nothing. (With the one-line installer, pass `--version v1.26.0 --no-wire`: without `--no-wire` it wires Claude Code, and its `--all` includes a fifth agent, which the old binary refuses.) For an older release, go on with the way back in the sections below, and undo in your own scripts what step 4 of [Upgrading to v1.26.0](#upgrading-to-v1260) had you change: v1.25.0 refuses a `resolve` with a reason. No older release can remove that plugin: v1.26.0 does not know the flag, its `uninstall --all` deletes two of the three scripts the plugin calls and leaves the plugin itself, and its `doctor` does not mention it. If an old binary is already back, delete `~/.gemini/config/plugins/director/` by hand, after moving out anything you added to it.
 
 ## Upgrading to v1.26.0
 
