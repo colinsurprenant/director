@@ -73,7 +73,7 @@ Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, Gi
 >
 > **New here?** [`docs/getting-started.md`](docs/getting-started.md) is the task-oriented first-run guide (install → adopt → first session → brief), plus how the model uses Director and a troubleshooting section. This README is the reference.
 >
-> **Upgrading from an earlier release?** Read [Upgrading to v1.26.0](#upgrading-to-v1260). From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
+> **Upgrading from an earlier release?** Read [Upgrading to v1.27.0](#upgrading-to-v1270). From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
 
 ## How it works
 
@@ -217,6 +217,22 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 | `DIRECTOR_HANDOFF_NUDGE_TOKENS` | (unset) | the context-fill handoff nudge (Claude Code-only for now): an absolute token threshold at which sessions are nudged toward `/director:handoff`; unset or `0` disables it. Fires once per crossing and re-arms only after context falls below half the threshold (a compaction or a context clear) |
 
 > **The binary must be findable.** With `DIRECTOR_BIN` set, the shims use it and nothing else; a stale value exits 0 without ever trying the other tiers. Unset, they fall back to `director` on `PATH`, then to the symlink `install` drops next to them at `<hooks dir>/../bin/director` (`~/.claude/director/bin/director` by default; a `DIRECTOR_HOOKS_DIR` override moves it too). This `PATH` lookup skips relative and empty entries: hooks fire inside whatever repository a session opens, and such an entry would find the repository's own `./director` (Antigravity CLI fires them inside the plugin's folder instead; the lookup is the same). A `DIRECTOR_BIN` is used as you set it, so make it an absolute path. A miss exits 0 (fail-safe) and coordination silently no-ops. The symlink tier covers the Claude Code **desktop app**, whose Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)). To pin a specific binary explicitly, set `DIRECTOR_BIN` via `"env"` in `~/.claude/settings.json`. `director doctor` flags a stale `DIRECTOR_BIN` that resolves to nothing, the failure mode that silently disables the fallback tiers.
+
+## Upgrading to v1.27.0
+
+**If you use `--all` with `director install` or `uninstall`,** read step 3 before you run it, here or in a section below: it now covers a fifth agent.
+
+**Coming from a release before v1.24.0,** all of [Upgrading to v1.24.0](#upgrading-to-v1240) applies to you. Start with what it asks for **before** you upgrade: once the new binary has written an event, it is too late for the copy that makes a rollback exact.
+
+**Coming from any release before v1.26.0,** follow steps 1 to 4 of [Upgrading to v1.26.0](#upgrading-to-v1260), with the v1.27.0 binary. That section says what releases before v1.25.0 need on top.
+
+From v1.26.0, replacing the binary is the whole upgrade, unless you want Antigravity CLI. The log format does not change, and the two versions read each other's events. The hooks, commands and skills of the other four agents are those of v1.26.0, so there is nothing to refresh, and running sessions can go on.
+
+1. **Upgrade every `director` binary** a hook or shell can reach. Do this before you wire Antigravity CLI: its hooks use an event that v1.26.0 does not know. When they reach an older `director`, the session gets no ground truth, and no `doctor` reports it: that of v1.27.0 says the hooks are wired, an older one does not mention them.
+2. **To add Antigravity CLI,** run `director install --antigravity`: see [Wire into Google Antigravity CLI](#wire-into-google-antigravity-cli). Then check it in `agy` itself: a new conversation in an adopted repo opens with the `▸ Director:` line.
+3. **Check where you use `director install --all`.** It now wires five agents, so it also creates `~/.gemini/config/plugins/director/`, even on a machine without `agy`. If a folder of that name is already there and is not Director's, `install` leaves it alone, wires the other four and exits 1. `director uninstall --all` covers the same five, and also exits 1 over such a folder once the other four are removed. To leave Antigravity CLI out, name the targets you want instead.
+
+**To go back to v1.26.0 or older,** first run `director uninstall --antigravity` with v1.27.0 if you wired Antigravity CLI (`--all` does). For v1.26.0, reinstall the old binary and you are done: the other four agents need nothing. For an older release, go on with the way back in the sections below, and undo in your own scripts what step 4 of [Upgrading to v1.26.0](#upgrading-to-v1260) had you change: v1.25.0 refuses a `resolve` with a reason. No older release can remove that plugin: v1.26.0 does not know the flag, its `uninstall --all` deletes two of the three scripts the plugin calls and leaves the plugin itself, and its `doctor` does not mention it. If an old binary is already back, delete `~/.gemini/config/plugins/director/` by hand, after moving out anything you added to it.
 
 ## Upgrading to v1.26.0
 
