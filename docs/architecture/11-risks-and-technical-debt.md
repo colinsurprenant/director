@@ -19,7 +19,7 @@ A new shared-write surface needs its own row here.
 | Fleet rows (the hooks write them; no command does) | a temp file, renamed into place | `internal/fleet/fleet.go` |
 | Flush-nudge counter (opt-in, `DIRECTOR_FLUSH_NUDGE_EVERY`) | appends one byte; the count is the file size | `bumpToolCounter`, `internal/hook/posttooluse.go` |
 | Handoff-nudge marker (opt-in, `DIRECTOR_HANDOFF_NUDGE_TOKENS`) | created with `O_EXCL`, removed to re-arm | `internal/hook/handoffnudge.go` |
-| Render manifest | the whole file, with a plain `os.WriteFile` | `WriteManifest`, `internal/render/render.go` |
+| Render manifest | a temp file, renamed into place | `WriteManifest`, `internal/render/render.go` |
 | Identity files (the repo key and `.director/workstream-id`) | a plain `os.WriteFile` | `persist`, `internal/identity/repokey.go` |
 | `.director/.gitignore` | an exclusive create, then a guarded completion | `ensureStateIgnored`, `internal/identity/gitignore.go` |
 | CHARTER scaffold | an exclusive create, then a write | `internal/adopt/adopt.go` |
@@ -28,7 +28,7 @@ A new shared-write surface needs its own row here.
 What the mechanism gives, and no more:
 
 - A single `O_APPEND` write per line means concurrent appenders neither interleave nor drop records on a local filesystem. A networked filesystem such as NFS does not guarantee this, and a networked hub is a known v1 limitation.
-- A temp file and rename means a reader does not see a torn fleet row. It says nothing about which of two writers wins.
+- On filesystems with atomic rename, a reader sees a complete fleet row or render manifest. The last rename wins.
 - A counter that is a file size does not lose an increment when bumps run concurrently. A counter that reads, parses and rewrites a number would.
 - A plain `os.WriteFile` gives neither property: two writers can interleave, and a reader can see a truncated file.
 
@@ -48,7 +48,7 @@ This table comes from a search of the non-test code for file writes. Treat it as
 
 **Validate-then-append windows.** `event.Resolve` and `event.Promote` check their targets against a read of the log and then append, `emit` checks a handoff's `--refs`, a note's `--refs` and `--conclude`, and a decision's `--refs` and `--supersedes` against one read of the log (the refusals of [section 8](08-crosscutting-concepts.md#supersession-and-lifecycle)) and then appends, and `Store.Append` scans for a duplicate id before appending. Another writer can slip in between. For `emit` the exact-retirement rule bounds what that costs: a conclusion that another session already made is a redundant retirement, and a position that landed after the read is not named, so it stays live beside the new handoff. The comments in `internal/event/write.go`, `internal/event/store.go` and `cmd/director/emit.go` give the reasoning; for promotion see also the [promote ceremony](../specs/2026-07-06-promote-ceremony-design.md).
 
-**The render manifest is not atomic.** Two concurrent renders of one repository can interleave, and a reader can see a truncated or inconsistent file. It is contained: the manifest is a health artifact that no Director code reads back, it never feeds the digest, and the next render rewrites it whole. The digest a render printed is unaffected.
+**Concurrent renders can finish out of order.** The last render to replace the manifest may have read an earlier version of the log. The manifest is a health artifact. It never feeds the digest.
 
 The fleet races change what an injected ground truth says about other live sessions on the checkout (the banner's `⚠ N other live session(s)` and the `## Other sessions` note), and the nudge races change how often an opt-in nudge fires. Neither code path writes to the event log.
 
