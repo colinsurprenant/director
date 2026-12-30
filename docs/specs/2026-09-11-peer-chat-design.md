@@ -212,7 +212,7 @@ Criteria 1 and 2 failing means the design failed: the ledger did not hold. Crite
 
 ## Amendments
 
-Added 2026-09-23. The sections above are the design as pruned on 2026-09-12; the Parley log carries what changed once the code existed. This section is the pointer table: each entry names the change and the ULID that holds the reasoning, readable with `director show --project github.com-colinsurprenant-parley <ulid>`; Director events in the last subsection read with `director show <ulid>`. The layering, the five invariants, and the Relation to Director section are unchanged, and the M7 run confirmed them.
+Added 2026-09-23. The sections above are the design as pruned on 2026-09-12; the Parley log carries what changed once the code existed. This section is the pointer table: each entry names the change and the ULID that holds the reasoning, readable with `director show --project github.com-colinsurprenant-parley <ulid>`; Director events in the last two subsections read with `director show <ulid>`. The layering, the five invariants, and the Relation to Director section are unchanged, and the M7 run confirmed them.
 
 ### Build order
 
@@ -262,4 +262,4 @@ The run surfaced one Director read-model gap, now open-item `01M2XF7734AVMZ0D4FK
 
 ### Step 9, settled
 
-Added 2026-12-29. Two passages above are out of date. The comparison named under [What M7 did not decide](#what-m7-did-not-decide) ran as Parley's M9 (Parley decision `01M3TGDZRG7A6PRAD9A6T12XVJ`), and Parley is public as its own repository. So step 9 has its answer: Parley stays a sibling, as decision `01M28JTABETHAT9Y54AGCXJD4B` had it, with the promotion convention and the nick as the only couplings, and there is no `director chat` subcommand.
+Added 2026-12-29. The comparison that [What M7 did not decide](#what-m7-did-not-decide) waits for has run and is scored (Parley note `01M49M483187BT9E9Z0Z0YZTFK`), and Parley was published as a repository of its own. Nothing has reopened decision `01M28JTABETHAT9Y54AGCXJD4B`, so step 9 is settled as that decision had it: Parley stays a sibling, with the promotion convention and the nick as the only couplings. This also closes the "revisit after one live run" on the `director chat` subcommand under Rejected alternatives.

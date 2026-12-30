@@ -524,10 +524,11 @@ func hookAgentFromEnv() string {
 // the `agent` field; then the DIRECTOR_HOOK_AGENT env channel the install writes
 // into the command string; then Codex, detected from the transcript path; and
 // everything else reads as Claude Code. A wrong guess names commands the human
-// has to map (/director:complete vs $director-complete), and it also decides the
-// --add-dir line of the protocol (protocolFor), whether a subagent refreshes its
-// parent's fleet row (subagentRefreshesRow) and whether a print-mode run is muted
-// (muteReason).
+// has to map (/director:complete vs $director-complete), and it costs more than
+// that, because the flavor also decides the --add-dir line of the protocol
+// (protocolFor), whether a print-mode run is muted (muteReason), what the Stop
+// guard judges (handleStop) and the output shape: a Copilot hook that lost its
+// tag reads as Claude Code, and Copilot ignores what it injects.
 func agentFlavor(in Input) string {
 	if in.Agent != "" {
 		return in.Agent

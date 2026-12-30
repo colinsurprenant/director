@@ -4,8 +4,8 @@
 // SAME shims serve both agents. This file is the install wiring: merge the
 // tagged entries into ~/.codex/hooks.json (never config.toml, the user's main
 // config) and materialize the boundary commands as agent skills under
-// ~/.agents/skills ($director-complete etc.). What a session is told differs a
-// little on Codex too, and that part is in internal/hook (see agentFlavor).
+// ~/.agents/skills ($director-complete etc.). internal/hook has Codex branches
+// too, in what a session is told and in how the hooks behave (see agentFlavor).
 //
 // Codex adds its own safety net Claude Code lacks: a non-managed command hook
 // runs only after the human reviews and TRUSTS the exact definition in-product;

@@ -332,14 +332,17 @@ Added 2026-12-25. `resolve --to` is built on its own, with a reason that every c
 
 ### Nothing detects that a workstream is finished
 
-Added 2026-12-29. Decision `01M4XA2A1Z4EXCAS4QW24RF1V1` dropped the detection that `01M3Z83FSY4P2GH32QA6YR4VTH` planned, and v1.24.0 made a handoff retire exactly what it names ([ADR 0005](../adr/0005-workstream-identity-and-exact-retirement.md)). It changes these passages:
+Added 2026-12-29. Decision `01M4XA2A1Z4EXCAS4QW24RF1V1` dropped the detection that `01M3Z83FSY4P2GH32QA6YR4VTH` planned. The route from handoff into complete that it kept shipped in v1.20.0 and was removed in v1.24.0 ([identity spec](2026-11-13-workstream-identity-design.md)). It changes these passages:
 
-- **The last paragraph of [Trigger and heads-up](#trigger-and-heads-up).** There is no nudge for a dead sibling. The end of a workstream is the moment someone runs `/director:complete <workstream>`, and that is where its own items get a disposition.
-- **`/director:complete` in [Relation to the other ceremonies](#relation-to-the-other-ceremonies).** It is not reached through detection, and handoff is not the only boundary verb. The four dispositions and the guardrail stand.
+- **The last paragraph of [Trigger and heads-up](#trigger-and-heads-up).** There is no nudge for a dead sibling. The end of a workstream is the moment someone runs `/director:complete <workstream>`, and there the items that session knows get a disposition. The others wait for triage.
+- **Lingering positions are part of this build instead** (decision `01M4XA9MAQAMEJZ66HSMBF2169`). Positions of other workstreams that nobody touched for 14 days count toward the heads-up. The walk gets a pass over them, with age and headline: the human keeps each one or closes it out with `/director:complete`. Kept ones go in the triage note and are muted like kept items.
+- **`/director:complete` in [What triage is not](#what-triage-is-not) and in [Relation to the other ceremonies](#relation-to-the-other-ceremonies).** It closes the workstream it is given. A merged or gone branch is evidence, not a requirement, nothing detects it, and no fleet row is archived. Handoff and complete are both commands the user runs. The four dispositions and the guardrail stand.
 - **Work item 2 in [Work breakdown](#work-breakdown).** There is no complete-vs-handoff build to order it against.
 
 ### An accepted limit goes to the architecture docs
 
 Added 2026-12-29 (decision `01MB270AGP13KWJ1NJ1B7AZKNP`). The routing table has no row for a known limit that nobody plans to fix. It is not backlog, so the tracker is the wrong home, and it is not a loop, so the log is too. Its home is [section 11 of the architecture docs](../architecture/11-risks-and-technical-debt.md), with the reason it is accepted, and the item closes with `resolve --to` naming the path and heading. The order is the one MIGRATE has: the text is merged first, then the item is closed.
+
+It counts as MIGRATE with a document as the destination. It needs no tracker, so `Tracker: none` does not rule it out. In another repository the home is wherever its docs keep accepted limits. Where they keep none, the item is a KEEP or a DROP: triage does not create a document for it.
 
 The first triage was also run by hand, on Director's own log, before the command exists. The [dogfood plan](#dogfood-plan) for the built command stands.
