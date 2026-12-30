@@ -138,6 +138,16 @@ func DefaultAntigravityConfigPath() (string, error) {
 	return filepath.Join(home, ".gemini", "config", "config.json"), nil
 }
 
+// DefaultAntigravitySettingsPath is the Antigravity CLI's own settings.json, which
+// holds the user's permission rules. Director reads it and never writes it.
+func DefaultAntigravitySettingsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("install: resolve home dir: %w", err)
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), nil
+}
+
 // InstallAntigravity writes the plugin folder of hooksPath. The ownership
 // preflight runs before anything is written (readAntigravityFolder); the shims
 // and the bin symlink come next, so that a live plugin never points at a shim
@@ -625,8 +635,8 @@ func rawBool(raw json.RawMessage) (value, ok bool) {
 	return false, false
 }
 
-// readAntigravityFile reads one of the plugin's files, or agy's config.json, by
-// the rules of ReadOpenCodePlugin: present is false only when nothing is there
+// readAntigravityFile reads one of the plugin's files, or agy's config.json or
+// settings.json, by the rules of ReadOpenCodePlugin: present is false only when nothing is there
 // (event.PathTrulyAbsent), and a path that is not a regular file is refused
 // before it is opened, so a FIFO cannot hang the read.
 func readAntigravityFile(path string) (data []byte, present bool, err error) {
@@ -973,4 +983,79 @@ func antigravityConfigEntry(path, name string) (enabled, listed bool, err error)
 		return false, false, fmt.Errorf("plugins.%s has no \"enabled\" true or false", name)
 	}
 	return enabled, true, nil
+}
+
+// AntigravityHubRule is the permission rule that lets the commands agy runs in its
+// terminal sandbox read and write hub.
+func AntigravityHubRule(hub string) string { return "write_file(" + hub + ")" }
+
+// AntigravityHubAccess reports what the permission rules in agy's settings.json say
+// about its sandbox and hub, which must be absolute. allowed is true when
+// permissions.allow has a write_file rule that covers hub and nothing takes it back.
+// deniedBy is the rule in permissions.deny that does: agy lets a deny win, and to
+// deny the read denies the write. A rule in permissions.ask changes nothing for the
+// sandbox. No file and no rule are the zero values.
+//
+// These are the rules of agy's Global scope. Those of its Project and Shared scopes
+// are in other files, in a form agy does not document, and are not read; nor is a
+// deny for only a part of the hub looked for.
+func AntigravityHubAccess(settingsPath, hub string) (allowed bool, deniedBy string, err error) {
+	data, present, err := readAntigravityFile(settingsPath)
+	if err != nil || !present {
+		return false, "", err
+	}
+	root, err := jsonObject(data)
+	if err != nil {
+		return false, "", err
+	}
+	// Decoded one level at a time: nothing else in the file says anything about
+	// these rules.
+	var permissions map[string]json.RawMessage
+	if raw, ok := root["permissions"]; ok {
+		if err := json.Unmarshal(raw, &permissions); err != nil {
+			return false, "", fmt.Errorf("permissions: %w", err)
+		}
+	}
+	covering := func(list string, actions ...string) (string, error) {
+		var rules []json.RawMessage
+		if raw, ok := permissions[list]; ok {
+			if err := json.Unmarshal(raw, &rules); err != nil {
+				return "", fmt.Errorf("permissions.%s: %w", list, err)
+			}
+		}
+		for _, raw := range rules {
+			rule, _ := rawString(raw)
+			for _, action := range actions {
+				if antigravityRuleCovers(rule, action, hub) {
+					return rule, nil
+				}
+			}
+		}
+		return "", nil
+	}
+	if deniedBy, err = covering("deny", "write_file", "read_file"); err != nil || deniedBy != "" {
+		return false, deniedBy, err
+	}
+	allow, err := covering("allow", "write_file")
+	return allow != "", "", err
+}
+
+// antigravityRuleCovers reports whether rule is `action(target)` with a target that
+// covers path: path itself, a folder above it (a rule holds for all that is under its
+// target) or `*`. The sandbox takes absolute paths only, so a relative or `~` target
+// covers nothing: filepath.Rel refuses it. Paths are compared by name, and symlinks
+// are not followed.
+func antigravityRuleCovers(rule, action, path string) bool {
+	target, ok := strings.CutPrefix(rule, action+"(")
+	if !ok {
+		return false
+	}
+	if target, ok = strings.CutSuffix(target, ")"); !ok {
+		return false
+	}
+	if target == "*" {
+		return true
+	}
+	rel, err := filepath.Rel(target, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

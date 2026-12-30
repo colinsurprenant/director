@@ -122,6 +122,7 @@ type doctorInputs struct {
 	antigravityHooks        string                // the Antigravity plugin's hooks.json ("" skips the Antigravity checks)
 	antigravityStandard     string                // the hooks.json agy loads ("" skips the not-the-default-path warning)
 	antigravityConfig       string                // ~/.gemini/config/config.json ("" reads as no file)
+	antigravitySettings     string                // ~/.gemini/antigravity-cli/settings.json ("" skips the sandbox rule check)
 	hub                     string                // the coordination hub root
 	hubAllowWrite           string                // the hub form install grants in sandbox.filesystem.allowWrite
 
@@ -225,10 +226,11 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		// doctor from the harnesses whose paths are set.
 		antigravityHooks = ""
 	}
-	// Both are under the home directory with no override. Without one they are
+	// These are under the home directory with no override. Without one they are
 	// "", which skips what needs them.
 	antigravityStandard, _ := install.StandardAntigravityHooksPath()
 	antigravityConfig, _ := install.DefaultAntigravityConfigPath()
+	antigravitySettings, _ := install.DefaultAntigravitySettingsPath()
 	commandsDir, err := install.DefaultCommandsDir()
 	if err != nil {
 		return doctorInputs{}, err
@@ -290,6 +292,7 @@ func doctorInputsFromEnv() (doctorInputs, error) {
 		antigravityHooks:        antigravityHooks,
 		antigravityStandard:     antigravityStandard,
 		antigravityConfig:       antigravityConfig,
+		antigravitySettings:     antigravitySettings,
 		hub:                     hub,
 		hubAllowWrite:           install.HubAllowWriteValue(),
 		settingsDirectorBin:     settingsBin,
@@ -345,6 +348,11 @@ func diagnose(in doctorInputs) doctorReport {
 	}
 	if antigravityShown {
 		r.checks = append(r.checks, antigravityCheck)
+	}
+	if antigravityWired {
+		if c, ok := antigravitySandboxCheck(in); ok {
+			r.checks = append(r.checks, c)
+		}
 	}
 	// The sandbox grant is a Claude Code setting, so it is only assessable where a
 	// CC install actually exists: on an absent or malformed settings.json the
@@ -490,6 +498,42 @@ func sandboxWriteCheck(in doctorInputs) check {
 	return check{"sandbox write access", levelWarn, fmt.Sprintf(
 		"%s does not list the hub (%s) in sandbox.filesystem.allowWrite — in a sandboxed session, coordination writes will hit a permission prompt. Re-run `director install`.",
 		in.settingsPath, in.hubAllowWrite)}
+}
+
+// antigravitySandboxTitle names the check antigravitySandboxCheck emits.
+const antigravitySandboxTitle = "antigravity sandbox access"
+
+// antigravitySandboxCheck is sandboxWriteCheck for Antigravity, whose terminal
+// sandbox hides the hub from reads too: a `director` command an agent runs in it
+// fails, while the hooks, which run outside it, make the install look whole. Auto
+// mode turns the sandbox on, and `--mode auto` or `--sandbox` does so for one
+// session, so the row does not depend on the mode that is set. The remedy is the
+// user's to apply: install writes nothing into agy's own settings, and the rule also
+// covers agy's file tools. A relative hub has no path a rule could name, so it gets
+// no row.
+func antigravitySandboxCheck(in doctorInputs) (check, bool) {
+	if in.antigravitySettings == "" || !filepath.IsAbs(in.hub) {
+		return check{}, false
+	}
+	const effect = "so a `director` command an agent runs in it fails (the hooks run outside it). Auto mode turns the sandbox on."
+	rule := install.AntigravityHubRule(in.hub)
+	allowed, deniedBy, err := install.AntigravityHubAccess(in.antigravitySettings, in.hub)
+	switch {
+	case err != nil:
+		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
+			"cannot read %s (%v), so whether it opens the hub (%s) to agy's terminal sandbox is unknown. Repair that file first, then make sure permissions.allow in it holds %q.",
+			in.antigravitySettings, err, in.hub, rule)}, true
+	case deniedBy != "":
+		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
+			"%q in permissions.deny of %s closes the hub (%s) to agy's terminal sandbox, whatever permissions.allow says, %s Remove it, and make sure permissions.allow holds %q.",
+			deniedBy, in.antigravitySettings, in.hub, effect, rule)}, true
+	case !allowed:
+		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
+			"%s has no rule that opens the hub (%s) to agy's terminal sandbox, %s Add %q to permissions.allow in that file; agy's file tools may then edit the hub without asking too. Ignore this if the rule is in another scope of agy's /permissions, or if your sessions never use the sandbox.",
+			in.antigravitySettings, in.hub, effect, rule)}, true
+	}
+	return check{antigravitySandboxTitle, levelOK, fmt.Sprintf(
+		"%s opens the hub (%s) to agy's terminal sandbox", in.antigravitySettings, in.hub)}, true
 }
 
 // codexHooksCheck reports the Codex side only when a Codex install is present, so

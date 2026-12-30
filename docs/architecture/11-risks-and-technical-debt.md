@@ -66,7 +66,7 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 ## What doctor can miss
 
-`director doctor` is a diagnostic. Two of these gaps cost a wrong line in its report. The other two cost more: the first can leave a process running, and the third can run a program from the working directory. They are accepted because each needs an unusual setup.
+`director doctor` is a diagnostic. Three of these gaps cost a wrong line in its report. The other two cost more: the first can leave a process running, and the third can run a program from the working directory. They are accepted because each needs an unusual setup.
 
 **A probe can leave a process behind.** Doctor asks other programs about themselves, each under a time limit: `director version` (`runDirectorVersion`, `cmd/director/doctorchecks.go`), `opencode --version` (`runOpenCodeVersion`, `cmd/director/doctorcmd.go`) and `codex execpolicy check` (`runCodexExecpolicyCheck`, `cmd/director/doctorrules.go`). At the limit Go kills the process doctor started and no other. When that is a wrapper, such as a script that starts the native binary, the binary can keep running. Doctor itself moves on, because `WaitDelay` stops it from waiting on the pipe. Killing the whole process group needs different code per platform.
 
@@ -75,6 +75,8 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 **`GODEBUG=execerrdot=0` lets doctor run a harness from the working directory.** Go refuses to run a program it found through a relative `PATH` entry unless that setting switches the refusal off. Doctor's lookups of `opencode` and `codex` rely on the refusal, so with the setting, a relative entry and a repository that holds a file of that name, doctor runs that file. Any Go program that starts a command by its bare name, and does not check where it was found, is exposed in the same way in such a shell. What doctor runs as `director` does not depend on it, because there the path decides (`binaryCandidates`, `cmd/director/doctorchecks.go`). The ✓ for a bare `DIRECTOR_BIN` does depend on it (`binResolves`, `cmd/director/doctorcmd.go`), but that check runs nothing.
 
 **A bare `DIRECTOR_BIN` name can be reported as broken when the shims would find it.** Doctor looks the name up with Go's rules (`binResolves`). A literal `~/bin` entry on `PATH` is not expanded there, although it is when doctor walks `PATH` itself (`resolvePathEntry`, `cmd/director/doctorchecks.go`), and a hit through a relative entry is refused without going on to a later absolute one.
+
+**The Antigravity sandbox row looks at the hub's path and at one settings file.** A project folder that is a symlink to a place outside the hub stays closed to the sandbox, because the rule names the hub, and the row is a ✓ all the same (`AntigravityHubAccess`, `internal/install/antigravity.go`). The reverse happens when the rule was saved in the Project or Shared scope of Antigravity's `/permissions`: those are other files, in a form Antigravity does not document, so doctor still warns, and the row says when to ignore it.
 
 Sources: none absorbed. From the open-items `01M5WJM5A5J60G6TZ3XMGWGEHY`, `01M8MZA1YHSWHQANKN9C1VSK6G` and `01M8MSYH7YQKBSVXQ8W23E9356`.
 
@@ -95,6 +97,8 @@ Limitations accepted with the Antigravity CLI adapter.
 **Delivery rests on a file format that is not documented.** Whether a block is due is read from Antigravity's own transcript, because no hook is told about a compaction or a resume and because a delivery state kept by Director went wrong in every version tried. A release can rename a record type or a field. [The spec](../specs/2026-12-25-antigravity-adapter-design.md#5-known-limits) lists what each change would cost: at worst two extra blocks at the start of every turn and after every compaction, or a block that does not come back after a compaction. Most of it shows only as missing or stale state, with no error, so the spec's live checks are to be repeated before a newer Antigravity version is called supported.
 
 **One model call after a compaction can lack the ground truth.** Antigravity compacts between the hook and the call. Forcing one more call at turn end would close the gap, but it spends a call and can rewrite a finished answer.
+
+**An agent's own `director` commands fail in Antigravity's sandbox until the user adds a rule.** Auto mode, the default on personal accounts, turns the sandbox on, and it hides the hub from those commands; the hooks are not affected. `director install` grants the hub in Claude Code's sandbox but not here, because the rule would go into a settings file the adapter otherwise leaves alone and would also let Antigravity's file tools edit the hub without asking. `director doctor` warns and names the rule.
 
 ## Schema eras, version skew and retired surfaces
 

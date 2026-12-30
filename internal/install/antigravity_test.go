@@ -1193,3 +1193,70 @@ func TestDefaultAntigravityHooksPath(t *testing.T) {
 		t.Errorf("standard = %q, %v, want %q whatever the override says", got, err, want)
 	}
 }
+
+// TestAntigravityHubAccess: only an absolute write_file rule for the hub or a
+// folder above it, or the wildcard, opens the hub to agy's sandbox, and a deny that
+// covers the hub closes it again.
+func TestAntigravityHubAccess(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "home", ".director")
+	settings := func(permissions map[string]any) string {
+		b, err := json.Marshal(map[string]any{"theme": "dark", "permissions": permissions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	allow := func(rules ...any) string { return settings(map[string]any{"allow": rules}) }
+	// lists is the rule doctor names, with one more rule in another list.
+	lists := func(list, rule string) string {
+		return settings(map[string]any{"allow": []string{AntigravityHubRule(hub)}, list: []string{rule}})
+	}
+	cases := []struct {
+		name     string
+		settings string // "" writes no file
+		want     bool
+		deniedBy string
+		wantErr  bool
+	}{
+		{name: "no settings.json"},
+		{name: "no permissions", settings: `{"theme": "dark"}`},
+		{name: "null permissions", settings: `{"permissions": null}`},
+		{name: "no allow list", settings: `{"permissions": {"deny": []}}`},
+		{name: "the rule doctor names", settings: allow("command(git)", AntigravityHubRule(hub)), want: true},
+		{name: "a trailing slash", settings: allow("write_file(" + hub + string(filepath.Separator) + ")"), want: true},
+		{name: "a folder above", settings: allow("write_file(" + filepath.Dir(hub) + ")"), want: true},
+		{name: "every path", settings: allow("write_file(*)"), want: true},
+		{name: "beside an entry that is no string", settings: allow(7, AntigravityHubRule(hub)), want: true},
+		{name: "a folder inside", settings: allow("write_file(" + filepath.Join(hub, "projects") + ")")},
+		{name: "a sibling with the same prefix", settings: allow("write_file(" + hub + "-old)")},
+		{name: "a sibling the hub's name begins with", settings: allow("write_file(" + strings.TrimSuffix(hub, "or") + ")")},
+		{name: "home as a tilde", settings: allow("write_file(~/.director)")},
+		{name: "a relative path", settings: allow("write_file(.director)")},
+		{name: "an empty path", settings: allow("write_file()")},
+		{name: "read only", settings: allow("read_file(" + hub + ")")},
+		{name: "not closed", settings: allow("write_file(" + hub)},
+		{name: "denied, not allowed", settings: `{"permissions": {"deny": ["write_file(*)"]}}`, deniedBy: "write_file(*)"},
+		{name: "a denied write beats the allow", settings: lists("deny", AntigravityHubRule(hub)), deniedBy: AntigravityHubRule(hub)},
+		{name: "a denied read beats the allow", settings: lists("deny", "read_file("+filepath.Dir(hub)+")"), deniedBy: "read_file(" + filepath.Dir(hub) + ")"},
+		{name: "a deny for another path", settings: lists("deny", "write_file("+hub+"-old)"), want: true},
+		{name: "an ask leaves the sandbox open", settings: lists("ask", "write_file(*)"), want: true},
+		{name: "broken", settings: `{`, wantErr: true},
+		{name: "null", settings: `null`, wantErr: true},
+		{name: "permissions is not a map", settings: `{"permissions": []}`, wantErr: true},
+		{name: "deny is not a list", settings: `{"permissions": {"allow": ["write_file(*)"], "deny": "x"}}`, wantErr: true},
+		{name: "allow is not a list", settings: `{"permissions": {"allow": "write_file(*)"}}`, wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if c.settings != "" {
+				writeFile(t, path, c.settings)
+			}
+			got, deniedBy, err := AntigravityHubAccess(path, hub)
+			if got != c.want || deniedBy != c.deniedBy || (err != nil) != c.wantErr {
+				t.Errorf("= %v, %q, %v; want %v, %q, error %v", got, deniedBy, err, c.want, c.deniedBy, c.wantErr)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,8 +12,9 @@ import (
 	"github.com/colinsurprenant/director/internal/install"
 )
 
-// antigravityOnly is a machine with Antigravity wired at the path agy loads and
-// nothing else: a real install under a temp HOME, and the inputs doctor reads.
+// antigravityOnly is a machine with Antigravity wired at the path agy loads, its
+// sandbox opened to the hub, and nothing else: a real install under a temp HOME, and
+// the inputs doctor reads.
 func antigravityOnly(t *testing.T) doctorInputs {
 	t.Helper()
 	skipUnixOnlyDoctor(t)
@@ -31,6 +33,11 @@ func antigravityOnly(t *testing.T) doctorInputs {
 	if err := install.InstallAntigravity(hooks); err != nil {
 		t.Fatal(err)
 	}
+	settings, err := install.DefaultAntigravitySettingsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, settings, fmt.Sprintf(`{"permissions": {"allow": [%q]}}`, install.AntigravityHubRule(root)))
 	binPath, err := install.DefaultBinPath()
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +53,7 @@ func antigravityOnly(t *testing.T) doctorInputs {
 		antigravityHooks:    hooks,
 		antigravityStandard: hooks,
 		antigravityConfig:   config,
+		antigravitySettings: settings,
 		hub:                 root,
 	}
 }
@@ -163,7 +171,7 @@ func TestDoctorAntigravityOnlyIsHealthy(t *testing.T) {
 	in := antigravityOnly(t)
 	rep := diagnose(in)
 	if !rep.healthy || rep.hasWarn() {
-		t.Fatalf("a fresh Antigravity-only machine must be healthy with no warning: %+v", rep.checks)
+		t.Fatalf("an Antigravity-only machine with the sandbox rule must be healthy with no warning: %+v", rep.checks)
 	}
 	want := check{antigravityCheckTitle, levelOK, "wired in " + in.antigravityHooks}
 	if got := antigravityRow(t, rep); got != want {
@@ -581,9 +589,10 @@ func TestDoctorAntigravityStaleSkill(t *testing.T) {
 func TestDoctorAntigravityFIFOs(t *testing.T) {
 	skipUnixOnlyDoctor(t)
 	for name, pipeAt := range map[string]func(doctorInputs) string{
-		"hooks.json":  func(in doctorInputs) string { return in.antigravityHooks },
-		"plugin.json": manifestOf,
-		"config.json": func(in doctorInputs) string { return in.antigravityConfig },
+		"hooks.json":    func(in doctorInputs) string { return in.antigravityHooks },
+		"plugin.json":   manifestOf,
+		"config.json":   func(in doctorInputs) string { return in.antigravityConfig },
+		"settings.json": func(in doctorInputs) string { return in.antigravitySettings },
 		"a skill": func(in doctorInputs) string {
 			return filepath.Join(filepath.Dir(in.antigravityHooks), "skills", "adopt", "SKILL.md")
 		},
@@ -701,6 +710,82 @@ func TestDoctorAntigravityOldDirector(t *testing.T) {
 			got := rows(t, antigravityOnly(t), version)
 			if len(got) != 1 || !strings.Contains(got[0].detail, "compatibility unverified") {
 				t.Errorf("rows = %+v, want the unverified row alone", got)
+			}
+		})
+	}
+}
+
+// TestDoctorAntigravitySandbox: agy's sandbox hides the hub from the commands an
+// agent runs, and only a rule of the user's opens it, so doctor names that rule
+// until it is there.
+func TestDoctorAntigravitySandbox(t *testing.T) {
+	row := func(t *testing.T, in doctorInputs) check {
+		t.Helper()
+		rep := diagnose(in)
+		got := titled(rep.checks, antigravitySandboxTitle)
+		if len(got) != 1 || !rep.healthy {
+			t.Fatalf("healthy = %v, sandbox rows = %+v, want one on a healthy machine", rep.healthy, got)
+		}
+		return got[0]
+	}
+
+	// The others fill in the inputs themselves, so this one shows that the command
+	// does too.
+	t.Run("from the environment", func(t *testing.T) {
+		fixture := antigravityOnly(t)
+		isolateDoctorHome(t, fixture.hub)
+		t.Setenv("DIRECTOR_HUB", fixture.hub)
+		in, err := doctorInputsFromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := row(t, in); got.level != levelOK || !strings.HasPrefix(got.detail, fixture.antigravitySettings) {
+			t.Errorf("row = %+v", got)
+		}
+	})
+
+	t.Run("the remedy, to the letter", func(t *testing.T) {
+		in := antigravityOnly(t)
+		drop(t, in.antigravitySettings)
+		got := row(t, in)
+		_, quoted, _ := strings.Cut(got.detail, "Add ")
+		quoted, _, found := strings.Cut(quoted, " to permissions.allow in that file")
+		if got.level != levelWarn || !found || !strings.HasPrefix(got.detail, in.antigravitySettings+" has no rule") {
+			t.Fatalf("row = %+v", got)
+		}
+		put(t, in.antigravitySettings, `{"permissions": {"allow": [`+quoted+`]}}`)
+		if got := row(t, in); got.level != levelOK || !strings.Contains(got.detail, in.hub) {
+			t.Errorf("row after the remedy = %+v", got)
+		}
+	})
+
+	t.Run("settings that do not parse", func(t *testing.T) {
+		in := antigravityOnly(t)
+		put(t, in.antigravitySettings, "{")
+		if got := row(t, in); got.level != levelWarn || !strings.HasPrefix(got.detail, "cannot read "+in.antigravitySettings) || !strings.Contains(got.detail, "Repair that file first") {
+			t.Errorf("row = %+v", got)
+		}
+	})
+
+	t.Run("a deny that wins", func(t *testing.T) {
+		in := antigravityOnly(t)
+		editJSON(t, in.antigravitySettings, func(root map[string]any) {
+			root["permissions"].(map[string]any)["deny"] = []string{"read_file(*)"}
+		})
+		if got := row(t, in); got.level != levelWarn || !strings.HasPrefix(got.detail, `"read_file(*)" in permissions.deny of `+in.antigravitySettings) {
+			t.Errorf("row = %+v", got)
+		}
+	})
+
+	for name, skip := range map[string]func(*testing.T, *doctorInputs){
+		"not wired":      func(t *testing.T, in *doctorInputs) { put(t, in.antigravityHooks, usersHooksJSON) },
+		"a relative hub": func(_ *testing.T, in *doctorInputs) { in.hub = "hub" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := antigravityOnly(t)
+			skip(t, &in)
+			if rep := diagnose(in); hasCheck(rep, antigravitySandboxTitle) {
+				t.Errorf("want no sandbox row: %+v", rep.checks)
 			}
 		})
 	}
