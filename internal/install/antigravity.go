@@ -15,6 +15,7 @@
 package install
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ const (
 	antigravityHookTimeoutSec = 30
 
 	// maxAntigravityBytes bounds what is read of the plugin's files and of agy's
-	// config.json, all of which are a few KB.
+	// config.json and settings.json, all of which are a few KB.
 	maxAntigravityBytes = 1 << 20
 )
 
@@ -136,6 +137,16 @@ func DefaultAntigravityConfigPath() (string, error) {
 		return "", fmt.Errorf("install: resolve home dir: %w", err)
 	}
 	return filepath.Join(home, ".gemini", "config", "config.json"), nil
+}
+
+// DefaultAntigravitySettingsPath is the Antigravity CLI's own settings.json, which
+// holds the user's permission rules. Director reads it and never writes it.
+func DefaultAntigravitySettingsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("install: resolve home dir: %w", err)
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), nil
 }
 
 // InstallAntigravity writes the plugin folder of hooksPath. The ownership
@@ -625,8 +636,8 @@ func rawBool(raw json.RawMessage) (value, ok bool) {
 	return false, false
 }
 
-// readAntigravityFile reads one of the plugin's files, or agy's config.json, by
-// the rules of ReadOpenCodePlugin: present is false only when nothing is there
+// readAntigravityFile reads one of the plugin's files, or agy's config.json or
+// settings.json, by the rules of ReadOpenCodePlugin: present is false only when nothing is there
 // (event.PathTrulyAbsent), and a path that is not a regular file is refused
 // before it is opened, so a FIFO cannot hang the read.
 func readAntigravityFile(path string) (data []byte, present bool, err error) {
@@ -973,4 +984,75 @@ func antigravityConfigEntry(path, name string) (enabled, listed bool, err error)
 		return false, false, fmt.Errorf("plugins.%s has no \"enabled\" true or false", name)
 	}
 	return enabled, true, nil
+}
+
+// AntigravityHubRule is the permission rule that lets the commands agy runs in its
+// terminal sandbox read and write hub.
+func AntigravityHubRule(hub string) string { return "write_file(" + hub + ")" }
+
+// AntigravityHubAccess reports what the permission rules in agy's settings.json say
+// about its sandbox and hub, which must be absolute. allowed is true when
+// permissions.allow has a write_file rule that covers hub and no rule takes it back.
+// denies are the rules in permissions.deny that do, for hub or a part of it: agy lets
+// a deny win, and to deny the read denies the write. A rule in permissions.ask changes
+// nothing for the sandbox. No file and no rule are the zero values.
+//
+// These are the rules of agy's Global scope. Those of its Project and Shared scopes
+// are in other files, in a form agy does not document, and are not read.
+func AntigravityHubAccess(settingsPath, hub string) (allowed bool, denies []string, err error) {
+	data, present, err := readAntigravityFile(settingsPath)
+	if err != nil || !present {
+		return false, nil, err
+	}
+	// agy takes a byte order mark there, and encoding/json does not.
+	root, err := jsonObject(bytes.TrimPrefix(data, []byte("\ufeff")))
+	if err != nil {
+		return false, nil, err
+	}
+	// Decoded one level at a time: nothing else in the file says anything about
+	// these rules.
+	var permissions map[string]json.RawMessage
+	if raw, ok := root["permissions"]; ok {
+		if err := json.Unmarshal(raw, &permissions); err != nil {
+			return false, nil, fmt.Errorf("permissions: %w", err)
+		}
+	}
+	// matching is the rules of a list with one of actions and a target that matches.
+	matching := func(list string, matches func(target string) bool, actions ...string) ([]string, error) {
+		var rules []json.RawMessage
+		if raw, ok := permissions[list]; ok {
+			if err := json.Unmarshal(raw, &rules); err != nil {
+				return nil, fmt.Errorf("permissions.%s: %w", list, err)
+			}
+		}
+		var out []string
+		for _, raw := range rules {
+			rule, _ := rawString(raw)
+			action, target, _ := strings.Cut(rule, "(")
+			target, closed := strings.CutSuffix(target, ")")
+			if closed && slices.Contains(actions, action) && matches(target) {
+				out = append(out, rule)
+			}
+		}
+		return out, nil
+	}
+	covers := func(target string) bool { return target == "*" || isOrHolds(target, hub) }
+	closes := func(target string) bool { return covers(target) || isOrHolds(hub, target) }
+	denies, err = matching("deny", closes, "write_file", "read_file")
+	if err != nil {
+		return false, nil, err
+	}
+	allows, err := matching("allow", covers, "write_file")
+	if err != nil {
+		return false, nil, err
+	}
+	return len(allows) > 0 && len(denies) == 0, denies, nil
+}
+
+// isOrHolds reports whether dir is path or a folder above it, by name: symlinks are
+// not followed. One absolute and one relative path are neither, because filepath.Rel
+// refuses them: agy's sandbox takes no relative or `~` target.
+func isOrHolds(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

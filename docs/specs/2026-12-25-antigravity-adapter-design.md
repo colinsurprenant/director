@@ -315,7 +315,8 @@ content, budget and after-compaction steps as on Claude Code.
 
 ### 5. Known limits
 
-The user-facing docs name the first one.
+Most of these are in `docs/getting-started.md` too, and the first one and the sandbox in the
+README, so a change here may need one there.
 
 - **One call after a compaction can miss the block.** `agy` compacts between `PreInvocation`
   and the model call, so that call sees only the summary. The block arrives with the next
@@ -344,6 +345,19 @@ The user-facing docs name the first one.
 - **Under a shared `agy` server, hooks see the server's environment.** A `DIRECTOR_DISABLE` or
   `DIRECTOR_HUB` set for one client does not reach them, and one set where the server starts
   applies to every session it serves, as on OpenCode 2 and on a shared Codex service.
+- **The terminal sandbox hides `~/.director`.** Auto mode, the default on personal accounts where the
+  sandbox is available, runs an agent's commands in a sandbox that shows them little outside the
+  workspace, and so not `~/.director`. The hooks run outside it, so the block arrives, but a `director`
+  command run in it fails. Seen on 1.6.5, in a real session: `show` got `operation not
+  permitted` on the log, and `emit` could not create the project's folder. With
+  `write_file(<hub>)` in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`
+  both work. The file is the user's and the rule also covers `agy`'s file tools, so `install`
+  does not write it: doctor names it (section 6). The live checks before the merge missed
+  this because their hub was in a temp folder. Whatever the hub's rule, `git`
+  fails when `agy` is opened where the sandbox does not show the whole repository, and with it
+  every `director` command that finds the project from the checkout. In a linked worktree a
+  `read_file(<main repository>/.git)` rule is enough for `director`, though not for a commit;
+  in a subfolder, the cure is to open `agy` at the root (all live on 1.6.5).
 - **The shared skills name Codex's commands.** On a machine that also has Codex or Copilot
   wired, `agy` lists `director-handoff` beside `director:handoff`. It works, but it calls its
   sibling `$director-complete`, where `agy` would say `/director-complete`. Rewriting the
@@ -391,6 +405,16 @@ It also warns:
   folder, on a missing skill, and on a skill that is not the text this
   binary would write: when `hooks.json` holds a Director command, the plugin's skills join
   `copiesChecks` (`cmd/director/doctorchecks.go`).
+
+A row of its own warns while no rule in `~/.gemini/antigravity-cli/settings.json` opens the hub
+to `agy`'s sandbox (section 5). It shows wherever Antigravity counts as wired, except when
+`DIRECTOR_HUB` is relative, since no rule could name that hub. It does not depend on the mode
+the settings name, because `--mode auto` and `--sandbox` turn the sandbox on for one session. A
+rule counts when its path is absolute and is the hub or a folder above it, or `*`. A
+`write_file` or `read_file` rule in `permissions.deny` for the hub, or for a part of it, wins,
+and the row names each; one in `permissions.ask` does not close the sandbox (both live on
+1.6.5). Only this file is read, which is the Global scope of `/permissions`. The Project and
+Shared scopes are kept elsewhere, in a form `agy` does not document.
 
 It cannot see an organization's policy that blocks plugins, so the row says "wired", not
 "running".
@@ -462,7 +486,8 @@ is reported broken.
 - **Live, before merge:** hooks firing from the global folder (first, since the install
   design rests on it), the real block at start, after `/compact` and after a forced
   automatic compaction, a rewind, a fork, a subagent staying silent, and `director emit`
-  from an interactive session under the default permissions.
+  from an interactive session under the default permissions, with the hub outside the temp
+  folders.
 
 ## Rollout
 
