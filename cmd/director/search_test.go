@@ -43,6 +43,8 @@ func TestSearchExitCodes(t *testing.T) {
 		{"live alone", []string{"--live"}, 0},
 		{"nothing to go on", nil, 2},
 		{"a blank word", []string{" "}, 2},
+		{"empty word with filter", []string{"--kind", "note", ""}, 2},
+		{"blank among words", []string{"decision", " \t "}, 2},
 		{"unknown kind", []string{"--kind", "decisions", "x"}, 2},
 		{"empty area", []string{"--area", "", "x"}, 2},
 		{"empty project", []string{"--project", "", "x"}, 2},

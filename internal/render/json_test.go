@@ -9,6 +9,24 @@ import (
 	"github.com/colinsurprenant/director/internal/event"
 )
 
+func TestMarshalJSONEscapesTerminalControls(t *testing.T) {
+	body := "café <text> \x7f\u0080\u009b\u009f\u00a0 \\u009b"
+	data, err := marshalJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(string(data), "\x7f\u0080\u009b\u009f") {
+		t.Errorf("literal control character in JSON: %q", data)
+	}
+	if !strings.Contains(string(data), "café <text>") {
+		t.Errorf("ordinary text changed: %q", data)
+	}
+	var got string
+	if err := json.Unmarshal(data, &got); err != nil || got != body {
+		t.Errorf("round trip: got %q, %v, want %q", got, err, body)
+	}
+}
+
 func TestProjectionJSONDeterministicAndComplete(t *testing.T) {
 	events, ids := richSet(t)
 	longBody := strings.Repeat("complete rationale; ", 80)
