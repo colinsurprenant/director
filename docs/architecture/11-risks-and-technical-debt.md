@@ -62,6 +62,30 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 **`DIRECTOR_BIN` is used as set.** A relative value would name a file in the opened repository, or on Antigravity CLI in the plugin's folder. It is the user's explicit choice, and the README asks for an absolute path.
 
+## What doctor can miss
+
+`director doctor` is a diagnostic. Two of these gaps cost a wrong line in its report. The other two cost more: the first can leave a process running, and the third can run a program from the working directory. They are accepted because each needs an unusual setup.
+
+**A probe can leave a process behind.** Doctor asks other programs about themselves, each under a time limit: `director version` (`runDirectorVersion`, `cmd/director/doctorchecks.go`), `opencode --version` (`runOpenCodeVersion`, `cmd/director/doctorcmd.go`) and `codex execpolicy check` (`runCodexExecpolicyCheck`, `cmd/director/doctorrules.go`). At the limit Go kills the process doctor started and no other. When that is a wrapper, such as a script that starts the native binary, the binary can keep running. Doctor itself moves on, because `WaitDelay` stops it from waiting on the pipe. Killing the whole process group needs different code per platform.
+
+**The closing line about `DIRECTOR_DISABLE` does not tell the harnesses apart.** Doctor warns when the variable is set in its own shell or pinned in the `env` block of Claude Code's settings, and `hasDisabled` (`cmd/director/doctorcmd.go`) takes either as "switches hooks off". A pin in the settings reaches Claude Code and what its sessions start, and an export reaches what is started from that shell, so a Codex started elsewhere still runs its hooks. The warning itself names the place it read.
+
+**`GODEBUG=execerrdot=0` lets doctor run a harness from the working directory.** Go refuses to run a program it found through a relative `PATH` entry unless that setting switches the refusal off. Doctor's lookups of `opencode` and `codex` rely on the refusal, so with the setting, a relative entry and a repository that holds a file of that name, doctor runs that file. Any Go program that starts a command by its bare name, and does not check where it was found, is exposed in the same way in such a shell. What doctor runs as `director` does not depend on it, because there the path decides (`binaryCandidates`, `cmd/director/doctorchecks.go`). The ✓ for a bare `DIRECTOR_BIN` does depend on it (`binResolves`, `cmd/director/doctorcmd.go`), but that check runs nothing.
+
+**A bare `DIRECTOR_BIN` name can be reported as broken when the shims would find it.** Doctor looks the name up with Go's rules (`binResolves`). A literal `~/bin` entry on `PATH` is not expanded there, although it is when doctor walks `PATH` itself (`resolvePathEntry`, `cmd/director/doctorchecks.go`), and a hit through a relative entry is refused without going on to a later absolute one.
+
+Sources: none absorbed. From the open-items `01M5WJM5A5J60G6TZ3XMGWGEHY`, `01M8MZA1YHSWHQANKN9C1VSK6G` and `01M8MSYH7YQKBSVXQ8W23E9356`.
+
+## Repeated and out-of-order ids
+
+`Store.Append` refuses an id it finds in the log, and `emit` makes ids from the clock. The check is best effort: it is skipped when the log cannot be read, and two appends of one id can race it. A log merged from two machines, or edited by hand, does not pass through it at all. The cases below are accepted until the multi-machine work, which would make them common.
+
+**An event that stands twice is listed twice.** The fold keeps every surviving line (`Fold`, `internal/render/fold.go`), so a repeated open-item or decision shows and counts twice, and a repeated handoff shows as two parallel positions. An event that retires the id retires both.
+
+**The brief's age line trusts the id that sorts last.** `staleLine` (`internal/render/brief.go`) measures age from `LastID`, the highest id as a string. A lowercase id sorts after the uppercase ones, so an old event can pass for the newest, and the line then misses positions that are stale. An event written while the clock was ahead does the reverse: the line can call positions stale that are not. That one needs no merge, only a wrong clock on one machine. When the last id does not parse, the line is left out.
+
+Sources: none absorbed. From the open-items `01M8MSYH7YQKBSVXQ8W23E9356` and `01M8MYPQ92EATKSKM021GHTXB0`.
+
 ## Antigravity's undocumented transcript
 
 Limitations accepted with the Antigravity CLI adapter.

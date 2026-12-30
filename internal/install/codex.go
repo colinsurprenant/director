@@ -1,10 +1,11 @@
 // codex.go is the Codex delivery target (spec:
 // docs/specs/2026-07-03-codex-adapter-design.md). Codex's hook contract is a
 // near-clone of Claude Code's — same stdin fields, same control JSON — so the
-// SAME shims serve both agents and the adapter reduces to install wiring: merge
-// the tagged entries into ~/.codex/hooks.json (never config.toml, the user's
-// main config) and materialize the boundary commands as agent skills under
-// ~/.agents/skills ($director-complete etc.).
+// SAME shims serve both agents. This file is the install wiring: merge the
+// tagged entries into ~/.codex/hooks.json (never config.toml, the user's main
+// config) and materialize the boundary commands as agent skills under
+// ~/.agents/skills ($director-complete etc.). internal/hook has Codex branches
+// too, in what a session is told and in how the hooks behave (see agentFlavor).
 //
 // Codex adds its own safety net Claude Code lacks: a non-managed command hook
 // runs only after the human reviews and TRUSTS the exact definition in-product;
