@@ -104,6 +104,72 @@ func TestDigestEmptyLogStable(t *testing.T) {
 	}
 }
 
+// Keep a second name for the file a reader started reading before the next
+// render. This catches an in-place rewrite without relying on goroutine timing.
+func TestWriteManifestReplacesCompleteFile(t *testing.T) {
+	hub := t.TempDir()
+	m := Manifest{RepoKey: "widget", Events: 12, LastID: "first"}
+	if err := WriteManifest(hub, m); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(hub, "health", "render-manifest.widget.json")
+	previous := filepath.Join(hub, "previous.json")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, previous); err != nil {
+		t.Fatal(err)
+	}
+
+	next := Manifest{RepoKey: "widget", Events: 1234, LastID: "second"}
+	if err := WriteManifest(hub, next); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := after.Mode().Perm(), before.Mode().Perm(); got != want {
+		t.Errorf("manifest permissions changed from %v to %v", want, got)
+	}
+	for file, want := range map[string]Manifest{previous: m, path: next} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Manifest
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("incomplete manifest at %s: %v", file, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", file, got, want)
+		}
+	}
+}
+
+func TestWriteManifestCleansUpFailedRename(t *testing.T) {
+	hub := t.TempDir()
+	dir := filepath.Join(hub, "health")
+	const name = "render-manifest.widget.json"
+	if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteManifest(hub, Manifest{RepoKey: "widget"}); err == nil {
+		t.Fatal("expected an error replacing a directory")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name() != name || !files[0].IsDir() {
+		t.Errorf("expected only the original directory, got %v", files)
+	}
+}
+
 // TestWriteManifest confirms the §9 artifact lands at the expected path with the
 // counts and last-id the fold produced.
 func TestWriteManifest(t *testing.T) {

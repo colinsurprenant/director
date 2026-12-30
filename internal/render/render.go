@@ -1,6 +1,7 @@
 package render
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -248,8 +249,31 @@ func WriteManifest(hub string, m Manifest) error {
 	if err != nil {
 		return fmt.Errorf("render: marshal manifest: %w", err)
 	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+	// Publish a complete file in one rename. Keep a restricted manifest's
+	// permissions and let the umask apply to new files as with os.WriteFile.
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		if info.Mode().IsRegular() {
+			mode = info.Mode().Perm()
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("render: stat manifest %s: %w", path, err)
+	}
+	name := filepath.Join(dir, ".render-manifest."+rand.Text()+".tmp")
+	tmp, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("render: create temp manifest for %s: %w", path, err)
+	}
+	defer os.Remove(name)
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
 		return fmt.Errorf("render: write manifest %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("render: close manifest %s: %w", path, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("render: replace manifest %s: %w", path, err)
 	}
 	return nil
 }
