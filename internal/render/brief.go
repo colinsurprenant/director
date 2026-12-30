@@ -212,7 +212,16 @@ func projectKeys(hub string) ([]string, error) {
 	}
 	var keys []string
 	for _, e := range entries {
-		if e.IsDir() {
+		isDir := e.IsDir()
+		if !isDir && e.Type()&os.ModeSymlink != 0 {
+			// DirEntry.IsDir is false for a symlink, even one to a directory.
+			// Follow it with Stat, as doctor's hub scan does, so a symlinked
+			// project is listed here just as the event store reads it.
+			if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil {
+				isDir = fi.IsDir()
+			}
+		}
+		if isDir {
 			keys = append(keys, e.Name())
 		}
 	}
