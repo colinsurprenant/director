@@ -380,3 +380,38 @@ func TestBriefAgeLineSkipsUnparseableIds(t *testing.T) {
 		}
 	})
 }
+
+// TestBriefFleetIncludesSymlinkedProject checks that the all-projects brief
+// lists a project directory reached through a symlink under <hub>/projects/,
+// the same way the event store and doctor follow it (issue #120). A symlink to
+// a regular file is still not a project.
+func TestBriefFleetIncludesSymlinkedProject(t *testing.T) {
+	hub := t.TempDir()
+	events, _ := richSet(t)
+	seedProject(t, hub, "alpha", events)
+
+	projects := filepath.Join(hub, "projects")
+	if err := os.Symlink(filepath.Join(projects, "alpha"), filepath.Join(projects, "linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(hub, "stray.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(hub, "stray.txt"), filepath.Join(projects, "filelink")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	out, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatalf("BriefFleet: %v", err)
+	}
+	if !strings.Contains(out, "project: linked") {
+		t.Errorf("all-projects brief leaves out the symlinked project:\n%s", out)
+	}
+	if !strings.Contains(out, "project: alpha") {
+		t.Errorf("all-projects brief missing the real project:\n%s", out)
+	}
+	if strings.Contains(out, "project: filelink") {
+		t.Errorf("all-projects brief lists a symlink to a regular file:\n%s", out)
+	}
+}
