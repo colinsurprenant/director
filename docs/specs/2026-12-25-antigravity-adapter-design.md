@@ -315,8 +315,8 @@ content, budget and after-compaction steps as on Claude Code.
 
 ### 5. Known limits
 
-`docs/getting-started.md` names those a user can meet, and the README the first one and the
-sandbox. A change here may need one there.
+Most of these are in `docs/getting-started.md` too, and the first one and the sandbox in the
+README, so a change here may need one there.
 
 - **One call after a compaction can miss the block.** `agy` compacts between `PreInvocation`
   and the model call, so that call sees only the summary. The block arrives with the next
@@ -353,9 +353,11 @@ sandbox. A change here may need one there.
   `write_file(<hub>)` in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`
   both work. The file is the user's and the rule also covers `agy`'s file tools, so `install`
   does not write it: doctor names it (section 6). The live checks before the merge missed
-  this because their hub was in a temp folder. In a linked git worktree the sandbox hides the
-  main repository's `.git` too, so `git rev-parse` fails and `director` with it, whatever the
-  hub's rule; `read_file(<main repository>/.git)` is enough for `director` (live on 1.6.5).
+  this because their hub was in a temp folder. Whatever the hub's rule, `git
+  rev-parse` fails, and `director` with it, when `agy` is opened where the sandbox does not show
+  the whole repository. In a linked worktree `read_file(<main repository>/.git)` is enough for
+  `director`; in a subfolder it takes `read_file` for the whole repository, or `agy` opened at
+  the root (all live on 1.6.5).
 - **The shared skills name Codex's commands.** On a machine that also has Codex or Copilot
   wired, `agy` lists `director-handoff` beside `director:handoff`. It works, but it calls its
   sibling `$director-complete`, where `agy` would say `/director-complete`. Rewriting the

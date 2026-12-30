@@ -1043,7 +1043,10 @@ func AntigravityHubAccess(settingsPath, hub string) (allowed bool, denies []stri
 		return false, nil, err
 	}
 	allows, err := matching("allow", covers, "write_file")
-	return len(allows) > 0 && len(denies) == 0, denies, err
+	if err != nil {
+		return false, nil, err
+	}
+	return len(allows) > 0 && len(denies) == 0, denies, nil
 }
 
 // isOrHolds reports whether dir is path or a folder above it, by name: symlinks are

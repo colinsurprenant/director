@@ -1249,6 +1249,7 @@ func TestAntigravityHubAccess(t *testing.T) {
 		{name: "null", settings: `null`, wantErr: true},
 		{name: "permissions is not a map", settings: `{"permissions": []}`, wantErr: true},
 		{name: "deny is not a list", settings: `{"permissions": {"allow": ["write_file(*)"], "deny": "x"}}`, wantErr: true},
+		{name: "allow is not a list, beside a deny", settings: `{"permissions": {"allow": "x", "deny": ["write_file(*)"]}}`, wantErr: true},
 		{name: "allow is not a list", settings: `{"permissions": {"allow": "write_file(*)"}}`, wantErr: true},
 	}
 	for _, c := range cases {

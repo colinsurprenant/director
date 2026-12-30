@@ -726,6 +726,10 @@ func TestDoctorAntigravitySandbox(t *testing.T) {
 		if len(got) != 1 || !rep.healthy {
 			t.Fatalf("healthy = %v, sandbox rows = %+v, want one on a healthy machine", rep.healthy, got)
 		}
+		// Every warning asks for the rule, so every one says what it costs.
+		if got[0].level == levelWarn && !strings.Contains(got[0].detail, "edit the hub without asking") {
+			t.Errorf("the row recommends the rule without its cost: %+v", got[0])
+		}
 		return got[0]
 	}
 

@@ -76,7 +76,13 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 **A bare `DIRECTOR_BIN` name can be reported as broken when the shims would find it.** Doctor looks the name up with Go's rules (`binResolves`). A literal `~/bin` entry on `PATH` is not expanded there, although it is when doctor walks `PATH` itself (`resolvePathEntry`, `cmd/director/doctorchecks.go`), and a hit through a relative entry is refused without going on to a later absolute one.
 
-**The Antigravity sandbox row looks at the hub's path and at one settings file.** Two things stay closed to the sandbox although the row is a ✓. One is a project folder that is a symlink to a place outside the hub, because the rule names the hub (`AntigravityHubAccess`, `internal/install/antigravity.go`). The other, in a linked git worktree, is the main repository's `.git`: without it `git rev-parse` fails, and `director` with it (`internal/identity/workstream.go`). The reverse, a warning where the sandbox is open, happens when the rule was saved in the Project or Shared scope of Antigravity's `/permissions`, which are other files in a form Antigravity does not document, and when the hub is inside the workspace or a temp folder, which the sandbox shows anyway. A relative `DIRECTOR_HUB` gets no row.
+**The Antigravity sandbox row looks at the hub's path and at one settings file.** So the row can be a ✓ while a `director` command fails in the sandbox:
+
+- in a linked git worktree or a subfolder of a repository, where the sandbox does not show the whole repository, `git rev-parse` fails and `director` with it (`internal/identity/workstream.go`);
+- a project folder that is a symlink to a place outside the hub is not covered by the rule, which names the hub (`AntigravityHubAccess`, `internal/install/antigravity.go`);
+- a deny can come from somewhere else than that file: the Project and Shared scopes of Antigravity's `/permissions`, which are kept in a form Antigravity does not document, or the settings one session was given with `agy --settings`.
+
+And it can warn that the rule is missing while the sandbox is open: when the rule came from one of those places, or when the hub is inside the workspace or a temp folder, which the sandbox shows anyway. A relative `DIRECTOR_HUB` gets no row.
 
 Sources: none absorbed. From the open-items `01M5WJM5A5J60G6TZ3XMGWGEHY`, `01M8MZA1YHSWHQANKN9C1VSK6G` and `01M8MSYH7YQKBSVXQ8W23E9356`.
 
