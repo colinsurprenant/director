@@ -3,7 +3,9 @@ package render
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -413,5 +415,70 @@ func TestBriefFleetIncludesSymlinkedProject(t *testing.T) {
 	}
 	if strings.Contains(out, "project: filelink") {
 		t.Errorf("all-projects brief lists a symlink to a regular file:\n%s", out)
+	}
+}
+
+// TestBriefFleetNamesUnreadableProjectLinks: a project link that leads nowhere may
+// be a project on a disk that is not mounted. The brief says so under its name and
+// still prints the projects after it.
+func TestBriefFleetNamesUnreadableProjectLinks(t *testing.T) {
+	hub := t.TempDir()
+	events, _ := richSet(t)
+	seedProject(t, hub, "zulu", events)
+	projects := filepath.Join(hub, "projects")
+	for name, target := range map[string]string{
+		"gone": filepath.Join(hub, "nowhere"),
+		"loop": filepath.Join(projects, "loop"),
+	} {
+		if err := os.Symlink(target, filepath.Join(projects, name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+
+	out, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatalf("BriefFleet: %v", err)
+	}
+	reason := func(name string) string {
+		_, err := os.Stat(filepath.Join(projects, name))
+		if err == nil {
+			t.Fatalf("the link %q resolves", name)
+		}
+		return err.Error()
+	}
+	at := -1
+	for _, want := range []string{
+		"# project: gone\n\n(cannot read this project: link to " + filepath.Join(hub, "nowhere") + ": " + reason("gone") + ")\n",
+		"# project: loop\n\n(cannot read this project: link to " + filepath.Join(projects, "loop") + ": " + reason("loop") + ")\n",
+		"# project: zulu\n\n## outlook\n",
+	} {
+		i := strings.Index(out, want)
+		if i <= at {
+			t.Errorf("missing or out of order: %q in\n%s", want, out)
+		}
+		at = i
+	}
+}
+
+// TestBriefFleetFollowsWindowsJunction: a junction links a directory without the
+// rights a symlink needs on Windows, and Go does not report it as a symlink.
+func TestBriefFleetFollowsWindowsJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist on Windows only")
+	}
+	hub := t.TempDir()
+	events, _ := richSet(t)
+	seedProject(t, hub, "alpha", events)
+	projects := filepath.Join(hub, "projects")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(projects, "linked"), filepath.Join(projects, "alpha")).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v: %s", err, out)
+	}
+
+	out, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatalf("BriefFleet: %v", err)
+	}
+	if !strings.Contains(out, "# project: linked\n\n## outlook\n") {
+		t.Errorf("all-projects brief leaves out the project behind a junction:\n%s", out)
 	}
 }

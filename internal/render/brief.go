@@ -54,21 +54,28 @@ func BriefProject(hub, repoKey string) (string, error) {
 
 // BriefFleet composes the all-projects brief: every project under
 // <hub>/projects/, in sorted (deterministic) order, each rendered as its own
-// section. A hub with no projects yields a stable "(no projects yet)" line.
+// section. A hub with no projects yields a stable "(no projects yet)" line. A link
+// that does not resolve, to an unmounted disk for example, gets a section that
+// says why, and the other projects still print. A project that resolves but whose
+// log cannot be read still fails the whole brief.
 func BriefFleet(hub string) (string, error) {
-	keys, err := projectKeys(hub)
+	projects, err := listProjects(hub)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	b.WriteString("# director brief — all projects\n")
-	if len(keys) == 0 {
+	if len(projects) == 0 {
 		b.WriteString("\n(no projects yet)\n")
 		return b.String(), nil
 	}
-	for _, key := range keys {
+	for _, p := range projects {
 		b.WriteString("\n")
-		if err := writeProjectBrief(&b, hub, key); err != nil {
+		if p.err != nil {
+			fmt.Fprintf(&b, "# project: %s\n\n(cannot read this project: %s)\n", NoControl(p.key), oneLine(p.err.Error()))
+			continue
+		}
+		if err := writeProjectBrief(&b, hub, p.key); err != nil {
 			return "", err
 		}
 	}
@@ -191,10 +198,19 @@ func charterOutlook(hub, repoKey string) string {
 	return text + "\n"
 }
 
-// projectKeys lists the project directories under <hub>/projects/, sorted, for
-// deterministic all-projects ordering. A missing projects dir is an empty list,
-// not an error — a fresh hub simply has no projects yet.
-func projectKeys(hub string) ([]string, error) {
+// projectEntry is one project of the hub. err is set when the entry is not a
+// directory and cannot be statted, usually a link that leads nowhere, so nothing
+// can say whether a project is behind it.
+type projectEntry struct {
+	key string
+	err error
+}
+
+// listProjects lists the project directories under <hub>/projects/, links to
+// directories included, sorted by key for deterministic all-projects ordering. A
+// missing projects dir is an empty list, not an error: a fresh hub simply has no
+// projects yet.
+func listProjects(hub string) ([]projectEntry, error) {
 	dir := filepath.Join(hub, "projects")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -210,21 +226,28 @@ func projectKeys(hub string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("read projects dir: %w", err)
 	}
-	var keys []string
+	var projects []projectEntry
 	for _, e := range entries {
-		isDir := e.IsDir()
-		if !isDir && e.Type()&os.ModeSymlink != 0 {
-			// DirEntry.IsDir is false for a symlink, even one to a directory.
-			// Follow it with Stat, as doctor's hub scan does, so a symlinked
-			// project is listed here just as the event store reads it.
-			if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil {
-				isDir = fi.IsDir()
+		// DirEntry.IsDir is false for a link, even one to a directory. Stat follows
+		// it, as doctor's hub scan and the event store do. The entry's type cannot
+		// stand in for that: Go calls a Windows junction irregular, not a symlink.
+		if !e.IsDir() {
+			fi, err := os.Stat(filepath.Join(dir, e.Name()))
+			if err != nil {
+				// The error names the link, which is there for anyone who looks. What
+				// is missing is its target.
+				if target, lerr := os.Readlink(filepath.Join(dir, e.Name())); lerr == nil {
+					err = fmt.Errorf("link to %s: %w", target, err)
+				}
+				projects = append(projects, projectEntry{key: e.Name(), err: err})
+				continue
+			}
+			if !fi.IsDir() {
+				continue // not a project: a stray file, or a link to one
 			}
 		}
-		if isDir {
-			keys = append(keys, e.Name())
-		}
+		projects = append(projects, projectEntry{key: e.Name()})
 	}
-	sort.Strings(keys)
-	return keys, nil
+	sort.Slice(projects, func(i, j int) bool { return projects[i].key < projects[j].key })
+	return projects, nil
 }

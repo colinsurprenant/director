@@ -249,12 +249,12 @@ func WriteManifest(hub string, m Manifest) error {
 	if err != nil {
 		return fmt.Errorf("render: marshal manifest: %w", err)
 	}
-	// Publish a complete file in one rename. Keep a restricted manifest's
-	// permissions and let the umask apply to new files as with os.WriteFile.
-	mode := os.FileMode(0o644)
+	// Publish a complete file in one rename. As with os.WriteFile, the umask
+	// applies to a new manifest and an existing one keeps its permission bits.
+	mode, replaces := os.FileMode(0o644), false
 	if info, err := os.Stat(path); err == nil {
 		if info.Mode().IsRegular() {
-			mode = info.Mode().Perm()
+			mode, replaces = info.Mode().Perm(), true
 		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("render: stat manifest %s: %w", path, err)
@@ -265,6 +265,16 @@ func WriteManifest(hub string, m Manifest) error {
 		return fmt.Errorf("render: create temp manifest for %s: %w", path, err)
 	}
 	defer os.Remove(name)
+	if replaces {
+		// The umask may have cut the new file's mode. Chmod only then: a filesystem
+		// that refuses it usually gives every file one mode, and needs none.
+		if info, err := tmp.Stat(); err != nil || info.Mode().Perm() != mode {
+			if err := tmp.Chmod(mode); err != nil {
+				tmp.Close()
+				return fmt.Errorf("render: chmod manifest %s: %w", path, err)
+			}
+		}
+	}
 	if _, err := tmp.Write(append(data, '\n')); err != nil {
 		tmp.Close()
 		return fmt.Errorf("render: write manifest %s: %w", path, err)
