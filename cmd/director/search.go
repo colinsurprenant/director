@@ -65,6 +65,12 @@ func runSearch(args []string) int {
 		fmt.Fprintln(os.Stderr, "search: --limit must be at least 1")
 		return 2
 	}
+	for _, word := range words {
+		if strings.TrimSpace(word) == "" {
+			fmt.Fprintln(os.Stderr, "search: a search word cannot be blank")
+			return 2
+		}
+	}
 	q.Terms = render.SearchTerms(words)
 	if len(q.Terms) == 0 && len(q.Kinds) == 0 && q.Area == "" && q.Workstream == "" && !q.Live {
 		fmt.Fprint(os.Stderr, "search: give at least one word or filter\n"+searchUsage)

@@ -3,6 +3,8 @@ package render
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"unicode/utf8"
 
 	"github.com/colinsurprenant/director/internal/event"
 )
@@ -178,5 +180,23 @@ func marshalJSON(value any) ([]byte, error) {
 	if err := enc.Encode(value); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	// encoding/json escapes C0 controls. Escape DEL and C1 as well so that
+	// printing the JSON cannot send these controls to the terminal.
+	data := buf.Bytes()
+	var escaped bytes.Buffer
+	for {
+		i := bytes.IndexFunc(data, func(r rune) bool { return r >= 0x7f && r <= 0x9f })
+		if i < 0 {
+			break
+		}
+		escaped.Write(data[:i])
+		r, size := utf8.DecodeRune(data[i:])
+		fmt.Fprintf(&escaped, "\\u%04x", r)
+		data = data[i+size:]
+	}
+	if escaped.Len() == 0 {
+		return data, nil
+	}
+	escaped.Write(data)
+	return escaped.Bytes(), nil
 }
