@@ -152,7 +152,8 @@ func TestWriteManifestReplacesCompleteFile(t *testing.T) {
 }
 
 // The umask cuts a wider mode only when a file is created, so a manifest someone
-// opened up for others must not lose that on the next render.
+// opened up for others must not lose that on the next render. Under umask 0 there
+// is nothing to cut and this test cannot fail.
 func TestWriteManifestKeepsWiderMode(t *testing.T) {
 	hub := t.TempDir()
 	if err := WriteManifest(hub, Manifest{RepoKey: "widget"}); err != nil {

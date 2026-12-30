@@ -55,9 +55,9 @@ func BriefProject(hub, repoKey string) (string, error) {
 // BriefFleet composes the all-projects brief: every project under
 // <hub>/projects/, in sorted (deterministic) order, each rendered as its own
 // section. A hub with no projects yields a stable "(no projects yet)" line. A link
-// that cannot be followed gets a section that says why, and the other projects
-// still print: one unmounted disk must neither hide a project without a word nor
-// take the whole brief down.
+// that does not resolve, to an unmounted disk for example, gets a section that
+// says why, and the other projects still print. A project that resolves but whose
+// log cannot be read still fails the whole brief.
 func BriefFleet(hub string) (string, error) {
 	projects, err := listProjects(hub)
 	if err != nil {
@@ -198,8 +198,9 @@ func charterOutlook(hub, repoKey string) string {
 	return text + "\n"
 }
 
-// projectEntry is one project of the hub. err is set when its entry is a link that
-// cannot be followed, so nothing can say whether a project is behind it.
+// projectEntry is one project of the hub. err is set when the entry is not a
+// directory and cannot be statted, usually a link that leads nowhere, so nothing
+// can say whether a project is behind it.
 type projectEntry struct {
 	key string
 	err error
@@ -233,6 +234,11 @@ func listProjects(hub string) ([]projectEntry, error) {
 		if !e.IsDir() {
 			fi, err := os.Stat(filepath.Join(dir, e.Name()))
 			if err != nil {
+				// The error names the link, which is there for anyone who looks. What
+				// is missing is its target.
+				if target, lerr := os.Readlink(filepath.Join(dir, e.Name())); lerr == nil {
+					err = fmt.Errorf("link to %s: %w", target, err)
+				}
 				projects = append(projects, projectEntry{key: e.Name(), err: err})
 				continue
 			}

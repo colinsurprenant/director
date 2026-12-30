@@ -441,8 +441,8 @@ func TestBriefFleetNamesUnreadableProjectLinks(t *testing.T) {
 	}
 	at := -1
 	for _, want := range []string{
-		"# project: gone\n\n(cannot read this project: ",
-		"# project: loop\n\n(cannot read this project: ",
+		"# project: gone\n\n(cannot read this project: link to " + filepath.Join(hub, "nowhere") + ": ",
+		"# project: loop\n\n(cannot read this project: link to " + filepath.Join(projects, "loop") + ": ",
 		"# project: zulu\n\n## outlook\n",
 	} {
 		i := strings.Index(out, want)

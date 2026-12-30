@@ -250,7 +250,7 @@ func WriteManifest(hub string, m Manifest) error {
 		return fmt.Errorf("render: marshal manifest: %w", err)
 	}
 	// Publish a complete file in one rename. As with os.WriteFile, the umask
-	// applies to a new manifest and an existing one keeps its permissions.
+	// applies to a new manifest and an existing one keeps its permission bits.
 	mode, replaces := os.FileMode(0o644), false
 	if info, err := os.Stat(path); err == nil {
 		if info.Mode().IsRegular() {
@@ -266,10 +266,13 @@ func WriteManifest(hub string, m Manifest) error {
 	}
 	defer os.Remove(name)
 	if replaces {
-		// The umask has cut the mode of the new file too.
-		if err := tmp.Chmod(mode); err != nil {
-			tmp.Close()
-			return fmt.Errorf("render: chmod manifest %s: %w", path, err)
+		// The umask may have cut the new file's mode. Chmod only then: a filesystem
+		// that refuses it usually gives every file one mode, and needs none.
+		if info, err := tmp.Stat(); err != nil || info.Mode().Perm() != mode {
+			if err := tmp.Chmod(mode); err != nil {
+				tmp.Close()
+				return fmt.Errorf("render: chmod manifest %s: %w", path, err)
+			}
 		}
 	}
 	if _, err := tmp.Write(append(data, '\n')); err != nil {
