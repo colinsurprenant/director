@@ -515,22 +515,26 @@ func antigravitySandboxCheck(in doctorInputs) (check, bool) {
 	if in.antigravitySettings == "" || !filepath.IsAbs(in.hub) {
 		return check{}, false
 	}
-	const effect = "so a `director` command an agent runs in it fails (the hooks run outside it). Auto mode turns the sandbox on."
+	const auto = "Auto mode turns the sandbox on; the hooks run outside it."
 	rule := install.AntigravityHubRule(in.hub)
-	allowed, deniedBy, err := install.AntigravityHubAccess(in.antigravitySettings, in.hub)
+	allowed, denies, err := install.AntigravityHubAccess(in.antigravitySettings, in.hub)
 	switch {
 	case err != nil:
 		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
 			"cannot read %s (%v), so whether it opens the hub (%s) to agy's terminal sandbox is unknown. Repair that file first, then make sure permissions.allow in it holds %q.",
 			in.antigravitySettings, err, in.hub, rule)}, true
-	case deniedBy != "":
+	case len(denies) > 0:
+		quoted := make([]string, len(denies))
+		for i, d := range denies {
+			quoted[i] = strconv.Quote(d)
+		}
 		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
-			"%q in permissions.deny of %s closes the hub (%s) to agy's terminal sandbox, whatever permissions.allow says, %s Remove it, and make sure permissions.allow holds %q.",
-			deniedBy, in.antigravitySettings, in.hub, effect, rule)}, true
+			"permissions.deny of %s closes the hub (%s), or a part of it, to agy's terminal sandbox with %s, whatever permissions.allow says, so a `director` command an agent runs in it can fail. %s Narrow or remove each, minding what else it protects, and make sure permissions.allow holds %q. Ignore this if your sessions never use the sandbox.",
+			in.antigravitySettings, in.hub, strings.Join(quoted, " and "), auto, rule)}, true
 	case !allowed:
 		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
-			"%s has no rule that opens the hub (%s) to agy's terminal sandbox, %s Add %q to permissions.allow in that file; agy's file tools may then edit the hub without asking too. Ignore this if the rule is in another scope of agy's /permissions, or if your sessions never use the sandbox.",
-			in.antigravitySettings, in.hub, effect, rule)}, true
+			"%s has no rule that opens the hub (%s) to agy's terminal sandbox, so a `director` command an agent runs in it fails. %s Add %q to permissions.allow in that file; agy's file tools may then edit the hub without asking too. Ignore this if the rule is in another scope of agy's /permissions, if the hub is inside the folder you open agy in, or if your sessions never use the sandbox.",
+			in.antigravitySettings, in.hub, auto, rule)}, true
 	}
 	return check{antigravitySandboxTitle, levelOK, fmt.Sprintf(
 		"%s opens the hub (%s) to agy's terminal sandbox", in.antigravitySettings, in.hub)}, true

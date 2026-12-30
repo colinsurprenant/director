@@ -315,7 +315,8 @@ content, budget and after-compaction steps as on Claude Code.
 
 ### 5. Known limits
 
-The user-facing docs name the first one.
+`docs/getting-started.md` names those a user can meet, and the README the first one and the
+sandbox. A change here may need one there.
 
 - **One call after a compaction can miss the block.** `agy` compacts between `PreInvocation`
   and the model call, so that call sees only the summary. The block arrives with the next
@@ -352,7 +353,9 @@ The user-facing docs name the first one.
   `write_file(<hub>)` in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`
   both work. The file is the user's and the rule also covers `agy`'s file tools, so `install`
   does not write it: doctor names it (section 6). The live checks before the merge missed
-  this because their hub was in a temp folder.
+  this because their hub was in a temp folder. In a linked git worktree the sandbox hides the
+  main repository's `.git` too, so `git rev-parse` fails and `director` with it, whatever the
+  hub's rule; `read_file(<main repository>/.git)` is enough for `director` (live on 1.6.5).
 - **The shared skills name Codex's commands.** On a machine that also has Codex or Copilot
   wired, `agy` lists `director-handoff` beside `director:handoff`. It works, but it calls its
   sibling `$director-complete`, where `agy` would say `/director-complete`. Rewriting the
@@ -402,13 +405,14 @@ It also warns:
   `copiesChecks` (`cmd/director/doctorchecks.go`).
 
 A row of its own warns while no rule in `~/.gemini/antigravity-cli/settings.json` opens the hub
-to `agy`'s sandbox (section 5). It shows wherever Antigravity counts as wired, in whatever mode
+to `agy`'s sandbox (section 5). It shows wherever Antigravity counts as wired, except when
+`DIRECTOR_HUB` is relative, since no rule could name that hub. It does not depend on the mode
 the settings name, because `--mode auto` and `--sandbox` turn the sandbox on for one session. A
 rule counts when its path is absolute and is the hub or a folder above it, or `*`. A
-`write_file` or `read_file` rule in `permissions.deny` that covers the hub wins, and the row
-names it; one in `permissions.ask` does not close the sandbox (both live on 1.6.5). Only this
-file is read, which is the Global scope of `/permissions`. The Project and Shared scopes are
-kept elsewhere, in a form `agy` does not document.
+`write_file` or `read_file` rule in `permissions.deny` for the hub, or for a part of it, wins,
+and the row names each; one in `permissions.ask` does not close the sandbox (both live on
+1.6.5). Only this file is read, which is the Global scope of `/permissions`. The Project and
+Shared scopes are kept elsewhere, in a form `agy` does not document.
 
 It cannot see an organization's policy that blocks plugins, so the row says "wired", not
 "running".

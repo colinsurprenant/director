@@ -767,12 +767,13 @@ func TestDoctorAntigravitySandbox(t *testing.T) {
 		}
 	})
 
-	t.Run("a deny that wins", func(t *testing.T) {
+	t.Run("denies that win, all of them named", func(t *testing.T) {
 		in := antigravityOnly(t)
+		inside := "write_file(" + filepath.Join(in.hub, "projects") + ")"
 		editJSON(t, in.antigravitySettings, func(root map[string]any) {
-			root["permissions"].(map[string]any)["deny"] = []string{"read_file(*)"}
+			root["permissions"].(map[string]any)["deny"] = []string{"read_file(*)", inside}
 		})
-		if got := row(t, in); got.level != levelWarn || !strings.HasPrefix(got.detail, `"read_file(*)" in permissions.deny of `+in.antigravitySettings) {
+		if got := row(t, in); got.level != levelWarn || !strings.Contains(got.detail, fmt.Sprintf("with %q and %q, whatever", "read_file(*)", inside)) {
 			t.Errorf("row = %+v", got)
 		}
 	})

@@ -15,6 +15,7 @@
 package install
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ const (
 	antigravityHookTimeoutSec = 30
 
 	// maxAntigravityBytes bounds what is read of the plugin's files and of agy's
-	// config.json, all of which are a few KB.
+	// config.json and settings.json, all of which are a few KB.
 	maxAntigravityBytes = 1 << 20
 )
 
@@ -991,71 +992,64 @@ func AntigravityHubRule(hub string) string { return "write_file(" + hub + ")" }
 
 // AntigravityHubAccess reports what the permission rules in agy's settings.json say
 // about its sandbox and hub, which must be absolute. allowed is true when
-// permissions.allow has a write_file rule that covers hub and nothing takes it back.
-// deniedBy is the rule in permissions.deny that does: agy lets a deny win, and to
-// deny the read denies the write. A rule in permissions.ask changes nothing for the
-// sandbox. No file and no rule are the zero values.
+// permissions.allow has a write_file rule that covers hub and no rule takes it back.
+// denies are the rules in permissions.deny that do, for hub or a part of it: agy lets
+// a deny win, and to deny the read denies the write. A rule in permissions.ask changes
+// nothing for the sandbox. No file and no rule are the zero values.
 //
 // These are the rules of agy's Global scope. Those of its Project and Shared scopes
-// are in other files, in a form agy does not document, and are not read; nor is a
-// deny for only a part of the hub looked for.
-func AntigravityHubAccess(settingsPath, hub string) (allowed bool, deniedBy string, err error) {
+// are in other files, in a form agy does not document, and are not read.
+func AntigravityHubAccess(settingsPath, hub string) (allowed bool, denies []string, err error) {
 	data, present, err := readAntigravityFile(settingsPath)
 	if err != nil || !present {
-		return false, "", err
+		return false, nil, err
 	}
-	root, err := jsonObject(data)
+	// agy takes a byte order mark there, and encoding/json does not.
+	root, err := jsonObject(bytes.TrimPrefix(data, []byte("\ufeff")))
 	if err != nil {
-		return false, "", err
+		return false, nil, err
 	}
 	// Decoded one level at a time: nothing else in the file says anything about
 	// these rules.
 	var permissions map[string]json.RawMessage
 	if raw, ok := root["permissions"]; ok {
 		if err := json.Unmarshal(raw, &permissions); err != nil {
-			return false, "", fmt.Errorf("permissions: %w", err)
+			return false, nil, fmt.Errorf("permissions: %w", err)
 		}
 	}
-	covering := func(list string, actions ...string) (string, error) {
+	// matching is the rules of a list with one of actions and a target that matches.
+	matching := func(list string, matches func(target string) bool, actions ...string) ([]string, error) {
 		var rules []json.RawMessage
 		if raw, ok := permissions[list]; ok {
 			if err := json.Unmarshal(raw, &rules); err != nil {
-				return "", fmt.Errorf("permissions.%s: %w", list, err)
+				return nil, fmt.Errorf("permissions.%s: %w", list, err)
 			}
 		}
+		var out []string
 		for _, raw := range rules {
 			rule, _ := rawString(raw)
-			for _, action := range actions {
-				if antigravityRuleCovers(rule, action, hub) {
-					return rule, nil
-				}
+			action, target, _ := strings.Cut(rule, "(")
+			target, closed := strings.CutSuffix(target, ")")
+			if closed && slices.Contains(actions, action) && matches(target) {
+				out = append(out, rule)
 			}
 		}
-		return "", nil
+		return out, nil
 	}
-	if deniedBy, err = covering("deny", "write_file", "read_file"); err != nil || deniedBy != "" {
-		return false, deniedBy, err
+	covers := func(target string) bool { return target == "*" || isOrHolds(target, hub) }
+	closes := func(target string) bool { return covers(target) || isOrHolds(hub, target) }
+	denies, err = matching("deny", closes, "write_file", "read_file")
+	if err != nil {
+		return false, nil, err
 	}
-	allow, err := covering("allow", "write_file")
-	return allow != "", "", err
+	allows, err := matching("allow", covers, "write_file")
+	return len(allows) > 0 && len(denies) == 0, denies, err
 }
 
-// antigravityRuleCovers reports whether rule is `action(target)` with a target that
-// covers path: path itself, a folder above it (a rule holds for all that is under its
-// target) or `*`. The sandbox takes absolute paths only, so a relative or `~` target
-// covers nothing: filepath.Rel refuses it. Paths are compared by name, and symlinks
-// are not followed.
-func antigravityRuleCovers(rule, action, path string) bool {
-	target, ok := strings.CutPrefix(rule, action+"(")
-	if !ok {
-		return false
-	}
-	if target, ok = strings.CutSuffix(target, ")"); !ok {
-		return false
-	}
-	if target == "*" {
-		return true
-	}
-	rel, err := filepath.Rel(target, path)
+// isOrHolds reports whether dir is path or a folder above it, by name: symlinks are
+// not followed. One absolute and one relative path are neither, because filepath.Rel
+// refuses them: agy's sandbox takes no relative or `~` target.
+func isOrHolds(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

@@ -376,9 +376,13 @@ the same files and have not been run. Antigravity-specific notes:
   ```
 
   `install` does not write the rule, because the file is yours and the rule does more than open the sandbox: `agy`'s
-  file tools may then edit the hub without asking you. `director doctor` warns until the rule is in that file. It
-  does not see rules you save under Project or Shared in `/permissions`, and you can ignore the warning if your
-  sessions never use the sandbox.
+  file tools may then edit the hub without asking you. `director doctor` warns until the rule is in that file, and
+  about a `deny` rule there that closes the hub or a part of it. It does not see rules you save under Project or
+  Shared in `/permissions`. You can ignore the warning if your sessions never use the sandbox, or if your hub is
+  inside the folder you open `agy` in.
+- **In a linked git worktree, Auto mode needs a second rule.** The sandbox also hides the main repository's `.git`
+  there, so `git` and `director` both fail with `not a git repository`, and `director doctor` does not check for it.
+  For `director`, `"read_file(/Users/you/repo/.git)"` in the same list is enough.
 - **No guard, no nudges.** The Stop emit-guard and the context-fill handoff nudge read CC's transcript format,
   and a hook cannot add text after a tool call on `agy`, so `DIRECTOR_FLUSH_NUDGE_EVERY` does nothing there
   either.
@@ -661,7 +665,7 @@ events (or may hold some, when doctor could not read every log), a binary that m
 | **`install` refused** | Your `~/.claude/settings.json` has a malformed (non-object) `hooks` value. Director won't overwrite data it doesn't understand: fix the file, then re-run. |
 | **`install --copilot` or `uninstall --copilot` refused** | `~/.copilot/hooks/director.json` exists and is not fully Director's: either it is a file you wrote, or you added a command of your own (or a `powershell` field) to one of ours. Both verbs rewrite or delete that file whole, so Director refuses rather than destroy your work. Move your commands into another `*.json` in the same directory (Copilot loads them all), or point Director elsewhere with `DIRECTOR_COPILOT_HOOKS_PATH`, then re-run. `director doctor` names the events involved. |
 | **`install --antigravity` or `uninstall --antigravity` refused** | `hooks.json` or `plugin.json` in `~/.gemini/config/plugins/director/` is not Director's, cannot be parsed, or holds something you added; or the folder holds other files only; or a symlink stands where Director's skills go. Both verbs rewrite or delete these files whole, so Director refuses rather than destroy your work. Move what the message names, a file or the whole folder (a hook of your own belongs in `~/.gemini/config/hooks.json`), then re-run. |
-| **`director` fails in `agy` with `operation not permitted` or `file exists`** | `agy`'s terminal sandbox, on in Auto mode, hides the hub from the commands an agent runs. Add the `write_file` rule that `director doctor` names to `~/.gemini/antigravity-cli/settings.json`: see "Using Google Antigravity CLI?" in section 1. |
+| **`director` fails in `agy` with `operation not permitted` or `file exists`** | `agy`'s terminal sandbox, on in Auto mode, hides the hub from the commands an agent runs. Add the `write_file` rule that `director doctor` names to `~/.gemini/antigravity-cli/settings.json`: see "Using Google Antigravity CLI?" in section 1. In a linked git worktree the error can also be `not a git repository`, which takes the second rule described there. |
 | **Director is wired but silent in `agy`** | Run `director doctor`: it warns when the plugin is switched off (`agy plugin enable director` turns it back on) and fails when a hook lost its shape. If both are fine, read `$DIRECTOR_HUB/health/hook.log`: a line `no invocationNum in the payload` means this `agy` release changed what its hooks receive, which needs a Director update. A line `unknown hook event "preinvocation"` means the hooks reach a `director` older than v1.27.0: upgrade or remove it. `director doctor` names each one it finds, but the doctor of v1.27.0 and older does not know this check, and the command runs whichever `director` comes first on your `PATH`. `type -a director` lists them all. |
 | **`director doctor` fails `opencode hooks` on OpenCode 2** | OpenCode 2 refuses any plugin that lacks a default export (`export default { id, setup }`), and the plugin file on disk is the OpenCode 1 shape that earlier Director releases installed, so on OpenCode 2 it never loads and Director does not fire in OpenCode sessions (#89). `doctor` runs `opencode --version` to tell, and fails only when a line of its output is a version with major 2 or more and the installed plugin has no `export default` at the start of a line. OpenCode 1 is unaffected. Re-run `director install --opencode`: the plugin this release installs carries both shapes and loads on OpenCode 1 and 2. |
 
