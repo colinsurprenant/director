@@ -66,7 +66,7 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 ## What doctor can miss
 
-`director doctor` is a diagnostic. Three of these gaps cost a wrong line in its report. The other two cost more: the first can leave a process running, and the third can run a program from the working directory. They are accepted because each needs an unusual setup.
+`director doctor` is a diagnostic. Three of these gaps cost a wrong line in its report. The other two cost more: the first can leave a process running, and the third can run a program from the working directory. They are accepted because each needs an unusual setup. The last one is the exception: it includes linked worktrees, which are common, and is accepted because doctor cannot know where `agy` will be opened.
 
 **A probe can leave a process behind.** Doctor asks other programs about themselves, each under a time limit: `director version` (`runDirectorVersion`, `cmd/director/doctorchecks.go`), `opencode --version` (`runOpenCodeVersion`, `cmd/director/doctorcmd.go`) and `codex execpolicy check` (`runCodexExecpolicyCheck`, `cmd/director/doctorrules.go`). At the limit Go kills the process doctor started and no other. When that is a wrapper, such as a script that starts the native binary, the binary can keep running. Doctor itself moves on, because `WaitDelay` stops it from waiting on the pipe. Killing the whole process group needs different code per platform.
 

@@ -345,7 +345,7 @@ README, so a change here may need one there.
 - **Under a shared `agy` server, hooks see the server's environment.** A `DIRECTOR_DISABLE` or
   `DIRECTOR_HUB` set for one client does not reach them, and one set where the server starts
   applies to every session it serves, as on OpenCode 2 and on a shared Codex service.
-- **The terminal sandbox hides the hub.** Auto mode, the default on personal accounts where the
+- **The terminal sandbox hides `~/.director`.** Auto mode, the default on personal accounts where the
   sandbox is available, runs an agent's commands in a sandbox that shows them little outside the
   workspace, and so not `~/.director`. The hooks run outside it, so the block arrives, but a `director`
   command run in it fails. Seen on 1.6.5, in a real session: `show` got `operation not
@@ -356,8 +356,8 @@ README, so a change here may need one there.
   this because their hub was in a temp folder. Whatever the hub's rule, `git`
   fails when `agy` is opened where the sandbox does not show the whole repository, and with it
   every `director` command that finds the project from the checkout. In a linked worktree a
-  `read_file(<main repository>/.git)` rule cures it; in a subfolder, opening `agy` at the root
-  does (both live on 1.6.5).
+  `read_file(<main repository>/.git)` rule is enough for `director`, though not for a commit;
+  in a subfolder, the cure is to open `agy` at the root (all live on 1.6.5).
 - **The shared skills name Codex's commands.** On a machine that also has Codex or Copilot
   wired, `agy` lists `director-handoff` beside `director:handoff`. It works, but it calls its
   sibling `$director-complete`, where `agy` would say `/director-complete`. Rewriting the
