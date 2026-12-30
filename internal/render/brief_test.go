@@ -439,10 +439,17 @@ func TestBriefFleetNamesUnreadableProjectLinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BriefFleet: %v", err)
 	}
+	reason := func(name string) string {
+		_, err := os.Stat(filepath.Join(projects, name))
+		if err == nil {
+			t.Fatalf("the link %q resolves", name)
+		}
+		return err.Error()
+	}
 	at := -1
 	for _, want := range []string{
-		"# project: gone\n\n(cannot read this project: link to " + filepath.Join(hub, "nowhere") + ": ",
-		"# project: loop\n\n(cannot read this project: link to " + filepath.Join(projects, "loop") + ": ",
+		"# project: gone\n\n(cannot read this project: link to " + filepath.Join(hub, "nowhere") + ": " + reason("gone") + ")\n",
+		"# project: loop\n\n(cannot read this project: link to " + filepath.Join(projects, "loop") + ": " + reason("loop") + ")\n",
 		"# project: zulu\n\n## outlook\n",
 	} {
 		i := strings.Index(out, want)

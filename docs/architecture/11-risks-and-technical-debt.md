@@ -50,7 +50,7 @@ This table comes from a search of the non-test code for file writes. Treat it as
 
 **Concurrent renders can finish out of order.** The last render to replace the manifest may have read an earlier version of the log. The manifest is a health artifact. It never feeds the digest.
 
-**On Windows an open manifest or fleet row is not replaced.** The rename fails while another process holds the file open in the way most programs open one, Director's own readers included. A render then prints a warning and its output as usual, and the manifest stays as it was until a later render replaces it. A heartbeat that meets this is lost until the next one.
+**On Windows an open manifest or fleet row is not replaced.** The rename fails while another process holds the file open in the way most programs open one, Director's own readers included. A render then prints a warning and its output as usual, and the manifest stays as it was until a later render replaces it. A heartbeat that meets this is lost until the next one, and a session that ends can leave its row behind, a ghost like the ones above.
 
 The fleet races change what an injected ground truth says about other live sessions on the checkout (the banner's `⚠ N other live session(s)` and the `## Other sessions` note), and the nudge races change how often an opt-in nudge fires. Neither code path writes to the event log.
 
