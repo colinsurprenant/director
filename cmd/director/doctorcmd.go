@@ -522,8 +522,8 @@ func antigravitySandboxCheck(in doctorInputs) (check, bool) {
 	switch {
 	case err != nil:
 		return check{antigravitySandboxTitle, levelWarn, fmt.Sprintf(
-			"cannot read %s (%v), so whether it opens the hub (%s) to agy's terminal sandbox is unknown. Repair that file first, then make sure permissions.allow in it holds %q; %s. Ignore this if your sessions never use the sandbox.",
-			in.antigravitySettings, err, in.hub, rule, cost)}, true
+			"cannot read %s (%v), so whether it opens the hub (%s) to agy's terminal sandbox is unknown. %s Repair that file first, then make sure permissions.allow in it holds %q; %s. Ignore this if your sessions never use the sandbox.",
+			in.antigravitySettings, err, in.hub, auto, rule, cost)}, true
 	case len(denies) > 0:
 		quoted := make([]string, len(denies))
 		for i, d := range denies {

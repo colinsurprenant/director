@@ -78,7 +78,7 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 **The Antigravity sandbox row looks at the hub's path and at one settings file.** So the row can be a ✓ while a `director` command fails in the sandbox:
 
-- in a linked git worktree or a subfolder of a repository, where the sandbox does not show the whole repository, `git rev-parse` fails and `director` with it (`internal/identity/workstream.go`);
+- in a linked git worktree or a subfolder of a repository, where the sandbox does not show the whole repository, `git rev-parse` fails, and with it every command that finds the project from the checkout (`internal/identity/workstream.go`);
 - a project folder that is a symlink to a place outside the hub is not covered by the rule, which names the hub (`AntigravityHubAccess`, `internal/install/antigravity.go`);
 - a deny can come from somewhere else than that file: the Project and Shared scopes of Antigravity's `/permissions`, which are kept in a form Antigravity does not document, or the settings one session was given with `agy --settings`.
 
@@ -104,7 +104,7 @@ Limitations accepted with the Antigravity CLI adapter.
 
 **One model call after a compaction can lack the ground truth.** Antigravity compacts between the hook and the call. Forcing one more call at turn end would close the gap, but it spends a call and can rewrite a finished answer.
 
-**An agent's own `director` commands fail in Antigravity's sandbox until the user adds a rule.** Auto mode, the default on personal accounts, turns the sandbox on, and it hides the hub from those commands; the hooks are not affected. `director install` grants the hub in Claude Code's sandbox but not here, because the rule would go into a settings file the adapter otherwise leaves alone and would also let Antigravity's file tools edit the hub without asking. `director doctor` warns and names the rule.
+**An agent's own `director` commands fail in Antigravity's sandbox until the user adds a rule.** Auto mode, the default on personal accounts, turns the sandbox on, and it hides `~/.director` from those commands; the hooks are not affected. `director install` grants the hub in Claude Code's sandbox but not here, because the rule would go into a settings file the adapter otherwise leaves alone and would also let Antigravity's file tools edit the hub without asking. `director doctor` warns and names the rule.
 
 ## Schema eras, version skew and retired surfaces
 

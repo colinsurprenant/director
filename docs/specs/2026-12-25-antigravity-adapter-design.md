@@ -347,17 +347,17 @@ README, so a change here may need one there.
   applies to every session it serves, as on OpenCode 2 and on a shared Codex service.
 - **The terminal sandbox hides the hub.** Auto mode, the default on personal accounts where the
   sandbox is available, runs an agent's commands in a sandbox that shows them little outside the
-  workspace, and not the hub. The hooks run outside it, so the block arrives, but a `director`
+  workspace, and so not `~/.director`. The hooks run outside it, so the block arrives, but a `director`
   command run in it fails. Seen on 1.6.5, in a real session: `show` got `operation not
   permitted` on the log, and `emit` could not create the project's folder. With
   `write_file(<hub>)` in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`
   both work. The file is the user's and the rule also covers `agy`'s file tools, so `install`
   does not write it: doctor names it (section 6). The live checks before the merge missed
-  this because their hub was in a temp folder. Whatever the hub's rule, `git
-  rev-parse` fails, and `director` with it, when `agy` is opened where the sandbox does not show
-  the whole repository. In a linked worktree `read_file(<main repository>/.git)` is enough for
-  `director`; in a subfolder it takes `read_file` for the whole repository, or `agy` opened at
-  the root (all live on 1.6.5).
+  this because their hub was in a temp folder. Whatever the hub's rule, `git`
+  fails when `agy` is opened where the sandbox does not show the whole repository, and with it
+  every `director` command that finds the project from the checkout. In a linked worktree a
+  `read_file(<main repository>/.git)` rule cures it; in a subfolder, opening `agy` at the root
+  does (both live on 1.6.5).
 - **The shared skills name Codex's commands.** On a machine that also has Codex or Copilot
   wired, `agy` lists `director-handoff` beside `director:handoff`. It works, but it calls its
   sibling `$director-complete`, where `agy` would say `/director-complete`. Rewriting the
