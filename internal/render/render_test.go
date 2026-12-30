@@ -151,6 +151,29 @@ func TestWriteManifestReplacesCompleteFile(t *testing.T) {
 	}
 }
 
+// The umask cuts a wider mode only when a file is created, so a manifest someone
+// opened up for others must not lose that on the next render.
+func TestWriteManifestKeepsWiderMode(t *testing.T) {
+	hub := t.TempDir()
+	if err := WriteManifest(hub, Manifest{RepoKey: "widget"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(hub, "health", "render-manifest.widget.json")
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteManifest(hub, Manifest{RepoKey: "widget", Events: 1}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o666 {
+		t.Errorf("a second render left the manifest with mode %v, want -rw-rw-rw-", got)
+	}
+}
+
 func TestWriteManifestCleansUpFailedRename(t *testing.T) {
 	hub := t.TempDir()
 	dir := filepath.Join(hub, "health")
