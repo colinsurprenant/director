@@ -421,7 +421,8 @@ triages only loops the log doesn't already carry.
 
 ### The CHARTER: where you steer
 
-`adopt` scaffolds `~/.director/projects/<repo-key>/CHARTER.md` with placeholders. Intent isn't in the code,
+`adopt` scaffolds `projects/<repo-key>/CHARTER.md` in the hub (`~/.director`, or your `DIRECTOR_HUB`), with
+placeholders. Intent isn't in the code,
 so the content comes from you, but you don't have to write it from scratch: run **`/director:adopt`** and
 confirm the proposal it drafts from the repo's own docs (the recommended path), or hand-edit the stub (the
 fallback, and still the way to steer it afterwards):

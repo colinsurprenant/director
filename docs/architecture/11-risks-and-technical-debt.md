@@ -62,6 +62,30 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 **`DIRECTOR_BIN` is used as set.** A relative value would name a file in the opened repository, or on Antigravity CLI in the plugin's folder. It is the user's explicit choice, and the README asks for an absolute path.
 
+## What doctor can miss
+
+`director doctor` is a diagnostic: a gap here costs a wrong or a missing line in its report, not an event or a setting. These gaps are accepted, because each needs an unusual setup and a fix would add more code than the line is worth.
+
+**A probe can leave a process behind.** Doctor asks other programs about themselves, each under a time limit: `director version` (`runDirectorVersion`, `cmd/director/doctorchecks.go`), `opencode --version` (`runOpenCodeVersion`, `cmd/director/doctorcmd.go`) and `codex execpolicy check` (`runCodexExecpolicyCheck`, `cmd/director/doctorrules.go`). At the limit Go kills the process doctor started and no other. When that is a wrapper, such as a script that starts the native binary, the binary can keep running. Doctor itself moves on, because `WaitDelay` stops it from waiting on the pipe. Killing the whole process group needs different code per platform.
+
+**The closing line about `DIRECTOR_DISABLE` does not tell the harnesses apart.** Doctor warns when the variable is set in its own shell or pinned in the `env` block of Claude Code's settings, and `hasDisabled` (`cmd/director/doctorcmd.go`) takes either as "switches hooks off". A pin in the settings reaches Claude Code alone, and an export reaches what is started from that shell, so a wired Codex can still run its hooks. The warning itself names the place it read.
+
+**`GODEBUG=execerrdot=0` lets doctor run a harness from the working directory.** Go refuses to run a program it found through a relative `PATH` entry unless that setting switches the refusal off. Doctor's lookups of `opencode` and `codex` rely on the refusal. Its lookup of `director` does not: there the path decides.
+
+**A bare `DIRECTOR_BIN` name is looked up by Go, not the way a shell does it.** A literal `~/bin` entry on `PATH` is expanded when doctor walks `PATH` (`resolvePathEntry`, `cmd/director/doctorchecks.go`) but not in this lookup, and a hit through a relative entry hides an absolute one that comes later.
+
+Sources: none absorbed. From the open-items `01M5WJM5A5J60G6TZ3XMGWGEHY`, `01M8MZA1YHSWHQANKN9C1VSK6G` and `01M8MSYH7YQKBSVXQ8W23E9356`.
+
+## Merged and hand-edited logs
+
+`Store.Append` refuses an id the log already holds, and `emit` makes ids from the clock. A log that was merged from two machines, or edited by hand, can break what the read side takes from that. Both cases below are accepted until the multi-machine work, which is what would produce such logs.
+
+**A handoff that stands twice is listed twice.** The fold appends each surviving handoff line to its workstream's stack (`Fold`, `internal/render/fold.go`), so one position whose line is repeated shows as two parallel positions. A handoff that names it retires both.
+
+**The brief's age line trusts the id that sorts last.** `staleLine` (`internal/render/brief.go`) measures age from `LastID`, the highest id as a string. A lowercase id sorts after the uppercase ones, and an event written while the clock was ahead carries a time in the future, so the line can call positions stale that are not. When the last id does not parse, the line is left out.
+
+Sources: none absorbed. From the open-items `01M8MSYH7YQKBSVXQ8W23E9356` and `01M8MYPQ92EATKSKM021GHTXB0`.
+
 ## Antigravity's undocumented transcript
 
 Limitations accepted with the Antigravity CLI adapter.

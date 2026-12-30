@@ -329,3 +329,17 @@ Added 2026-12-25. `resolve --to` is built on its own, with a reason that every c
 - **Work item 6 in [Work breakdown](#work-breakdown)** is done, in another shape on the read side: the fold does not carry the destination, a lookup beside it does. A body that does not start with `resolved-to: ` is no longer ignored on read: it is the reason.
 - **The command examples in [The four dispositions](#the-four-dispositions).** Every `director resolve` there now needs its reason, on stdin or as an argument. DONE says where the work happened.
 - **`--to` in the CLI.** It is checked as described, and has to look like an address when it is not a whole ULID, because a mistyped id would pass as a file name.
+
+### Nothing detects that a workstream is finished
+
+Added 2026-12-29. Decision `01M4XA2A1Z4EXCAS4QW24RF1V1` dropped the detection that `01M3Z83FSY4P2GH32QA6YR4VTH` planned, and v1.24.0 made a handoff retire exactly what it names ([ADR 0005](../adr/0005-workstream-identity-and-exact-retirement.md)). It changes these passages:
+
+- **The last paragraph of [Trigger and heads-up](#trigger-and-heads-up).** There is no nudge for a dead sibling. The end of a workstream is the moment someone runs `/director:complete <workstream>`, and that is where its own items get a disposition.
+- **`/director:complete` in [Relation to the other ceremonies](#relation-to-the-other-ceremonies).** It is not reached through detection, and handoff is not the only boundary verb. The four dispositions and the guardrail stand.
+- **Work item 2 in [Work breakdown](#work-breakdown).** There is no complete-vs-handoff build to order it against.
+
+### An accepted limit goes to the architecture docs
+
+Added 2026-12-29 (decision `01MB270AGP13KWJ1NJ1B7AZKNP`). The routing table has no row for a known limit that nobody plans to fix. It is not backlog, so the tracker is the wrong home, and it is not a loop, so the log is too. Its home is [section 11 of the architecture docs](../architecture/11-risks-and-technical-debt.md), with the reason it is accepted, and the item closes with `resolve --to` naming the path and heading. The order is the one MIGRATE has: the text is merged first, then the item is closed.
+
+The first triage was also run by hand, on Director's own log, before the command exists. The [dogfood plan](#dogfood-plan) for the built command stands.

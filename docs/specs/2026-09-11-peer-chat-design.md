@@ -1,7 +1,7 @@
 # Parley: peer chat one layer above the ledger
 
 **Date:** 2026-09-11, revised 2026-09-12 after the Codex review
-**Status:** Built through M7 and scored (see [Amendments](#amendments)); the design sections below are as pruned with Colin on 2026-09-12 (decision `01M29XBSA16HGN60GG0E7NH961`). The spec lives in this repo; the code lives in the sibling repo `parley` (decisions `01M28JTABETHAT9Y54AGCXJD4B`, `01M29WGYMGQW8KHDVFXG584MD4`). Next: the three-arm experiment, Parley open-item `01M2R912H5YZ0Q2GKE17WX3TC6`.
+**Status:** Built through M7 and scored (see [Amendments](#amendments)); the design sections below are as pruned with Colin on 2026-09-12 (decision `01M29XBSA16HGN60GG0E7NH961`). The spec lives in this repo; the code lives in the sibling repo `parley` (decisions `01M28JTABETHAT9Y54AGCXJD4B`, `01M29WGYMGQW8KHDVFXG584MD4`). The comparison left open after M7 has run, and Parley stays a sibling project (see [Step 9, settled](#step-9-settled)).
 **LOG refs:** open-item `01M28GWJX2ZJDBWE77TGNTAWDP` (the direction), note `01M28HQ9B9V197PGK6J36Y3S5R` (the stream-with-cursor framing and the cost analysis), notes `01M28HYTSKP0F73E55S481EA12` / `01M28J0C8NS5PEP3D3BYEGRCDB` / `01M28J11060BSZYV27GC5MF9N9` (the per-harness scouting, verified 2026-09-11), decision `01M28JTABETHAT9Y54AGCXJD4B` (sibling project during prototyping), note `01M28K412VQNY9TGF4TQWWPDFH` (spec here, code there, the cross-repo bridge), notes `01M28YM124NX4KN2742NV5PME6` / `01M29364M5G9QZCRMMFEYWDAT4` (the Orca analysis and its correction), note `01M29WF1M3KP0CPFE0KRSRGFFE` (the Codex review and its assessment), decision `01M29WGYMGQW8KHDVFXG584MD4` (the name). Charter anchors: `01KWT2N2` (single-human by design), `01KWT2ND` (the fold is the merge), `01KWT2NQ` (write side frozen).
 
 ## Trigger
@@ -259,3 +259,7 @@ Step 9 promised a sibling-versus-subcommand call on evidence. M7 did not produce
 ### Handed back to Director
 
 The run surfaced one Director read-model gap, now open-item `01M2XF7734AVMZ0D4FKWEM9H04` in this repo: `render` lists a superseded decision beside its replacement with no supersession marker, and the reconciling note is absent from the digest, so a ledger-only reader sees two conflicting contracts until they open the bodies. Post-M7 ergonomics for a run inside an adopted project are Parley open-item `01M2KCHQJB4DV233FAJG8JM8T8`.
+
+### Step 9, settled
+
+Added 2026-12-29. Two passages above are out of date. The comparison named under [What M7 did not decide](#what-m7-did-not-decide) ran as Parley's M9 (Parley decision `01M3TGDZRG7A6PRAD9A6T12XVJ`), and Parley is public as its own repository. So step 9 has its answer: Parley stays a sibling, as decision `01M28JTABETHAT9Y54AGCXJD4B` had it, with the promotion convention and the nick as the only couplings, and there is no `director chat` subcommand.

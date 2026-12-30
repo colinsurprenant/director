@@ -486,9 +486,9 @@ func buildGroundTruth(in Input, hub, hookEvent string, ws identity.Workstream, f
 // isCodexTranscript reports whether a hook payload's transcript_path identifies
 // a Codex session: Codex rollouts live under a .codex directory with a
 // `rollout-` basename, neither of which a Claude Code transcript carries.
-// Best-effort by design — a wrong guess costs only a command name the human can
-// map (/director:complete vs $director-complete), never state — and an empty
-// path (payload without one) reads as Claude Code. The path is normalized to
+// Best-effort by design: a wrong guess writes nothing wrong to the log, but it
+// costs more than a command name (see agentFlavor). An empty path (payload
+// without one) reads as Claude Code. The path is normalized to
 // forward slashes so a '/'-separated payload examined on a '\'-separated host
 // (or vice versa) can't dodge the .codex segment check.
 func isCodexTranscript(path string) bool {
@@ -523,9 +523,11 @@ func hookAgentFromEnv() string {
 // adapter that fabricates its own payloads (the OpenCode plugin) names itself in
 // the `agent` field; then the DIRECTOR_HOOK_AGENT env channel the install writes
 // into the command string; then Codex, detected from the transcript path; and
-// everything else reads as Claude Code — the same best-effort stance as
-// isCodexTranscript (a wrong guess on the namespace costs only a command name
-// the human can map, never state).
+// everything else reads as Claude Code. A wrong guess names commands the human
+// has to map (/director:complete vs $director-complete), and it also decides the
+// --add-dir line of the protocol (protocolFor), whether a subagent refreshes its
+// parent's fleet row (subagentRefreshesRow) and whether a print-mode run is muted
+// (muteReason).
 func agentFlavor(in Input) string {
 	if in.Agent != "" {
 		return in.Agent
