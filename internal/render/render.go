@@ -435,3 +435,20 @@ func NoControl(s string) string {
 		return r
 	}, s)
 }
+
+// NoControlLines is NoControl for a text that keeps its lines, such as a CHARTER:
+// line feeds and tabs stay, a CRLF becomes a line feed, and every other control
+// character becomes a space, so the text can hold no terminal escape sequence.
+func NoControlLines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	acts := func(r rune) bool { return r != '\n' && r != '\t' && event.IsControlRune(r) }
+	if strings.IndexFunc(s, acts) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if acts(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}

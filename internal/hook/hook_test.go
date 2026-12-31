@@ -3400,3 +3400,25 @@ func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 		t.Errorf("the health log should name the file and not its content:\n%s", health)
 	}
 }
+
+// TestSessionStartNeutralizesCharterControls: the CHARTER is injected as written,
+// lines and all, except that no control character in it reaches the block.
+func TestSessionStartNeutralizesCharterControls(t *testing.T) {
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	dir := filepath.Join(hub, "projects", mustResolve(t, repo).RepoKey)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CHARTER.md"), []byte("# Goal\r\n\tship\x1b[2J it\n- one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
+	var out bytes.Buffer
+	if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if ctx := injectedContext(t, out.String()); !strings.Contains(ctx, "## CHARTER\n# Goal\n\tship [2J it\n- one\n") {
+		t.Errorf("the CHARTER should keep its lines and lose its controls:\n%q", ctx)
+	}
+}
