@@ -213,6 +213,9 @@ func TestStoredRepoKeyMustBeAPlainName(t *testing.T) {
 		t.Run(fmt.Sprintf("key %d", i), func(t *testing.T) {
 			dir := newRepo(t)
 			path := plantState(t, dir, "repo-key", key+"\n")
+			// Not the whole path: git spells the temp folder its own way, on Windows
+			// with the long names where the test has RUNNER~1.
+			named := filepath.Join(filepath.Base(dir), ".director", "repo-key")
 			for name, resolve := range map[string]func() error{
 				"RepoKey": func() error { _, err := RepoKey(dir); return err },
 				"Resolve": func() error { _, err := Resolve(dir); return err },
@@ -221,7 +224,7 @@ func TestStoredRepoKeyMustBeAPlainName(t *testing.T) {
 				if err == nil {
 					t.Fatalf("%s accepted the stored key", name)
 				}
-				if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "MARKER") {
+				if !strings.Contains(err.Error(), named) || strings.Contains(err.Error(), "MARKER") {
 					t.Errorf("%s: the message must name the file and not its content: %v", name, err)
 				}
 			}
@@ -299,8 +302,9 @@ func TestRepoKeyFallsBackWhenTheRemoteGivesNoName(t *testing.T) {
 func TestOversizedIdentityFilesAreRefused(t *testing.T) {
 	for _, name := range []string{"repo-key", "workstream-id"} {
 		dir := newRepo(t)
-		path := plantState(t, dir, name, strings.Repeat("a", maxStateBytes+1))
-		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), path) {
+		plantState(t, dir, name, strings.Repeat("a", maxStateBytes+1))
+		named := filepath.Join(filepath.Base(dir), ".director", name)
+		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), named) {
 			t.Errorf("%s over the limit: error %v, want a refusal that names the file", name, err)
 		}
 		plantState(t, dir, name, strings.Repeat("a", maxStateBytes))
