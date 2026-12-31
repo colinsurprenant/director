@@ -51,7 +51,7 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 		// rather than derived again: a silent switch to another key would hide the
 		// project's own log. The content stays out of the message, which agents read.
 		if !event.ValidRepoKey(k) {
-			return "", fmt.Errorf("the repo key stored in %s is not a plain name (letters, digits, '.', '_' and '-'), so Director does not use it; delete that file and the key is derived again", keyPath)
+			return "", fmt.Errorf("the repo key stored in %s cannot name a project folder (letters, digits, '.', '_' and '-', and no name Windows reserves), so Director does not use it; delete that file and the key is derived again", shown(keyPath))
 		}
 		return k, nil
 	}
@@ -66,32 +66,63 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 	return key, nil
 }
 
-// refuseTrackedState refuses a checkout whose .director/ holds anything git tracks.
-// Director keeps that folder out of git, so tracked content came with the
-// repository, and each piece of it can speak for another project: a key can name
-// one, and a symlinked .director can be another checkout's own folder. An untracked
-// .director, a symlink the user made included, is the user's.
+// refuseTrackedState refuses a checkout whose .director/ came with the repository:
+// git tracks something in it, or it is a git checkout of its own. Director keeps the
+// folder out of git and never makes it a repository. What a repository ships there
+// can speak for another project: a key can name one, and a symlinked .director can
+// be another checkout's own folder. An untracked .director, a symlink the user made
+// included, is the user's.
+//
+// The second test is for a submodule. While the branch that has it is checked out git
+// tracks it, but switching to a branch without it leaves the folder, untracked.
 //
 // The match ignores case, because .Director opens as .director on the usual macOS
 // and Windows filesystems. It is a global option and not pathspec magic, so an
 // environment that turns pathspec matching off makes git fail, and the checkout is
 // refused rather than trusted.
 //
-// The message offers only the command that also deletes the files. With --cached
-// they would stay, untracked, and be trusted from then on, and agents act on what
-// they read here.
+// Two ways in stay open, and the README names them: a name that only an HFS+ volume
+// takes for .director, and an unpacked archive that git does not track yet.
+//
+// The message gives no command, since agents act on what they read here and no single
+// one is right: --cached leaves hostile files in place, untracked and so trusted, and
+// in a home folder that is a git repository .director can be the hub itself.
 func refuseTrackedState(top string, git gitRunner) error {
+	dir := filepath.Join(top, stateDir)
 	out, err := git(top, "--icase-pathspecs", "ls-files", "-z", "--", stateDir)
 	if err != nil {
-		return fmt.Errorf("cannot tell whether git tracks %s: %w", filepath.Join(top, stateDir), err)
+		return fmt.Errorf("cannot tell whether git tracks %s: %w", shown(dir), err)
 	}
+	why := "git tracks files in it"
 	if out == "" {
-		return nil
+		if !leftBySubmodule(dir) {
+			return nil
+		}
+		why = "it is a git checkout of its own"
 	}
-	// The folder as the repository spells it (-z: git would quote some names). Only
-	// its case can differ, so none of the repository's text gets into the message.
-	name := out[:len(stateDir)]
-	return fmt.Errorf("git tracks files in %s, so they came with the repository and Director does not use them; `git rm -r %s` removes them and Director writes its own (in a repository of your own, read \"Hub layout\" in Director's README first: its stored key can differ from the one Director would write)", filepath.Join(top, name), name)
+	return fmt.Errorf("%s came with the repository (%s), so Director does not use it and does nothing here; what to do is under \"Hub layout\" in Director's README, and depends on whose repository this is: ask the user before you remove or untrack anything", shown(dir), why)
+}
+
+// leftBySubmodule reports whether dir is a real folder that is a git checkout of its
+// own. A symlink is not: git removes a tracked one with the branch that has it, so
+// one that is still there is the user's, wherever it points.
+func leftBySubmodule(dir string) bool {
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// shown is path as a message may print it: a submodule's path is the repository's
+// text, and must not send a control character to a terminal.
+func shown(path string) string {
+	return strings.Map(func(r rune) rune {
+		if event.IsControlRune(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(path, "\uFFFD"))
 }
 
 // deriveRepoKey runs the §4.3 fallback chain: a normalized remote URL when one
@@ -216,10 +247,10 @@ const maxStateBytes = 4096
 func readState(path string) (string, error) {
 	if fi, err := os.Lstat(path); err == nil {
 		if !fi.Mode().IsRegular() {
-			return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it; delete it and it is written again", path)
+			return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it; delete it and it is written again", shown(path))
 		}
 		if fi.Size() > maxStateBytes {
-			return "", fmt.Errorf("%s is larger than any repo key or workstream id (%d bytes), so Director does not read it; delete it and it is written again", path, fi.Size())
+			return "", fmt.Errorf("%s is larger than any repo key or workstream id (%d bytes), so Director does not read it; delete it and it is written again", shown(path), fi.Size())
 		}
 	}
 	b, err := os.ReadFile(path)

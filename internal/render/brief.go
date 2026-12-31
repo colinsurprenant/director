@@ -86,6 +86,10 @@ func BriefFleet(hub string) (string, error) {
 // LOG once and joins the CHARTER outlook with the folded narrative. A missing LOG
 // is an empty fold (the store maps missing-file to empty), not an error.
 func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
+	// Before the CHARTER is read: the store checks the key only when it reads the log.
+	if err := event.CheckKeySegment(repoKey); err != nil {
+		return err
+	}
 	// A folder name of the hub, so not always a canonical key.
 	fmt.Fprintf(b, "# project: %s\n", NoControl(repoKey))
 

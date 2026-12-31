@@ -287,8 +287,11 @@ func validProjectKey(project string) error {
 	if project == "." || project == ".." {
 		return fmt.Errorf("invalid project key %q", project)
 	}
-	if !event.ValidRepoKey(project) {
+	if !event.ValidWorkstreamName(project) {
 		return fmt.Errorf("invalid project key %q: only [A-Za-z0-9._-] allowed", project)
+	}
+	if err := event.CheckKeySegment(project); err != nil {
+		return fmt.Errorf("invalid project key: %w", err)
 	}
 	return nil
 }

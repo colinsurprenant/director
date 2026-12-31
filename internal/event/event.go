@@ -166,7 +166,7 @@ func ValidRepoKey(key string) bool {
 // folder with an unusual name is still inside the hub.
 func CheckKeySegment(key string) error {
 	if key == "." || !filepath.IsLocal(key) || filepath.Base(key) != key {
-		return fmt.Errorf("repo key %q is not a single path segment", key)
+		return fmt.Errorf("repo key %q is not a single path segment, or is a name Windows reserves", key)
 	}
 	return nil
 }

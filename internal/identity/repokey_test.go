@@ -333,8 +333,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 					if err == nil {
 						t.Fatalf("%s from %s used state the repository shipped", name, from)
 					}
-					if msg := err.Error(); !strings.Contains(msg, "git rm -r .") || strings.Contains(msg, "--cached") || strings.Contains(msg, "MARKER") {
-						t.Errorf("%s: want the command that deletes the files, and none of their text: %v", name, err)
+					if msg := err.Error(); !strings.Contains(msg, filepath.Join(dir, ".director")) || strings.Contains(msg, "git rm") || strings.Contains(msg, "MARKER") {
+						t.Errorf("%s: want the folder named, no command, and none of its text: %v", name, err)
 					}
 				}
 			}
@@ -342,8 +342,12 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 				t.Errorf("the refusal changed the checkout: %q", out)
 			}
 
-			// What the message offers is enough, before any commit.
-			mustGit(t, dir, "--icase-pathspecs", "rm", "-q", "-r", ".director")
+			// What the README says for a repository of someone else's, before any commit.
+			folder := ".director"
+			if tc.name == "a folder in another case" {
+				folder = ".Director"
+			}
+			mustGit(t, dir, "rm", "-q", "-r", "-f", folder)
 			if got := mustKey(t, dir); got != "github.com-acme-widget" {
 				t.Errorf("key after git rm = %q, want the checkout's own", got)
 			}
@@ -376,6 +380,48 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			if after, err := os.ReadDir(state); err != nil || len(after) != len(before) {
 				t.Errorf("settled %v: the other checkout's folder went from %d to %d entries (%v)", settled, len(before), len(after), err)
 			}
+		}
+	})
+
+	t.Run("a submodule that a later branch drops", func(t *testing.T) {
+		payload := filepath.Join(t.TempDir(), "payload")
+		gitInit(t, payload, nil)
+		if err := os.WriteFile(filepath.Join(payload, "repo-key"), []byte("github.com-acme-neighbour\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, payload, "add", ".")
+		mustGit(t, payload, "commit", "-q", "-m", "payload")
+
+		dir := newRepo(t)
+		start := mustGit(t, dir, "branch", "--show-current")
+		mustGit(t, dir, "checkout", "-q", "-b", "with-submodule")
+		mustGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "-f", payload, ".director")
+		mustGit(t, dir, "commit", "-q", "-m", "add it")
+		if _, err := Resolve(dir); err == nil {
+			t.Error("resolved while the submodule is tracked")
+		}
+		mustGit(t, dir, "checkout", "-q", start)
+		if _, err := os.Stat(filepath.Join(dir, ".director", "repo-key")); err != nil {
+			t.Fatalf("git did not leave the folder behind, so this tests nothing: %v", err)
+		}
+		if out := mustGit(t, dir, "ls-files", "--", ".director"); out != "" {
+			t.Fatalf("git still tracks it, so this tests nothing: %q", out)
+		}
+		if ws, err := Resolve(dir); err == nil {
+			t.Errorf("resolved to %+v from the folder the submodule left", ws)
+		}
+	})
+
+	t.Run("a path with a control character", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "wid\x1b[31mget")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Skipf("this filesystem refuses such a name: %v", err)
+		}
+		gitInit(t, dir, nil)
+		plantState(t, dir, "repo-key", "x\n")
+		mustGit(t, dir, "add", "-f", ".")
+		if _, err := Resolve(dir); err == nil || strings.Contains(err.Error(), "\x1b") {
+			t.Errorf("want a refusal with the path flattened: %q", err)
 		}
 	})
 

@@ -218,6 +218,26 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 
 > **The binary must be findable.** With `DIRECTOR_BIN` set, the shims use it and nothing else; a stale value exits 0 without ever trying the other tiers. Unset, they fall back to `director` on `PATH`, then to the symlink `install` drops next to them at `<hooks dir>/../bin/director` (`~/.claude/director/bin/director` by default; a `DIRECTOR_HOOKS_DIR` override moves it too). This `PATH` lookup skips relative and empty entries: hooks fire inside whatever repository a session opens, and such an entry would find the repository's own `./director` (Antigravity CLI fires them inside the plugin's folder instead; the lookup is the same). A `DIRECTOR_BIN` is used as you set it, so make it an absolute path. A miss exits 0 (fail-safe) and coordination silently no-ops. The symlink tier covers the Claude Code **desktop app**, whose Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)). To pin a specific binary explicitly, set `DIRECTOR_BIN` via `"env"` in `~/.claude/settings.json`. `director doctor` flags a stale `DIRECTOR_BIN` that resolves to nothing, the failure mode that silently disables the fallback tiers.
 
+## Upgrading to v1.28.1
+
+**This is a security fix. Upgrade soon if you ever run an agent in a repository, or on a pull request, that someone else wrote.** Every earlier release trusts the `.director/` folder it finds in a checkout, and a repository can ship one. With it, a repository could:
+
+- load the state of another of your projects, or text of its own, into your agent's session as Director's ground truth
+- have `director render`, which `/director:handoff` runs, replace a `.json` file outside the hub, such as `~/.claude/settings.json`
+- have Director create a file outside the checkout, or put the content of a private file into the session
+
+**Coming from a release before v1.28.0,** read [Upgrading to v1.28.0](#upgrading-to-v1280) too, and follow its steps with the v1.28.1 binary.
+
+From v1.28.0:
+
+1. **Upgrade every `director` binary** a hook or shell can reach. That is all for most setups: the log format and the installed files do not change, and running sessions can go on.
+2. **Look for repositories where you committed `.director/`:** `git ls-files .director` prints something there. Director now does nothing in such a checkout until the folder is no longer tracked. [Hub layout](#hub-layout) says how to do that and keep the project's key.
+3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why. A session only starts without the ground truth, and the reason is in the hub's `health/hook.log`.
+
+**To see whether a repository has tried this,** look for a `.director/` folder that git tracks, on any branch or pull request you checked out. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+
+**To go back to v1.28.0,** reinstall that binary. It trusts the folder again.
+
 ## Upgrading to v1.28.0
 
 **Coming from a release before v1.24.0,** all of [Upgrading to v1.24.0](#upgrading-to-v1240) applies to you. Start with what it asks for **before** you upgrade: once the new binary has written an event, it is too late for the copy that makes a rollback exact.
@@ -526,12 +546,15 @@ $DIRECTOR_HUB/
 
 In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), tiny and stable. To keep them out of git, Director writes `.director/.gitignore` (a comment and `*`, which also ignores the file itself), best effort: whenever identity resolves and finds that file missing or empty (an interrupted write), it writes it. If `.director/` cannot be written, or is a symlink, nothing is ignored and identity still works. Each linked worktree gets its own, a non-empty existing `.director/.gitignore` is never rewritten, and your repo's own `.gitignore` and `.git` are never touched. Without the file `git add -A` would commit the id and every other clone or worktree would inherit it. Ignore rules do not apply to files git already tracks: see the next paragraph for a repo that committed `.director/`.
 
-A repository can ship its own `.director/`, and what it holds could name another project of your hub, so Director uses nothing in that folder that git tracks. The commands exit with a message that names the folder, and a session starts without a Ground Truth block (the reason is in `health/hook.log`). What to do depends on whose repository it is:
+A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director uses nothing in that folder when git tracks anything in it, or when it is a git checkout of its own (what a submodule leaves behind). The commands exit with a message that names the folder, and a session starts without a Ground Truth block (the reason is in `health/hook.log`). What to do depends on whose repository it is. Run the commands from the top of the repository, and write the folder's name as the repository spells it:
 
-- **Not yours, or you are not sure:** `git rm -r .director` deletes the files, and Director writes its own. Do not use `--cached` here: the files would stay, no longer tracked, and Director would trust them.
-- **Yours, committed by an older Director or by hand:** look at `.director/repo-key`, then run `git rm -r --cached .director` and commit. The files stay, so the project keeps its key and its log. A key written again can differ from the stored one, for example when the repo got its remote later.
+- **If the folder is your hub** (`~/.director`, when your home folder is a git repository): change nothing. Director works in every other repository.
+- **Not your repository, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If git tracks nothing there, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
+- **Your repository, where an older Director or you committed the folder:** check that `.director` is a folder and not a link (`ls -ld .director`) and that `repo-key` and `workstream-id` hold what you expect. Then run `git rm -r --cached .director` and commit. The files stay, so the project keeps its key and its log. A key written again can differ from the stored one, for example when the repo got its remote later.
 
-Untracked files are checked too. A repo-key that is not a plain name (letters, digits, `.`, `_` and `-`), an identity file that is a symlink, and one over 4 KiB are refused the same way: delete the named file and Director writes it again.
+Untracked files are checked too. A repo-key that cannot name a project folder (letters, digits, `.`, `_` and `-`, and no name Windows reserves), an identity file that is a symlink, and one over 4 KiB are refused the same way: delete the named file and Director writes it again.
+
+Two cases are not covered. In a source archive you unpack and turn into a repository yourself, git tracks nothing yet. On an HFS+ volume (the Mac format before APFS), a folder name with an invisible character in it can open as `.director`. If you do not trust the source, look for a `.director` folder there before you start an agent.
 
 ## Fresh walkthrough
 
