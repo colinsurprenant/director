@@ -90,7 +90,9 @@ func runGit(dir string, args ...string) (string, error) {
 //
 // A GIT_DIR that names the checkout's own .git passes, as git sets it for its hooks.
 // One that joins a repository kept elsewhere to a folder without a .git, a way to
-// track dotfiles, is refused: from here it looks the same as the attack.
+// track dotfiles, is refused: from here it looks the same as the attack. A relative
+// GIT_DIR or GIT_WORK_TREE names another place once the calls run in the root. The
+// README tells people to unset those.
 func toplevel(dir string, git gitRunner) (string, error) {
 	out, err := git(dir, "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	if err != nil {

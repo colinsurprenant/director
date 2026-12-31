@@ -196,7 +196,8 @@ func preferredRemote(dir string, git gitRunner) (string, bool) {
 }
 
 // What git takes for a URL, as opposed to host:path or a local path: a scheme of these
-// characters and "://". In evil.example:x://github.com/a/b the host is evil.example.
+// characters and "://". evil.example:x://github.com/a/b is none, and git refuses it, so its
+// key must not be the one of github.com/a/b.
 // The name of a remote helper goes in front, as in codecommit::us-east-1://repo, and
 // what follows it need not be a URL.
 var (

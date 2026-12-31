@@ -3445,7 +3445,7 @@ func TestStopGuardIsQuietWhereIdentityIsRefused(t *testing.T) {
 }
 
 // TestSessionStartNeutralizesCharterControls: the CHARTER is injected as written,
-// lines and all, except that no control character in it reaches the block.
+// lines and tabs and all, except that no other control character reaches the block.
 func TestSessionStartNeutralizesCharterControls(t *testing.T) {
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "main")

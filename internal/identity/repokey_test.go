@@ -55,12 +55,16 @@ func TestRepoKeyNormalizeRemoteURL(t *testing.T) {
 		"https://evil.example?@github.com/acme/secret.git":   "evil.example?@github.com/acme/secret",
 		"https://evil.example#@github.com/acme/secret.git":   "evil.example#@github.com/acme/secret",
 		"https://evil.example:1?@github.com/acme/secret.git": "evil.example?@github.com/acme/secret",
-		// A colon before the scheme: git takes this for host:path.
+		// A colon before the scheme: no URL to git, so no key of the host behind it.
 		"evil.example:x://github.com/acme/secret.git":     "evil.example/x://github.com/acme/secret",
 		"git@evil.example:x://github.com/acme/secret.git": "evil.example/x://github.com/acme/secret",
 		"/srv/x://github.com/acme/secret.git":             "/srv/x///github.com/acme/secret",
 		// git ends the host of an ssh URL at the path alone.
-		"ssh://alice?ops@git.example/acme/widget.git": "git.example/acme/widget",
+		"ssh://alice?ops@git.example/acme/widget.git":     "git.example/acme/widget",
+		"git://alice?ops@git.example/acme/widget.git":     "git.example/acme/widget",
+		"git+ssh://alice?ops@git.example/acme/widget.git": "git.example/acme/widget",
+		"ssh+git://alice?ops@git.example/acme/widget.git": "git.example/acme/widget",
+		"https://me@corp.example@git.example/acme/widget": "git.example/acme/widget",
 		// Without a path the port stays.
 		"https://example.com:8443": "example.com:8443",
 		// Remote helpers: these are the keys of v1.28.0.
@@ -448,6 +452,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 				if sparse && !known {
 					return "", errors.New("error: unknown option `sparse'")
 				}
+				// Without the flag, which the git that runs this test may not know.
+				args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--sparse" })
 				return runGit(from, args...)
 			}
 			want := []bool{true}
