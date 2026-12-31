@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -52,7 +53,9 @@ func EnsureGitRepo(dir string) error {
 	return nil
 }
 
-// gitRunner runs git in dir and returns trimmed stdout. It is the injectable
+// gitRunner runs git in dir and returns stdout without its last line ending, and
+// otherwise as it is: a path may end in a space or a tab, and a folder named .git and
+// a tab is not .git. It is the injectable
 // seam over the git CLI (plan Task 1.1) so derivation can be fault-tested
 // without a real repo and so a git failure surfaces as a typed error.
 type gitRunner func(dir string, args ...string) (string, error)
@@ -66,12 +69,17 @@ func runGit(dir string, args ...string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	out := strings.TrimSuffix(stdout.String(), "\n")
+	if runtime.GOOS == "windows" {
+		out = strings.TrimSuffix(out, "\r")
+	}
+	return out, nil
 }
 
 // toplevel returns the root of the checkout dir is in, and refuses one whose git
 // directory is not what <root>/.git says it is. It comes before every other git
-// call here.
+// call of a lookup, and they all run in the root it returns, where git finds that
+// .git first, and not in dir.
 //
 // git takes any folder that looks like a git directory for a repository, so a
 // repository can commit one as plain files. From inside it git reads the config that
@@ -89,12 +97,14 @@ func toplevel(dir string, git gitRunner) (string, error) {
 		return "", err
 	}
 	top, gitDir, ok := strings.Cut(out, "\n")
-	top, gitDir = strings.TrimSuffix(top, "\r"), strings.TrimSpace(gitDir)
+	if runtime.GOOS == "windows" {
+		top = strings.TrimSuffix(top, "\r")
+	}
 	if !ok || top == "" || gitDir == "" || strings.Contains(gitDir, "\n") {
 		return "", fmt.Errorf("git gave no usable root for %s", shown(dir))
 	}
 	if !sameGitDir(top, gitDir) {
-		return "", fmt.Errorf("the git repository found from %s is %s, which is not the .git of %s: a folder of the repository can be made to look like that, so Director does nothing here", shown(dir), shown(gitDir), shown(top))
+		return "", fmt.Errorf("the git repository found from %s is %s, which is not the .git of %s: a folder of the repository can be made to look like that, so Director does nothing here; \"When Director refuses a checkout\" in its README says more", shown(dir), shown(gitDir), shown(top))
 	}
 	return top, nil
 }

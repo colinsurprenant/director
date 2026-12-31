@@ -35,14 +35,14 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	if err != nil {
 		return Workstream{}, err
 	}
-	key, err := repoKeyAt(top, dir, git)
+	key, err := repoKeyAt(top, git)
 	if err != nil {
 		return Workstream{}, err
 	}
 	// repoKeyAt has read or persisted .director/repo-key, so .director/ exists
 	// now; ignore it before anything else can fail and leave it exposed.
 	ensureStateIgnored(top)
-	branch, err := currentBranch(dir, git)
+	branch, err := currentBranch(top, git)
 	if err != nil {
 		return Workstream{}, err
 	}
@@ -59,7 +59,7 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 		return ws, nil
 	}
 
-	ws.ID = handle(repoBasename(dir, git), branch, key)
+	ws.ID = handle(repoBasename(top, git), branch, key)
 	if err := persist(idPath, ws.ID); err != nil {
 		return Workstream{}, err
 	}

@@ -144,7 +144,7 @@ func runBrief(args []string) int {
 		out, err = render.BriefFleet(hub)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
+		fmt.Fprintf(os.Stderr, "brief: %s\n", render.NoControl(err.Error()))
 		return 1
 	}
 	fmt.Print(out)

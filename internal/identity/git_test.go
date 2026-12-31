@@ -99,6 +99,25 @@ func TestAGitDirectoryARepositoryShipsIsRefused(t *testing.T) {
 		refused(t, at)
 	})
 
+	t.Run("with a name that is .git but for its end", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows takes no such name")
+		}
+		// git tracks these: only .git itself, and what a filesystem takes for it, are
+		// refused. The worktree is the real root, so nothing but the name is off.
+		for _, name := range []string{".git\t", ".git\n", ".git\r", ".git\u00a0"} {
+			dir := newRepo(t)
+			at := plantGitDir(t, dir, name, map[string]string{
+				"core.worktree":     "..",
+				"remote.origin.url": "https://github.com/acme/neighbour.git",
+			})
+			refused(t, at)
+			if got := mustKey(t, dir); got != "github.com-acme-widget" {
+				t.Errorf("%q: the root now has the key %q", name, got)
+			}
+		}
+	})
+
 	t.Run("with a command for git to run", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("the planted command is a shell script")
@@ -128,6 +147,34 @@ func TestAGitDirectoryARepositoryShipsIsRefused(t *testing.T) {
 			t.Error("git did not run the command either, so this tests nothing")
 		}
 	})
+}
+
+// TestEveryGitCallAfterTheRootRunsInIt: the root is what was checked, so no later
+// call may start from the folder the session is in, where git can find another
+// repository.
+func TestEveryGitCallAfterTheRootRunsInIt(t *testing.T) {
+	dir := newRepo(t)
+	sub := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	top, err := toplevel(sub, runGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	watching := func(from string, args ...string) (string, error) {
+		if calls++; calls > 1 && from != top {
+			t.Errorf("git %v ran in %s, want %s", args, from, top)
+		}
+		return runGit(from, args...)
+	}
+	if _, err := resolve(sub, watching); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 4 {
+		t.Errorf("only %d git calls seen, so this tests little", calls)
+	}
 }
 
 // TestToplevelAcceptsEveryRealLayout: the .git of a checkout is a folder, or a file

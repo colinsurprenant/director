@@ -3392,21 +3392,34 @@ func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, tracked := range []bool{false, true} {
-		if tracked {
-			gitIn(t, repo, "add", "-f", ".director")
-		}
+	start := func(t *testing.T, hub string) (block, health string) {
+		t.Helper()
 		in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
 		var out bytes.Buffer
 		if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
-			t.Fatalf("tracked %v: exit code = %d, want 0", tracked, code)
+			t.Fatalf("exit code = %d, want 0", code)
 		}
-		if out.Len() != 0 {
-			t.Errorf("tracked %v: a block was injected:\n%s", tracked, out.String())
-		}
-		if health := readHealth(t, hub); !strings.Contains(health, ".director") || strings.Contains(health, "MARKER") {
-			t.Errorf("tracked %v: the health log should name the place and not its content:\n%s", tracked, health)
-		}
+		return out.String(), readHealth(t, hub)
+	}
+	if block, health := start(t, hub); block != "" || !strings.Contains(health, "repo-key") || strings.Contains(health, "MARKER") {
+		t.Errorf("a key with a path in it: block %q, health log %q", block, health)
+	}
+
+	// A plain key that names another project of the hub is a valid one. Only git can
+	// tell that the repository shipped it.
+	other := filepath.Join(root, "hub2")
+	if _, err := event.Emit(event.NewStore(other, "neighbour"), "ws", event.EmitParams{Type: event.KindDecision, Area: "x", Body: "MARKER"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("neighbour\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if block, _ := start(t, other); !strings.Contains(block, "MARKER") {
+		t.Fatalf("the untracked key does not reach the other project, so the next check tests nothing: %q", block)
+	}
+	gitIn(t, repo, "add", "-f", ".director/repo-key")
+	if block, health := start(t, other); block != "" || !strings.Contains(health, "git tracks files in it") {
+		t.Errorf("a key that git tracks: block %q, health log %q", block, health)
 	}
 }
 
@@ -3459,8 +3472,9 @@ func TestFlushNudgeIsQuietWhereIdentityIsRefused(t *testing.T) {
 	t.Setenv("DIRECTOR_FLUSH_NUDGE_EVERY", "1")
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "main")
+	session := "s1"
 	call := func() string {
-		in := `{"session_id":"s1","cwd":` + jsonString(repo) + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
+		in := `{"session_id":"` + session + `","cwd":` + jsonString(repo) + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
 		var out bytes.Buffer
 		if code := Dispatch(EventPostToolUse, strings.NewReader(in), &out, hub); code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
@@ -3474,7 +3488,9 @@ func TestFlushNudgeIsQuietWhereIdentityIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitIn(t, repo, "add", "-f", ".director")
-	if out := call(); out != "" {
-		t.Errorf("a nudge for an emit that cannot work: %q", out)
+	for _, session = range []string{"s1", ""} {
+		if out := call(); out != "" {
+			t.Errorf("session %q: a nudge for an emit that cannot work: %q", session, out)
+		}
 	}
 }

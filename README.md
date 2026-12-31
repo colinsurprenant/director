@@ -234,7 +234,7 @@ From v1.28.0:
 2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](#when-director-refuses-a-checkout) says how to do that without losing sight of the project's log.
 3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
 
-**To see whether a repository has tried this,** run the command of step 2 on any branch or pull request of someone else's you checked out. If it did, look at `.director/repo-key` in your other checkouts too: each should name its own project. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+**To see whether a repository has tried this,** look at `.director/repo-key` in every checkout of someone else's code, and in the checkouts next to it: each should name its own project. An older release may have stored a wrong one, and this release does not notice that. Delete the file if it names another project. The command of step 2 shows whether the branch or pull request you are on ships the folder. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
 
 A few cases stay open in this release. The same section [lists them](#when-director-refuses-a-checkout).
 
@@ -555,10 +555,11 @@ A repository can ship its own `.director/`, and what it holds could name another
 What to do depends on who wrote the folder. A stranger's pull request to your own repository counts as theirs. Run the commands from the top of the repository, and write the folder's name as `git --icase-pathspecs ls-files -- .director` prints it:
 
 - **It is your hub** (`~/.director`, when your home folder is a git repository): change nothing. Director works in every other repository.
-- **Someone else wrote it, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If git tracks nothing there, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
+- **The message says that a repository is not the `.git` of the checkout:** leave `.director` alone. Start from the top of the checkout, or unset `GIT_DIR` if you had set it.
+- **Someone else wrote it, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If the message says that the folder is a git checkout of its own, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
 - **You or an older Director committed it:** check that `.director` is a folder and not a link (`ls -ld .director`), and write down what is in `.director/repo-key`. Then run `git rm -r --cached .director` and commit. The files stay in this checkout. In your other clones and worktrees, git deletes them when the commit arrives, and here when you switch to an older branch and back. Director then derives the key again, and that can be a different one, for example when the repo got its remote later: the project looks empty. Its log is still in the hub. Put the key you wrote down back in `.director/repo-key`.
 
-Files that git does not track are checked too. A repo-key that cannot name a project folder (letters, digits, `.`, `_` and `-`, and no name Windows reserves), an identity file that is a symlink, and one over 4 KiB are refused. Delete the named file and Director writes it again. If you had set such a key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
+Files that git does not track are checked too. A repo-key that cannot name a project folder (letters, digits, `.`, `_` and `-`, and on Windows no name it reserves), an identity file that is a symlink, and one over 4 KiB are refused. Delete the named file and Director writes it again. If you had set such a key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
 
 **What this does not catch.** Director can only ask what git tracks now, and which repository a checkout says it is:
 

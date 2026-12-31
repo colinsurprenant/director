@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/colinsurprenant/director/internal/event"
@@ -26,7 +27,7 @@ func repoKey(dir string, git gitRunner) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key, err := repoKeyAt(top, dir, git)
+	key, err := repoKeyAt(top, git)
 	if err != nil {
 		return "", err
 	}
@@ -38,7 +39,7 @@ func repoKey(dir string, git gitRunner) (string, error) {
 // exists so resolve() — which needs the toplevel for its own persistence path —
 // can derive `git rev-parse --show-toplevel` once and reuse it for both, sparing
 // an extra git fork on the hot hook path (identity.Resolve runs per PostToolUse).
-func repoKeyAt(top, dir string, git gitRunner) (string, error) {
+func repoKeyAt(top string, git gitRunner) (string, error) {
 	if err := refuseTrackedState(top, git); err != nil {
 		return "", err
 	}
@@ -53,12 +54,12 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 		// rather than derived again: a silent switch to another key would hide the
 		// project's own log. The content stays out of the message, which agents read.
 		if !event.ValidRepoKey(k) {
-			return "", fmt.Errorf("the repo key stored in %s cannot name a project folder (letters, digits, '.', '_' and '-', and no name Windows reserves), so Director does not use it; delete that file and the key is derived again", shown(keyPath))
+			return "", fmt.Errorf("the repo key stored in %s cannot name a project folder (letters, digits, '.', '_' and '-', and on Windows no name it reserves), so Director does not use it; if nobody set it by hand, delete that file and the key is derived again, and if someone did, read \"When Director refuses a checkout\" in Director's README first, or the project's log stays under the old name", shown(keyPath))
 		}
 		return k, nil
 	}
 
-	key, err := deriveRepoKey(dir, git)
+	key, err := deriveRepoKey(top, git)
 	if err != nil {
 		return "", err
 	}
@@ -85,8 +86,9 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 //
 // It sees what git tracks now. Files that came with a repository and are not tracked
 // any more, or not yet, pass: after git apply or a mixed reset of a pull request, or
-// in an unpacked archive. So does a name that only an HFS+ volume takes for
-// .director. The README says so.
+// in an unpacked archive. So does a name that only the filesystem takes for
+// .director: on an HFS+ volume, and on Windows with core.protectNTFS off. The README
+// says so.
 //
 // The message gives no command, since agents act on what they read here and no single
 // one is right: --cached leaves hostile files in place, untracked and so trusted, and
@@ -95,7 +97,12 @@ func refuseTrackedState(top string, git gitRunner) error {
 	dir := filepath.Join(top, stateDir)
 	// No fsmonitor: git would run that command, the user's own too, on every lookup.
 	// An empty value turns it off in every version of git.
-	out, err := git(top, "-c", "core.fsmonitor=", "--icase-pathspecs", "ls-files", "-z", "--", stateDir)
+	// With --sparse a sparse index stays as it is: expanding it is slow, and in a
+	// partial clone can fetch from the remote. git before 2.35 does not know it.
+	out, err := git(top, "-c", "core.fsmonitor=", "--icase-pathspecs", "ls-files", "--sparse", "-z", "--", stateDir)
+	if err != nil {
+		out, err = git(top, "-c", "core.fsmonitor=", "--icase-pathspecs", "ls-files", "-z", "--", stateDir)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot tell whether git tracks %s: %w", shown(dir), err)
 	}
@@ -188,25 +195,36 @@ func preferredRemote(dir string, git gitRunner) (string, bool) {
 	return "", false
 }
 
+// What git takes for a URL, as opposed to host:path or a local path: a scheme of these
+// characters and "://". In evil.example:x://github.com/a/b the host is evil.example.
+// A remote helper goes in front, as in codecommit::us-east-1://repo.
+var (
+	urlScheme       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*://`)
+	transportHelper = regexp.MustCompile(`^[A-Za-z0-9]+::`)
+)
+
 // normalizeRemoteURL reduces any git remote URL form — https, ssh, scp-like,
 // with or without credentials/port/.git suffix — to a stable host/path key so
 // the same repo resolves identically however it was cloned. The host is
 // lowercased; path case is preserved (path case can be significant off GitHub).
 func normalizeRemoteURL(raw string) string {
 	s := strings.TrimSpace(raw)
-	if strings.Contains(s, "://") {
-		s = s[strings.Index(s, "://")+3:]
-		// The credentials end at the last @ before the path. One in the path is part
-		// of it: dropping up to that one would let a URL name any other host.
-		host, _, _ := strings.Cut(s, "/")
-		s = s[strings.LastIndex(host, "@")+1:]
-		if slash := strings.Index(s, "/"); slash >= 0 {
-			hostport, rest := s[:slash], s[slash:]
-			if c := strings.Index(hostport, ":"); c >= 0 {
-				hostport = hostport[:c] // drop :port
-			}
-			s = hostport + rest
+	if m := transportHelper.FindString(s); m != "" {
+		s = s[len(m):]
+	}
+	if m := urlScheme.FindString(s); m != "" {
+		s = s[len(m):]
+		// The host is what git and curl ask: the part before the first /, ? or #, after
+		// its last @ and without the port. An @ further on is part of the path, and
+		// taking the host from there would let a URL pass for any other.
+		end := strings.IndexAny(s, "/?#")
+		if end < 0 {
+			end = len(s)
 		}
+		host, rest := s[:end], s[end:]
+		host = host[strings.LastIndex(host, "@")+1:]
+		host, _, _ = strings.Cut(host, ":")
+		s = host + rest
 	} else {
 		if host, _, scp := strings.Cut(s, ":"); scp && !strings.Contains(host, "/") {
 			s = s[strings.LastIndex(host, "@")+1:] // drop user@ in scp-like form

@@ -49,6 +49,16 @@ func TestRepoKeyNormalizeRemoteURL(t *testing.T) {
 		"evil.example:x@github.com/acme/secret.git":              "evil.example/x@github.com/acme/secret",
 		"https://user:p@ss@github.com/foo/bar.git":               "github.com/foo/bar",
 		"/srv/git/x@y/bar.git":                                   "/srv/git/x@y/bar",
+		// git and curl end the host at ? and # too.
+		"https://evil.example?@github.com/acme/secret.git":   "evil.example?@github.com/acme/secret",
+		"https://evil.example#@github.com/acme/secret.git":   "evil.example#@github.com/acme/secret",
+		"https://evil.example:1?@github.com/acme/secret.git": "evil.example?@github.com/acme/secret",
+		// A colon before the scheme: git takes this for host:path.
+		"evil.example:x://github.com/acme/secret.git":     "evil.example/x://github.com/acme/secret",
+		"git@evil.example:x://github.com/acme/secret.git": "evil.example/x://github.com/acme/secret",
+		"/srv/x://github.com/acme/secret.git":             "/srv/x///github.com/acme/secret",
+		// A remote helper in front keeps the key it had.
+		"codecommit::us-east-1://widget": "widget",
 	}
 	for in, want := range cases {
 		if got := normalizeRemoteURL(in); got != want {
@@ -387,6 +397,25 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			if after, err := os.ReadDir(state); err != nil || len(after) != len(before) {
 				t.Errorf("settled %v: the other checkout's folder went from %d to %d entries (%v)", settled, len(before), len(after), err)
 			}
+		}
+	})
+
+	t.Run("a folder outside a sparse checkout", func(t *testing.T) {
+		dir := newRepo(t)
+		plantState(t, dir, "repo-key", "github.com-acme-neighbour\n")
+		if err := os.MkdirAll(filepath.Join(dir, "in"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "in", "x"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, "add", "-f", ".")
+		mustGit(t, dir, "commit", "-q", "-m", "ship it")
+		if _, err := runGit(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in"); err != nil {
+			t.Skipf("this git has no sparse index: %v", err)
+		}
+		if ws, err := Resolve(dir); err == nil {
+			t.Errorf("resolved to %+v although git tracks the folder", ws)
 		}
 	})
 
