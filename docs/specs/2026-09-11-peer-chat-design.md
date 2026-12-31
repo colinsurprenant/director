@@ -195,7 +195,7 @@ Criteria 1 and 2 failing means the design failed: the ledger did not hold. Crite
 - `01KWT2N2` puts the only cross-human interface at promotion into slow-band artifacts. This design adds a fast band below the ledger for one human's sessions; it does not touch that line.
 - The promote ceremony moves aged rationale from the ledger to docs. Parley is the mirror image: it moves settled rationale from the fast band into the ledger. Both hops are explicit, both are one-way, and both are human-rate.
 - The emit-guard keeps working unchanged, and with native delivery it fires after every chat turn, which is the nudge the promotion rule needs. Invariant 3 keeps that nudge from turning into machine-rate emission.
-- Orca (note `01M28YM124NX4KN2742NV5PME6`) is the nearest neighbor: a coordinator-and-workers bus whose messages and decisions share one mutable database. It is the conflation invariant 1 refuses, and a channel to the same audience; the Director-inside-Orca validation is open-item `01M2922YT5KDYP4XEYA1AG0R9J`.
+- Orca (note `01M28YM124NX4KN2742NV5PME6`) is the nearest neighbor: a coordinator-and-workers bus whose messages and decisions share one mutable database. It is the conflation invariant 1 refuses, and a channel to the same audience; the Director-inside-Orca validation is [issue #82](https://github.com/colinsurprenant/director/issues/82).
 
 ## Work breakdown
 
