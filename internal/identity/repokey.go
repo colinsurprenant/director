@@ -37,6 +37,9 @@ func repoKey(dir string, git gitRunner) (string, error) {
 // can derive `git rev-parse --show-toplevel` once and reuse it for both, sparing
 // an extra git fork on the hot hook path (identity.Resolve runs per PostToolUse).
 func repoKeyAt(top, dir string, git gitRunner) (string, error) {
+	if err := refuseTrackedState(top, git); err != nil {
+		return "", err
+	}
 	keyPath := filepath.Join(top, repoKeyFile)
 	k, err := readState(keyPath)
 	if err != nil {
@@ -61,6 +64,34 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 		return "", err
 	}
 	return key, nil
+}
+
+// refuseTrackedState refuses a checkout whose .director/ holds anything git tracks.
+// Director keeps that folder out of git, so tracked content came with the
+// repository, and each piece of it can speak for another project: a key can name
+// one, and a symlinked .director can be another checkout's own folder. An untracked
+// .director, a symlink the user made included, is the user's.
+//
+// The match ignores case, because .Director opens as .director on the usual macOS
+// and Windows filesystems. It is a global option and not pathspec magic, so an
+// environment that turns pathspec matching off makes git fail, and the checkout is
+// refused rather than trusted.
+//
+// The message offers only the command that also deletes the files. With --cached
+// they would stay, untracked, and be trusted from then on, and agents act on what
+// they read here.
+func refuseTrackedState(top string, git gitRunner) error {
+	out, err := git(top, "--icase-pathspecs", "ls-files", "-z", "--", stateDir)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s: %w", filepath.Join(top, stateDir), err)
+	}
+	if out == "" {
+		return nil
+	}
+	// The folder as the repository spells it (-z: git would quote some names). Only
+	// its case can differ, so none of the repository's text gets into the message.
+	name := out[:len(stateDir)]
+	return fmt.Errorf("git tracks files in %s, so they came with the repository and Director does not use them; `git rm -r %s` removes them and Director writes its own (in a repository of your own, read \"Hub layout\" in Director's README first: its stored key can differ from the one Director would write)", filepath.Join(top, name), name)
 }
 
 // deriveRepoKey runs the §4.3 fallback chain: a normalized remote URL when one

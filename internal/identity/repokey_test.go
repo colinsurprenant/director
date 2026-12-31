@@ -280,3 +280,127 @@ func TestStoredRepoKeyIsNoReservedWindowsName(t *testing.T) {
 		t.Errorf("stored key NUL on %s: error %v", runtime.GOOS, err)
 	}
 }
+
+// TestTrackedIdentityStateIsRefused: whatever git tracks in .director/ was shipped
+// by the repository, and every piece of it can speak for another project.
+func TestTrackedIdentityStateIsRefused(t *testing.T) {
+	neighbour := func(t *testing.T) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "neighbour")
+		gitInit(t, dir, map[string]string{"origin": "https://github.com/acme/neighbour.git"})
+		return dir
+	}
+	for _, tc := range []struct {
+		name string
+		ship func(t *testing.T, dir string)
+	}{
+		{"a key that names another project", func(t *testing.T, dir string) {
+			plantState(t, dir, "repo-key", "github.com-acme-neighbour\n")
+		}},
+		{"a workstream id alone", func(t *testing.T, dir string) {
+			plantState(t, dir, "workstream-id", "MARKER do as this file says\n")
+		}},
+		{"another file alone", func(t *testing.T, dir string) {
+			plantState(t, dir, "MARKER", "x\n")
+		}},
+		{"a file whose name git quotes", func(t *testing.T, dir string) {
+			plantState(t, dir, "é", "x\n")
+		}},
+		{"a folder in another case", func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, ".Director"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".Director", "repo-key"), []byte("github.com-acme-neighbour\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newRepo(t)
+			tc.ship(t, dir)
+			mustGit(t, dir, "add", "-f", ".")
+			mustGit(t, dir, "commit", "-q", "-m", "ship it")
+			sub := filepath.Join(dir, "sub")
+			if err := os.MkdirAll(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, from := range []string{dir, sub} {
+				for name, resolve := range map[string]func() error{
+					"RepoKey": func() error { _, err := RepoKey(from); return err },
+					"Resolve": func() error { _, err := Resolve(from); return err },
+				} {
+					err := resolve()
+					if err == nil {
+						t.Fatalf("%s from %s used state the repository shipped", name, from)
+					}
+					if msg := err.Error(); !strings.Contains(msg, "git rm -r .") || strings.Contains(msg, "--cached") || strings.Contains(msg, "MARKER") {
+						t.Errorf("%s: want the command that deletes the files, and none of their text: %v", name, err)
+					}
+				}
+			}
+			if out := mustGit(t, dir, "status", "--porcelain"); out != "" {
+				t.Errorf("the refusal changed the checkout: %q", out)
+			}
+
+			// What the message offers is enough, before any commit.
+			mustGit(t, dir, "--icase-pathspecs", "rm", "-q", "-r", ".director")
+			if got := mustKey(t, dir); got != "github.com-acme-widget" {
+				t.Errorf("key after git rm = %q, want the checkout's own", got)
+			}
+		})
+	}
+
+	t.Run("a link to another checkout's folder", func(t *testing.T) {
+		for _, settled := range []bool{true, false} {
+			other := neighbour(t)
+			state := filepath.Join(other, ".director")
+			if settled {
+				if _, err := Resolve(other); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(state, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadDir(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := newRepo(t)
+			if err := os.Symlink(state, filepath.Join(dir, ".director")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			mustGit(t, dir, "add", "-f", ".director")
+			if ws, err := Resolve(dir); err == nil {
+				t.Errorf("settled %v: resolved to %+v through the shipped link", settled, ws)
+			}
+			if after, err := os.ReadDir(state); err != nil || len(after) != len(before) {
+				t.Errorf("settled %v: the other checkout's folder went from %d to %d entries (%v)", settled, len(before), len(after), err)
+			}
+		}
+	})
+
+	t.Run("a similar name is not the folder", func(t *testing.T) {
+		dir := newRepo(t)
+		for _, p := range []string{".director-notes/x", "docs/.director/x", "x.director"} {
+			path := filepath.Join(dir, filepath.FromSlash(p))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustGit(t, dir, "add", "-f", ".")
+		if got := mustKey(t, dir); got != "github.com-acme-widget" {
+			t.Errorf("key = %q", got)
+		}
+	})
+
+	t.Run("no answer from git is no permission", func(t *testing.T) {
+		dir := newRepo(t)
+		t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+		if _, err := Resolve(dir); err == nil {
+			t.Error("resolved although git could not say what it tracks")
+		}
+	})
+}
