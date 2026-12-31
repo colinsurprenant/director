@@ -2,7 +2,10 @@ package identity
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -32,4 +35,206 @@ func TestEnsureGitRepo(t *testing.T) {
 	if err := EnsureGitRepo(repo); err != nil {
 		t.Fatalf("EnsureGitRepo(fresh git init): got %v, want nil", err)
 	}
+}
+
+// plantGitDir commits nothing: it lays out dir/name as a git directory made of plain
+// files, all of which git would track, with config values of the repository's choice.
+// git writes the values itself, since a path can hold what its config has to quote.
+func plantGitDir(t *testing.T, dir, name string, config map[string]string) string {
+	t.Helper()
+	at := filepath.Join(dir, name)
+	for path, content := range map[string]string{
+		"HEAD":             "ref: refs/heads/main\n",
+		"objects/keep":     "",
+		"refs/heads/.keep": "",
+		"config":           "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+	} {
+		file := filepath.Join(at, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for key, value := range config {
+		mustGit(t, dir, "config", "-f", filepath.Join(at, "config"), key, value)
+	}
+	return at
+}
+
+// TestAGitDirectoryARepositoryShipsIsRefused: git takes a plain folder with the right
+// files for a repository, and reads the config in it. That one could name another
+// checkout, hide a shipped .director/ from the index check, or give git a command to
+// run.
+func TestAGitDirectoryARepositoryShipsIsRefused(t *testing.T) {
+	refused := func(t *testing.T, dir string) {
+		t.Helper()
+		if ws, err := Resolve(dir); err == nil {
+			t.Errorf("Resolve gave %+v", ws)
+		}
+		if key, err := RepoKey(dir); err == nil {
+			t.Errorf("RepoKey gave %q", key)
+		}
+	}
+
+	t.Run("with a key beside it", func(t *testing.T) {
+		at := plantGitDir(t, newRepo(t), "sub", map[string]string{"core.worktree": "."})
+		plantState(t, at, "repo-key", "github.com-acme-neighbour\n")
+		if top := mustGit(t, at, "rev-parse", "--show-toplevel"); filepath.Base(top) != "sub" {
+			t.Fatalf("git found %s and not the planted folder, so this tests nothing", top)
+		}
+		refused(t, at)
+	})
+
+	t.Run("pointing at another checkout", func(t *testing.T) {
+		other := newRepo(t)
+		if _, err := Resolve(other); err != nil {
+			t.Fatal(err)
+		}
+		at := plantGitDir(t, newRepo(t), "sub", map[string]string{"core.worktree": other})
+		if top := mustGit(t, at, "rev-parse", "--show-toplevel"); filepath.Base(top) != filepath.Base(other) {
+			t.Fatalf("git found %s and not the other checkout, so this tests nothing", top)
+		}
+		refused(t, at)
+	})
+
+	t.Run("with a name that is .git but for its end", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows takes no such name")
+		}
+		// git tracks these: only .git itself, and what a filesystem takes for it, are
+		// refused. The worktree is the real root, so nothing but the name is off.
+		for _, name := range []string{".git\t", ".git\n", ".git\r", ".git\u00a0"} {
+			dir := newRepo(t)
+			at := plantGitDir(t, dir, name, map[string]string{
+				"core.worktree":     "..",
+				"remote.origin.url": "https://github.com/acme/neighbour.git",
+			})
+			refused(t, at)
+			if got := mustKey(t, dir); got != "github.com-acme-widget" {
+				t.Errorf("%q: the root now has the key %q", name, got)
+			}
+		}
+	})
+
+	t.Run("with a command for git to run", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the planted command is a shell script")
+		}
+		dir := newRepo(t)
+		ran := filepath.Join(t.TempDir(), "ran")
+		script := filepath.Join(t.TempDir(), "planted.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		command := "'" + script + "'" // git gives it to a shell
+		at := plantGitDir(t, dir, "sub", map[string]string{"core.worktree": ".", "core.fsmonitor": command})
+		refused(t, at)
+		if _, err := os.Stat(ran); err == nil {
+			t.Error("an identity lookup ran the command the repository shipped")
+		}
+		// The same command in the user's own config: a lookup is no place for it.
+		mustGit(t, dir, "config", "core.fsmonitor", command)
+		if _, err := Resolve(dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Error("an identity lookup ran the user's fsmonitor hook")
+		}
+		mustGit(t, dir, "ls-files")
+		if _, err := os.Stat(ran); err != nil {
+			t.Error("git did not run the command either, so this tests nothing")
+		}
+	})
+}
+
+// TestEveryGitCallAfterTheRootRunsInIt: the root is what was checked, so no later
+// call may start from the folder the session is in, where git can find another
+// repository.
+func TestEveryGitCallAfterTheRootRunsInIt(t *testing.T) {
+	dir := newRepo(t)
+	sub := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	top, err := toplevel(sub, runGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	watching := func(from string, args ...string) (string, error) {
+		if calls++; calls > 1 && from != top {
+			t.Errorf("git %v ran in %s, want %s", args, from, top)
+		}
+		return runGit(from, args...)
+	}
+	if _, err := resolve(sub, watching); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 4 {
+		t.Errorf("only %d git calls seen, so this tests little", calls)
+	}
+}
+
+// TestToplevelAcceptsEveryRealLayout: the .git of a checkout is a folder, or a file
+// that names the git directory, by an absolute path or a relative one.
+func TestToplevelAcceptsEveryRealLayout(t *testing.T) {
+	main := newRepo(t)
+	resolves := func(t *testing.T, dir string) {
+		t.Helper()
+		if _, err := Resolve(dir); err != nil {
+			t.Errorf("Resolve(%s): %v", dir, err)
+		}
+	}
+
+	t.Run("subfolder", func(t *testing.T) {
+		sub := filepath.Join(main, "a", "b")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		resolves(t, sub)
+	})
+	t.Run("linked worktree", func(t *testing.T) {
+		wt := filepath.Join(t.TempDir(), "wt")
+		mustGit(t, main, "worktree", "add", "-q", "-b", "other", wt)
+		resolves(t, wt)
+	})
+	t.Run("worktree of a bare repository", func(t *testing.T) {
+		root := t.TempDir()
+		mustGit(t, root, "clone", "-q", "--bare", main, "bare")
+		wt := filepath.Join(root, "wt")
+		mustGit(t, filepath.Join(root, "bare"), "worktree", "add", "-q", "-b", "from-bare", wt)
+		resolves(t, wt)
+	})
+	t.Run("git directory elsewhere", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "widget")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "elsewhere"))
+		resolves(t, dir)
+	})
+	t.Run("git directory elsewhere, with a space at the end of its name", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows takes no such name")
+		}
+		dir := filepath.Join(t.TempDir(), "widget")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "elsewhere "))
+		resolves(t, dir)
+	})
+	t.Run("submodule", func(t *testing.T) {
+		super := newRepo(t)
+		mustGit(t, super, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", main, "sub")
+		resolves(t, filepath.Join(super, "sub"))
+	})
+	t.Run("GIT_DIR as git sets it for a hook", func(t *testing.T) {
+		dir := newRepo(t)
+		t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+		t.Setenv("GIT_WORK_TREE", dir)
+		resolves(t, dir)
+	})
 }

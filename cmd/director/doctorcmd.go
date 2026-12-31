@@ -18,6 +18,7 @@ import (
 	"github.com/colinsurprenant/director/internal/event"
 	"github.com/colinsurprenant/director/internal/hook"
 	"github.com/colinsurprenant/director/internal/install"
+	"github.com/colinsurprenant/director/internal/render"
 )
 
 // doctor answers the one question the silent-by-design hooks can't: will Director
@@ -945,10 +946,12 @@ func hubCheck(hub string) check {
 	return check{"hub", levelOK, fmt.Sprintf("%s is present and writable", hub)}
 }
 
-// writeReport prints one line per check and a closing verdict.
+// writeReport prints one line per check and a closing verdict. A detail can hold a
+// folder name of the hub, a path or a mute reason, so it is flattened here, once,
+// and no check can forge the line of another.
 func writeReport(w io.Writer, rep doctorReport) {
 	for _, c := range rep.checks {
-		fmt.Fprintf(w, "%s %s: %s\n", c.level.glyph(), c.title, c.detail)
+		fmt.Fprintf(w, "%s %s: %s\n", c.level.glyph(), c.title, render.NoControl(c.detail))
 	}
 	fmt.Fprintln(w)
 	switch {

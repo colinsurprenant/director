@@ -20,7 +20,7 @@ A new shared-write surface needs its own row here.
 | Flush-nudge counter (opt-in, `DIRECTOR_FLUSH_NUDGE_EVERY`) | appends one byte; the count is the file size | `bumpToolCounter`, `internal/hook/posttooluse.go` |
 | Handoff-nudge marker (opt-in, `DIRECTOR_HANDOFF_NUDGE_TOKENS`) | created with `O_EXCL`, removed to re-arm | `internal/hook/handoffnudge.go` |
 | Render manifest | a temp file, renamed into place | `WriteManifest`, `internal/render/render.go` |
-| Identity files (the repo key and `.director/workstream-id`) | a plain `os.WriteFile` | `persist`, `internal/identity/repokey.go` |
+| Identity files (the repo key and `.director/workstream-id`) | a plain `os.WriteFile`, after a check that the file is not a symlink (a process that swaps it in between is not covered) | `readState` and `persist`, `internal/identity/repokey.go` |
 | `.director/.gitignore` | an exclusive create, then a guarded completion | `ensureStateIgnored`, `internal/identity/gitignore.go` |
 | CHARTER scaffold | an exclusive create, then a write | `internal/adopt/adopt.go` |
 | Files `director install` and `director uninstall` manage | written by a command the user runs, not by hooks | `internal/install/` |

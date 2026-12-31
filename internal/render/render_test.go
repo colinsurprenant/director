@@ -923,3 +923,28 @@ func TestLifecycleErrorsHoldNoControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteManifestRefusesAKeyThatLeavesTheHub: the key is part of the file name,
+// so one with a path in it could replace any .json file the user can write.
+func TestWriteManifestRefusesAKeyThatLeavesTheHub(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	settings := filepath.Join(root, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"x/../../../.claude/settings", "/../../../.claude/settings", "..", ""} {
+		if err := WriteManifest(hub, Manifest{RepoKey: key}); err == nil {
+			t.Errorf("key %q: manifest written, want a refusal", key)
+		}
+	}
+	if b, err := os.ReadFile(settings); err != nil || string(b) != "mine" {
+		t.Errorf("a file outside the hub changed: %q (%v)", b, err)
+	}
+	if _, err := os.Stat(hub); !os.IsNotExist(err) {
+		t.Errorf("a refused key still created something under the hub: %v", err)
+	}
+}

@@ -17,8 +17,7 @@ const stateIgnoreBody = "# Director's per-worktree identity state: keep it out o
 
 // ensureStateIgnored keeps .director/ out of git, best effort. identity persists
 // workstream-id and repo-key inside the work tree, and left unignored,
-// `git add -A` commits them (every clone and worktree then inherits one
-// workstream-id, collapsing parallel worktrees into a single workstream) while
+// `git add -A` commits them (and refuseTrackedState then refuses the checkout) while
 // `git clean -fd` deletes them.
 //
 // The ignore rule lives INSIDE .director/, rooted at the toplevel git itself

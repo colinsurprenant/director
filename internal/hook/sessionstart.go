@@ -652,8 +652,8 @@ func charterExists(hub, repoKey string) bool {
 	return err == nil && info.Size() > 0
 }
 
-// charterText returns the project's CHARTER.md verbatim (trimmed), or a stable
-// pre-adoption line when it is absent. Mirrors render.charterOutlook's graceful
+// charterText returns the project's CHARTER.md (trimmed, and with control
+// characters neutralised by render.NoControlLines), or a stable pre-adoption line when it is absent. Mirrors render.charterOutlook's graceful
 // degrade (§5.4, §6): a project without a charter is the pre-adoption state, not
 // an error.
 func charterText(hub, repoKey string) string {
@@ -662,7 +662,7 @@ func charterText(hub, repoKey string) string {
 	if err != nil {
 		return "(no charter yet — run `director adopt` to add one)\n"
 	}
-	text := strings.TrimRight(string(data), "\n")
+	text := strings.TrimRight(render.NoControlLines(string(data)), "\n")
 	if strings.TrimSpace(text) == "" {
 		return "(no charter yet — run `director adopt` to add one)\n"
 	}

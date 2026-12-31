@@ -75,6 +75,7 @@ func TestNoControl(t *testing.T) {
 		{"a trailing control becomes a trailing space", "a\n", "a "},
 		{"non-ASCII is kept", "café 日本語 🙂 a\u00a0b", "café 日本語 🙂 a\u00a0b"},
 		{"the forgery", forgedTag, flatTag},
+		{"a raw C1 byte is not valid UTF-8", "a\x9b31mb", "a\uFFFD31mb"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,5 +230,27 @@ func TestCloseoutRendersATargetAndACheckoutDefaultOnOneLine(t *testing.T) {
 		"(1 open item(s) on this checkout's default [" + flatTag + "], not listed: director open-items --workstream " + flatTag + ")\n"
 	if got != want {
 		t.Errorf("a forged checkout default: closeout =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// TestNoControlLines: the text keeps its lines and tabs and loses every other
+// control, and a byte that is not valid UTF-8 reads the same whether or not the
+// text holds a control elsewhere.
+func TestNoControlLines(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                        "",
+		"# Goal\n\tship\n":        "# Goal\n\tship\n",
+		"a\r\nb\r\n":              "a\nb\n",
+		"a\rb":                    "a b",
+		"a\x1b[2J\x00\x7f\u009bb": "a [2J   b",
+		"a\u2028b":                "a b",
+		"a\x9b2J\n":               "a\uFFFD2J\n",
+		"caf\xe9\n":               "caf\uFFFD\n",
+		"caf\xe9\x07\n":           "caf\uFFFD \n",
+		"café 日本語 🙂\n- one\n\n":   "café 日本語 🙂\n- one\n\n",
+	} {
+		if got := NoControlLines(in); got != want {
+			t.Errorf("NoControlLines(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

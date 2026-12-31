@@ -7,6 +7,7 @@ package event
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"unicode"
 
@@ -146,6 +147,28 @@ var workstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 // that names the cause instead of surfacing as a Validate error.
 func ValidWorkstreamName(name string) bool {
 	return workstreamName.MatchString(name) && name != "." && name != ".."
+}
+
+// ValidRepoKey reports whether key is a canonical repo key: one token of the
+// characters identity's slug keeps, and not "." or "..". The rule is the one for
+// workstream names. A key becomes a path segment under the hub, and not every key
+// is derived here: --project takes one, and a repository can ship its own
+// .director/repo-key. CheckKeySegment adds the names that are no folder on
+// Windows, such as NUL.
+func ValidRepoKey(key string) bool {
+	return ValidWorkstreamName(key) && CheckKeySegment(key) == nil
+}
+
+// CheckKeySegment refuses a repo key that is not exactly one path segment, so a
+// path built from it stays in the hub folder it was meant for. It is the last line
+// behind ValidRepoKey, for the code that builds those paths, and it is looser on
+// purpose: the all-projects brief reads whatever folders the hub holds, and a
+// folder with an unusual name is still inside the hub.
+func CheckKeySegment(key string) error {
+	if key == "." || !filepath.IsLocal(key) || filepath.Base(key) != key {
+		return fmt.Errorf("repo key %q is not a single path segment, or is a name Windows reserves", key)
+	}
+	return nil
 }
 
 // IsControlRune reports whether r is a control or line-breaking character: any

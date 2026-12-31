@@ -86,7 +86,12 @@ func BriefFleet(hub string) (string, error) {
 // LOG once and joins the CHARTER outlook with the folded narrative. A missing LOG
 // is an empty fold (the store maps missing-file to empty), not an error.
 func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
-	fmt.Fprintf(b, "# project: %s\n", repoKey)
+	// Before the CHARTER is read: the store checks the key only when it reads the log.
+	if err := event.CheckKeySegment(repoKey); err != nil {
+		return err
+	}
+	// A folder name of the hub, so not always a canonical key.
+	fmt.Fprintf(b, "# project: %s\n", NoControl(repoKey))
 
 	b.WriteString("\n## outlook\n")
 	b.WriteString(charterOutlook(hub, repoKey))
@@ -94,7 +99,7 @@ func writeProjectBrief(b *strings.Builder, hub, repoKey string) error {
 	store := event.NewStore(hub, repoKey)
 	events, err := store.ReadAll()
 	if err != nil {
-		return fmt.Errorf("read log for %s: %w", repoKey, err)
+		return fmt.Errorf("read log for %s: %s", NoControl(repoKey), oneLine(err.Error()))
 	}
 	proj := Fold(events)
 
@@ -179,8 +184,9 @@ func staleLine(proj Projection, events []event.Event) string {
 		k, strings.Join(names, ", "), int(StaleAfter/(24*time.Hour)))
 }
 
-// charterOutlook returns the project's CHARTER.md verbatim (trimmed) so the human
-// reads the destination as written, or a stable "no charter yet" line when it is
+// charterOutlook returns the project's CHARTER.md (trimmed, and with control
+// characters neutralised by NoControlLines) so the human reads the destination as
+// written, or a stable "no charter yet" line when it is
 // absent — `director adopt` writes a CHARTER stub, so absence is the pre-adoption
 // state, a graceful degrade rather than an error (§5.4, §6).
 func charterOutlook(hub, repoKey string) string {
@@ -191,7 +197,7 @@ func charterOutlook(hub, repoKey string) string {
 		// line: the brief must never crash on a project without a charter.
 		return "(no charter yet — run `director adopt` to add one)\n"
 	}
-	text := strings.TrimRight(string(data), "\n")
+	text := strings.TrimRight(NoControlLines(string(data)), "\n")
 	if strings.TrimSpace(text) == "" {
 		return "(no charter yet — run `director adopt` to add one)\n"
 	}

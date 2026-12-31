@@ -158,6 +158,13 @@ func handleStop(in Input, out io.Writer, hub string) error {
 		payloadText = string(in.LastAssistantMessage)
 	}
 	block, reason, source := emitGuardVerdict(in.TranscriptPath, payloadText)
+	if block {
+		// Where identity is refused, or there is none, the emit the guard asks for
+		// cannot work, so asking only makes the agent look for a way round.
+		if _, err := identity.Resolve(in.CWD); err != nil {
+			block, source = false, source+", no identity here"
+		}
+	}
 	if !block {
 		// The stop is allowed → the turn is over → archive the row. SessionEnd
 		// reaps whatever survives this (a session that exits without an allowed

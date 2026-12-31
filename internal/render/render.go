@@ -240,6 +240,9 @@ func BuildManifest(proj Projection, repoKey, source string, raw []event.Event) M
 // health/ if needed. The file is the §9 self-observability surface; a write
 // failure is returned (not swallowed) so the caller can log it loudly.
 func WriteManifest(hub string, m Manifest) error {
+	if err := event.CheckKeySegment(m.RepoKey); err != nil {
+		return fmt.Errorf("render: refusing to write a manifest: %w", err)
+	}
 	dir := filepath.Join(hub, "health")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("render: create health dir: %w", err)
@@ -421,12 +424,33 @@ func DecisionLine(d event.Event) string {
 // an area or a schema-1 workstream name written by another tool cannot forge a
 // line of the digest. Unlike oneLine it leaves surrounding whitespace alone,
 // because emit stores --area untrimmed and a rendered line must not change.
+//
+// Bytes that are not valid UTF-8 become U+FFFD first: a lone 0x9b is no control
+// character as a rune, but some terminals read the byte as one.
 func NoControl(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if strings.IndexFunc(s, event.IsControlRune) < 0 {
 		return s
 	}
 	return strings.Map(func(r rune) rune {
 		if event.IsControlRune(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// NoControlLines is NoControl for a text that keeps its lines, such as a CHARTER:
+// line feeds and tabs stay, a CRLF becomes a line feed, and every other control
+// character becomes a space, so the text can hold no terminal escape sequence.
+func NoControlLines(s string) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\r\n", "\n")
+	acts := func(r rune) bool { return r != '\n' && r != '\t' && event.IsControlRune(r) }
+	if strings.IndexFunc(s, acts) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if acts(r) {
 			return ' '
 		}
 		return r

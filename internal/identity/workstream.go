@@ -3,9 +3,7 @@ package identity
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"path/filepath"
-	"strings"
 )
 
 const workstreamFile = ".director/workstream-id"
@@ -33,18 +31,18 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	// Derive the repo toplevel once and reuse it for both the repo-key lookup and
 	// the workstream-id persistence path below — resolve() previously forked
 	// `git rev-parse --show-toplevel` twice (here and inside repoKey).
-	top, err := git(dir, "rev-parse", "--show-toplevel")
+	top, err := toplevel(dir, git)
 	if err != nil {
 		return Workstream{}, err
 	}
-	key, err := repoKeyAt(top, dir, git)
+	key, err := repoKeyAt(top, git)
 	if err != nil {
 		return Workstream{}, err
 	}
 	// repoKeyAt has read or persisted .director/repo-key, so .director/ exists
 	// now; ignore it before anything else can fail and leave it exposed.
 	ensureStateIgnored(top)
-	branch, err := currentBranch(dir, git)
+	branch, err := currentBranch(top, git)
 	if err != nil {
 		return Workstream{}, err
 	}
@@ -52,14 +50,16 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	ws := Workstream{RepoKey: key, Branch: branch}
 
 	idPath := filepath.Join(top, workstreamFile)
-	if b, err := os.ReadFile(idPath); err == nil {
-		if id := strings.TrimSpace(string(b)); id != "" {
-			ws.ID = id
-			return ws, nil
-		}
+	id, err := readState(idPath)
+	if err != nil {
+		return Workstream{}, err
+	}
+	if id != "" {
+		ws.ID = id
+		return ws, nil
 	}
 
-	ws.ID = handle(repoBasename(dir, git), branch, key)
+	ws.ID = handle(repoBasename(top, git), branch, key)
 	if err := persist(idPath, ws.ID); err != nil {
 		return Workstream{}, err
 	}
@@ -73,7 +73,7 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 // holding the shared .git (git-common-dir's parent), so every worktree of a repo
 // yields the SAME name. filepath.Base(toplevel) would instead use a linked
 // worktree's OWN dir (often "<repo>-<branch>"), which doubled the branch in the
-// handle. Degrades to the cwd basename if git can't report the common dir.
+// handle. Degrades to the basename of dir if git can't report the common dir.
 func repoBasename(dir string, git gitRunner) string {
 	commonDir, err := git(dir, "rev-parse", "--git-common-dir")
 	if err != nil {

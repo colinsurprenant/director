@@ -73,7 +73,7 @@ Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, Gi
 >
 > **New here?** [`docs/getting-started.md`](docs/getting-started.md) is the task-oriented first-run guide (install → adopt → first session → brief), plus how the model uses Director and a troubleshooting section. This README is the reference.
 >
-> **Upgrading from an earlier release?** Read [Upgrading to v1.28.0](#upgrading-to-v1280). From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
+> **Upgrading from an earlier release?** Read [Upgrading to v1.28.1](#upgrading-to-v1281), a security release. From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
 
 ## How it works
 
@@ -217,6 +217,37 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 | `DIRECTOR_HANDOFF_NUDGE_TOKENS` | (unset) | the context-fill handoff nudge (Claude Code-only for now): an absolute token threshold at which sessions are nudged toward `/director:handoff`; unset or `0` disables it. Fires once per crossing and re-arms only after context falls below half the threshold (a compaction or a context clear) |
 
 > **The binary must be findable.** With `DIRECTOR_BIN` set, the shims use it and nothing else; a stale value exits 0 without ever trying the other tiers. Unset, they fall back to `director` on `PATH`, then to the symlink `install` drops next to them at `<hooks dir>/../bin/director` (`~/.claude/director/bin/director` by default; a `DIRECTOR_HOOKS_DIR` override moves it too). This `PATH` lookup skips relative and empty entries: hooks fire inside whatever repository a session opens, and such an entry would find the repository's own `./director` (Antigravity CLI fires them inside the plugin's folder instead; the lookup is the same). A `DIRECTOR_BIN` is used as you set it, so make it an absolute path. A miss exits 0 (fail-safe) and coordination silently no-ops. The symlink tier covers the Claude Code **desktop app**, whose Dock/Launchpad launches get the bare launchd `PATH` ([anthropics/claude-code#44649](https://github.com/anthropics/claude-code/issues/44649)). To pin a specific binary explicitly, set `DIRECTOR_BIN` via `"env"` in `~/.claude/settings.json`. `director doctor` flags a stale `DIRECTOR_BIN` that resolves to nothing, the failure mode that silently disables the fallback tiers.
+
+## Upgrading to v1.28.1
+
+**This is a security fix. Upgrade soon if you ever run an agent in a repository, or on a pull request, that someone else wrote.** Every earlier release trusts the `.director/` folder it finds in a checkout, and a repository can ship one. With it, a repository could:
+
+- load the state of another of your projects, or text of its own, into your agent's session as Director's ground truth
+- have `director render`, which `/director:handoff` runs, replace a `.json` file outside the hub, such as `~/.claude/settings.json`
+- have Director create a file outside the checkout, or put the content of a private file into the session
+
+In v1.23.0 and older, `director status` and the session start could also have run a command that such a repository chose. That was found by reading the code and not reproduced.
+
+**Coming from a release before v1.28.0,** read [Upgrading to v1.28.0](#upgrading-to-v1280) too, and follow its steps with the v1.28.1 binary.
+
+From v1.28.0:
+
+1. **Upgrade every `director` binary** a hook or shell can reach. The log format and the installed files do not change. Running sessions can go on, except one you started in a checkout you do not trust: end it, since it may have read planted state.
+2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](#when-director-refuses-a-checkout) says how to do that without losing sight of the project's log.
+3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
+
+**To see whether a repository has tried this,** look at `.director/repo-key` in every checkout that held someone else's code, your own clone with a stranger's pull request included, and in the checkouts next to it. Each should name its own project. An older release may have stored a wrong one, and this release does not notice that. An older name of the same repository, the name of its upstream and one you set by hand are fine: leave those. One that starts with `path-` is fine if the rest spells the folder of this repository, now or earlier. If it names another project and the command of step 2 prints something there, follow [When Director refuses a checkout](#when-director-refuses-a-checkout). If it prints nothing:
+
+- **`.director` is a link** (`ls -ld .director`): delete the link and nothing behind it. The file belongs to the other checkout.
+- **It is a folder:** write the key down, then delete the file, and Director derives it again. Look at `git remote -v` first: from an [address made to pass for another](#when-director-refuses-a-checkout) it derives the same wrong one, so do not start an agent there. What sessions in this checkout recorded so far stays in the hub, in `projects/<the key you wrote down>/`, in one log with the other project's.
+
+The command of step 2 shows whether the branch or pull request you are on ships the folder. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+
+**Some rare remote addresses now give another key:** those with an `@` in the path, the user name or the password, with a port and then a `?` or `#`, or with a second address inside. A checkout you already have keeps the key it stored. If a new clone or worktree of a repository you trust starts out empty, and the key in the old checkout names that project, copy `.director/repo-key` from there.
+
+A few cases stay open in this release. The same section [lists them](#when-director-refuses-a-checkout).
+
+**To go back to v1.28.0,** reinstall that binary. It trusts the folder again.
 
 ## Upgrading to v1.28.0
 
@@ -524,7 +555,30 @@ $DIRECTOR_HUB/
 └── health/                 # hook health log + render manifests
 ```
 
-In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), tiny and stable. To keep them out of git, Director writes `.director/.gitignore` (a comment and `*`, which also ignores the file itself), best effort: whenever identity resolves and finds that file missing or empty (an interrupted write), it writes it. If `.director/` cannot be written, or is a symlink, nothing is ignored and identity still works. Each linked worktree gets its own, a non-empty existing `.director/.gitignore` is never rewritten, and your repo's own `.gitignore` and `.git` are never touched. Without the file `git add -A` would commit the id and every other clone or worktree would inherit it. Ignore rules do not apply to files git already tracks: a repo that committed `.director/` before this fix needs `git rm -r --cached .director` and a commit.
+In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), tiny and stable. To keep them out of git, Director writes `.director/.gitignore` (a comment and `*`, which also ignores the file itself), best effort: whenever identity resolves and finds that file missing or empty (an interrupted write), it writes it. If `.director/` cannot be written, or is a symlink, nothing is ignored and identity still works. Each linked worktree gets its own, a non-empty existing `.director/.gitignore` is never rewritten, and your repo's own `.gitignore` and `.git` are never touched. Without the file `git add -A` would commit the id and every other clone or worktree would inherit it. Ignore rules do not apply to files git already tracks: see the next paragraph for a repo that committed `.director/`.
+
+### When Director refuses a checkout
+
+A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director does nothing in a checkout where git tracks something in that folder, where the folder is a git checkout of its own (what a submodule leaves behind), or where the repository git finds is not the one the checkout's own `.git` names (a repository can ship a folder that git takes for one; a repository kept elsewhere and joined to the folder by an exported `GIT_DIR` or `GIT_WORK_TREE`, or by `core.worktree` in its config, is refused too, and so is an exported `GIT_DIR` without `GIT_WORK_TREE` when you start in a subfolder). The commands exit with a message that names the folder. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
+
+What to do depends on who wrote the folder. A stranger's pull request to your own repository counts as theirs. Run the commands from the top of the repository, and write the folder's name as `git --icase-pathspecs ls-files -- .director` prints it:
+
+- **It is your hub** (`~/.director`, when your home folder is a git repository): change nothing. Director works in every other repository.
+- **The message says that a repository is not the `.git` of the checkout:** leave `.director` alone. Start from the top of the checkout, or unset `GIT_DIR` and `GIT_WORK_TREE` if you had set them.
+- **Someone else wrote it, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If the message says that the folder is a git checkout of its own, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
+- **You or an older Director committed it:** check that `.director` is a folder and not a link (`ls -ld .director`), and write down what is in `.director/repo-key`. Then run `git rm -r --cached .director` and commit. The files stay in this checkout. In your other clones and worktrees, git deletes them when the commit arrives, and here when you switch to an older branch and back. Director then derives the key again, and that can be a different one, for example when the repo got its remote later: the project looks empty. Its log is still in the hub. Put the key you wrote down back in `.director/repo-key`.
+
+Files that git does not track are checked too. A repo-key that cannot name a project folder (letters, digits, `.`, `_` and `-`, and on Windows no name it reserves), an identity file that is a symlink, and one over 4 KiB are refused. Delete the named file and Director writes it again. If you had set such a key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
+
+**What this does not catch.** Director can only ask what git tracks now, and which repository a checkout says it is:
+
+- **Files that came with a repository and are not tracked any more, or not yet:** after `git apply` or a mixed `git reset` of someone's pull request, or in a source archive you turned into a repository yourself.
+- **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
+- **A remote address made to pass for another,** such as `ssh://[other.example]@github.com/you/project` or `https://[::1]/github.com/you/project`: git asks the first host, and the key is the one of your project on the second. Look at `git remote -v` if someone gave you the address or a submodule brought it.
+- **A relative `GIT_DIR` or `GIT_WORK_TREE` that you exported yourself:** from a subfolder, the checks can look in the wrong place. Unset them before you start an agent.
+- **A folder name that only looks different to git:** on an HFS+ volume (the Mac format before APFS) one with an invisible character can open as `.director`, and on Windows one that ends in a dot or a space, if you turned git's `core.protectNTFS` off.
+
+In each case the session can load the state of another project of yours. If you do not trust the source, look for a `.director` folder, and at the owner's name and the address, before you start an agent there.
 
 ## Fresh walkthrough
 

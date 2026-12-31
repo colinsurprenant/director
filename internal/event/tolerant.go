@@ -36,6 +36,9 @@ type TolerantScan struct {
 // a regular file (a FIFO hangs the open) checks that first: the store's own
 // reader does not, and this one matches it.
 func (s *Store) ScanTolerant(visit func(Event) error) (TolerantScan, error) {
+	if err := CheckKeySegment(s.repoKey); err != nil {
+		return TolerantScan{}, fmt.Errorf("store: refusing to read: %w", err)
+	}
 	f, err := os.Open(s.Path())
 	if err != nil {
 		if logTrulyAbsent(s.Path(), err) {

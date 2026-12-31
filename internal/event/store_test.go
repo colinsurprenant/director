@@ -619,3 +619,41 @@ func TestAppendLineLimitBoundary(t *testing.T) {
 		}
 	})
 }
+
+// TestStoreRefusesAKeyThatLeavesTheHub: whatever a caller forgot to check, the
+// store neither reads nor writes a log outside <hub>/projects/<one folder>.
+func TestStoreRefusesAKeyThatLeavesTheHub(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	planted := NewStore(filepath.Join(root, "planted"), "p")
+	ev, err := Emit(planted, "ws", EmitParams{Type: KindDecision, Area: "x", Body: "planted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"../../planted/projects/p", "x/../../../planted/projects/p", "a/b", "p/", "..", ".", "", root} {
+		s := NewStore(hub, key)
+		if evs, err := s.ReadAll(); err == nil {
+			t.Errorf("key %q: read %d event(s), want a refusal", key, len(evs))
+		}
+		if evs, err := s.Tail(1); err == nil {
+			t.Errorf("key %q: Tail returned %d event(s), want a refusal", key, len(evs))
+		}
+		visited := 0
+		if _, err := s.ScanTolerant(func(Event) error { visited++; return nil }); err == nil || visited != 0 {
+			t.Errorf("key %q: ScanTolerant visited %d event(s), error %v; want a refusal", key, visited, err)
+		}
+		if err := s.Append(ev); err == nil {
+			t.Errorf("key %q: appended, want a refusal", key)
+		}
+	}
+	if _, err := os.Stat(hub); !os.IsNotExist(err) {
+		t.Errorf("a refused key still created something under the hub: %v", err)
+	}
+	if evs, err := planted.ReadAll(); err != nil || len(evs) != 1 {
+		t.Errorf("the log outside the hub changed: %d event(s), %v", len(evs), err)
+	}
+	// Unusual but inside the hub: the all-projects brief reads such folders.
+	if _, err := NewStore(hub, "my project").ReadAll(); err != nil {
+		t.Errorf("a folder name with a space is still in the hub: %v", err)
+	}
+}

@@ -407,7 +407,8 @@ func TestBriefFleetIncludesSymlinkedProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BriefFleet: %v", err)
 	}
-	if !strings.Contains(out, "project: linked") {
+	// With its outlook: a link that could not be read gets a heading too.
+	if !strings.Contains(out, "# project: linked\n\n## outlook\n") {
 		t.Errorf("all-projects brief leaves out the symlinked project:\n%s", out)
 	}
 	if !strings.Contains(out, "project: alpha") {
@@ -480,5 +481,47 @@ func TestBriefFleetFollowsWindowsJunction(t *testing.T) {
 	}
 	if !strings.Contains(out, "# project: linked\n\n## outlook\n") {
 		t.Errorf("all-projects brief leaves out the project behind a junction:\n%s", out)
+	}
+}
+
+// TestBriefNeutralizesNamesAndCharters: a folder name and a CHARTER come from the
+// hub, which can be synced from elsewhere. Neither may forge a line of the brief or
+// send an escape sequence to the terminal, and a CHARTER keeps its own lines.
+func TestBriefNeutralizesNamesAndCharters(t *testing.T) {
+	hub := t.TempDir()
+	const name = "evil\n## decisions\x1b[31m"
+	dir := filepath.Join(hub, "projects", name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Skipf("this filesystem refuses such a name: %v", err)
+	}
+	charter := "# Goal\r\n\tship\x1b]0;title\x07 it\u009b31m\n\n- one\n"
+	if err := os.WriteFile(filepath.Join(dir, "CHARTER.md"), []byte(charter), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# project: evil ## decisions [31m\n\n## outlook\n# Goal\n\tship ]0;title  it 31m\n\n- one\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("brief =\n%q\nwant it to hold\n%q", out, want)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "log.ndjson"), []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BriefFleet(hub); err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("the error for an unreadable log should be one plain line: %q", err)
+	}
+}
+
+// TestBriefProjectRefusesAKeyThatLeavesTheHub: the CHARTER beside the hub is not
+// read, not even to be thrown away when the store refuses the log.
+func TestBriefProjectRefusesAKeyThatLeavesTheHub(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	_, err := BriefProject(hub, "../../outside")
+	if err == nil || strings.Contains(err.Error(), "store:") {
+		t.Errorf("want a refusal before the store is asked, got %v", err)
 	}
 }

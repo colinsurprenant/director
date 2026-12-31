@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/colinsurprenant/director/internal/render"
 )
 
 // health.go is the §9 self-observability surface for the hook layer. Once the
@@ -121,10 +123,10 @@ func logFailure(hub, event, session, detail string) {
 }
 
 // oneField flattens a free-text field to a single tab-free line so it can't break
-// the one-record-per-line health format. Newlines, carriage returns, and tabs all
-// collapse to a single space.
+// the one-record-per-line health format, nor send an escape sequence to the
+// terminal of whoever reads the log. Every control character becomes a space.
 func oneField(s string) string {
-	return strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(s)
+	return render.NoControl(s)
 }
 
 // LogHealthQuietly appends one ok=true record for event to the hook health log

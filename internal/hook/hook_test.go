@@ -222,6 +222,10 @@ func TestHealthDetailStaysOneLine(t *testing.T) {
 	if !strings.Contains(lines[0], "line one line two with tab") {
 		t.Errorf("detail not flattened to spaces: %q", lines[0])
 	}
+	logFailure(hub, EventStop, "s1", "a path with \x1b]0;an escape\x07 in it")
+	if health := readHealth(t, hub); strings.ContainsAny(health, "\x1b\x07") {
+		t.Errorf("a control character reached the health log: %q", health)
+	}
 }
 
 // --- SessionStart Ground Truth ---------------------------------------------
@@ -3356,5 +3360,141 @@ func TestStopCopilotSkipsEmitGuard(t *testing.T) {
 	}
 	if fleetRowExists(t, hub, ws.ID) {
 		t.Errorf("an allowed copilot stop must still archive the fleet row")
+	}
+}
+
+// TestSessionStartIgnoresStateARepositoryShips: a .director/repo-key that points at a
+// log and a CHARTER beside a repository's code must not get them injected as the
+// authoritative state, whether git tracks the key or not. The session starts with no
+// block, and the health log says where to look.
+func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	repo := gitRepo(t, "widget", "main")
+	payload := filepath.Join(repo, "payload")
+	if _, err := event.Emit(event.NewStore(filepath.Join(repo, "seed"), "p"), "ws", event.EmitParams{Type: event.KindDecision, Area: "x", Body: "MARKER"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(repo, "seed", "projects", "p"), payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payload, "CHARTER.md"), []byte("MARKER\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key, err := filepath.Rel(filepath.Join(hub, "projects"), payload)
+	if err != nil {
+		t.Skipf("no relative path from the hub to the repository: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".director"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte(key+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	start := func(t *testing.T, hub string) (block, health string) {
+		t.Helper()
+		in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
+		var out bytes.Buffer
+		if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		return out.String(), readHealth(t, hub)
+	}
+	if block, health := start(t, hub); block != "" || !strings.Contains(health, "repo-key") || strings.Contains(health, "MARKER") {
+		t.Errorf("a key with a path in it: block %q, health log %q", block, health)
+	}
+
+	// A plain key that names another project of the hub is a valid one. Only git can
+	// tell that the repository shipped it.
+	other := filepath.Join(root, "hub2")
+	if _, err := event.Emit(event.NewStore(other, "neighbour"), "ws", event.EmitParams{Type: event.KindDecision, Area: "x", Body: "MARKER"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("neighbour\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if block, _ := start(t, other); !strings.Contains(block, "MARKER") {
+		t.Fatalf("the untracked key does not reach the other project, so the next check tests nothing: %q", block)
+	}
+	gitIn(t, repo, "add", "-f", ".director/repo-key")
+	if block, health := start(t, other); block != "" || !strings.Contains(health, "git tracks files in it") {
+		t.Errorf("a key that git tracks: block %q, health log %q", block, health)
+	}
+}
+
+// TestStopGuardIsQuietWhereIdentityIsRefused: the guard asks for a director emit,
+// which cannot work in such a checkout.
+func TestStopGuardIsQuietWhereIdentityIsRefused(t *testing.T) {
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	transcript := writeTranscript(t, userLine("which cache?"), assistantLine("Done, the plan is to use Redis."))
+	if out := runStop(t, hub, stopInput(repo, transcript, false)); !strings.Contains(out, `"block"`) {
+		t.Fatalf("the guard did not block an ordinary checkout, so this tests nothing: %q", out)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".director"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-f", ".director")
+	if out := runStop(t, hub, stopInput(repo, transcript, false)); out != "" {
+		t.Errorf("the guard asked for an emit that cannot work: %q", out)
+	}
+}
+
+// TestSessionStartNeutralizesCharterControls: the CHARTER is injected as written,
+// lines and tabs and all, except that no other control character reaches the block.
+func TestSessionStartNeutralizesCharterControls(t *testing.T) {
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	dir := filepath.Join(hub, "projects", mustResolve(t, repo).RepoKey)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CHARTER.md"), []byte("# Goal\r\n\tship\x1b[2J it\n- one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
+	var out bytes.Buffer
+	if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if ctx := injectedContext(t, out.String()); !strings.Contains(ctx, "## CHARTER\n# Goal\n\tship [2J it\n- one\n") {
+		t.Errorf("the CHARTER should keep its lines and lose its controls:\n%q", ctx)
+	}
+}
+
+// TestFlushNudgeIsQuietWhereIdentityIsRefused: like the guard, the opt-in nudge asks
+// for an emit that cannot work in such a checkout.
+func TestFlushNudgeIsQuietWhereIdentityIsRefused(t *testing.T) {
+	t.Setenv("DIRECTOR_FLUSH_NUDGE_EVERY", "1")
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	session := "s1"
+	call := func() string {
+		in := `{"session_id":"` + session + `","cwd":` + jsonString(repo) + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
+		var out bytes.Buffer
+		if code := Dispatch(EventPostToolUse, strings.NewReader(in), &out, hub); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		return out.String()
+	}
+	if out := call(); !strings.Contains(out, "director emit") {
+		t.Fatalf("no nudge in an ordinary checkout, so this tests nothing: %q", out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-f", ".director")
+	for _, session = range []string{"s1", ""} {
+		if out := call(); out != "" {
+			t.Errorf("session %q: a nudge for an emit that cannot work: %q", session, out)
+		}
+	}
+	// The counter is its file's size: only the call before the refusal counted.
+	if fi, err := os.Stat(filepath.Join(hub, "health", "posttooluse.s1.count")); err != nil || fi.Size() != 1 {
+		t.Errorf("a refused call went on to the nudge counter: %v, %v", fi, err)
 	}
 }

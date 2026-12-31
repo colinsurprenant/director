@@ -64,6 +64,9 @@ func (s *Store) Append(ev Event) error {
 	if err := ev.Validate(); err != nil {
 		return fmt.Errorf("store: refusing to append invalid event: %w", err)
 	}
+	if err := CheckKeySegment(s.repoKey); err != nil {
+		return fmt.Errorf("store: refusing to append: %w", err)
+	}
 
 	// A reused id would make the fold's total order ambiguous (two events, one
 	// ULID), so a duplicate is refused before it can poison the log. Two
@@ -216,6 +219,9 @@ func (s *Store) hasID(id string) (bool, error) {
 // Tail share one streaming path. A callback may return errStopScan to end the
 // stream early; scan propagates it for the caller to swallow.
 func (s *Store) scan(fn func(Event) error) error {
+	if err := CheckKeySegment(s.repoKey); err != nil {
+		return fmt.Errorf("store: refusing to read: %w", err)
+	}
 	f, err := os.Open(s.Path())
 	if err != nil {
 		if logTrulyAbsent(s.Path(), err) {

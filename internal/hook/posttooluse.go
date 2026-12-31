@@ -61,6 +61,11 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 		logSuccess(hub, EventPostToolUse, in.SessionID, "antigravity flavor — nudges skipped (its PostToolUse takes no added context)")
 		return nil
 	}
+	if err != nil && !resolved {
+		// Identity is refused here, or there is none: the emit a nudge asks for
+		// cannot work. The failure is logged above.
+		return nil
+	}
 	if resolved {
 		// Handoff-threshold nudge (handoffnudge.go): it has the real context-fill
 		// signal, so when it fires this call carries ITS nudge alone — never
@@ -104,6 +109,13 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 
 	if count%every != 0 {
 		return nil // between nudge points — stay silent
+	}
+	if !resolved {
+		// A payload without a session id has not been resolved yet, and the nudge
+		// makes no more sense there where identity is refused.
+		if _, err := identity.Resolve(in.CWD); err != nil {
+			return nil
+		}
 	}
 
 	if err := writePostToolUseContext(out, flushNudgeText, flavor); err != nil {
