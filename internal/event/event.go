@@ -153,9 +153,10 @@ func ValidWorkstreamName(name string) bool {
 // characters identity's slug keeps, and not "." or "..". The rule is the one for
 // workstream names. A key becomes a path segment under the hub, and not every key
 // is derived here: --project takes one, and a repository can ship its own
-// .director/repo-key.
+// .director/repo-key. CheckKeySegment adds the names that are no folder on
+// Windows, such as NUL.
 func ValidRepoKey(key string) bool {
-	return ValidWorkstreamName(key)
+	return ValidWorkstreamName(key) && CheckKeySegment(key) == nil
 }
 
 // CheckKeySegment refuses a repo key that is not exactly one path segment, so a

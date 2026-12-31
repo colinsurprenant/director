@@ -424,7 +424,11 @@ func DecisionLine(d event.Event) string {
 // an area or a schema-1 workstream name written by another tool cannot forge a
 // line of the digest. Unlike oneLine it leaves surrounding whitespace alone,
 // because emit stores --area untrimmed and a rendered line must not change.
+//
+// Bytes that are not valid UTF-8 become U+FFFD first: a lone 0x9b is no control
+// character as a rune, but some terminals read the byte as one.
 func NoControl(s string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if strings.IndexFunc(s, event.IsControlRune) < 0 {
 		return s
 	}
@@ -440,7 +444,7 @@ func NoControl(s string) string {
 // line feeds and tabs stay, a CRLF becomes a line feed, and every other control
 // character becomes a space, so the text can hold no terminal escape sequence.
 func NoControlLines(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\r\n", "\n")
 	acts := func(r rune) bool { return r != '\n' && r != '\t' && event.IsControlRune(r) }
 	if strings.IndexFunc(s, acts) < 0 {
 		return s

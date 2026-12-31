@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -251,5 +252,31 @@ func TestRepoKeyFallsBackWhenTheRemoteGivesNoName(t *testing.T) {
 		if got := mustKey(t, dir); !strings.HasPrefix(got, "path-") {
 			t.Errorf("remote %q: key = %q, want one from the common dir", url, got)
 		}
+	}
+}
+
+// TestOversizedIdentityFilesAreRefused: the files are read on every tool call and
+// their content is copied into the hub, so a repository must not choose how much.
+func TestOversizedIdentityFilesAreRefused(t *testing.T) {
+	for _, name := range []string{"repo-key", "workstream-id"} {
+		dir := newRepo(t)
+		path := plantState(t, dir, name, strings.Repeat("a", maxStateBytes+1))
+		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s over the limit: error %v, want a refusal that names the file", name, err)
+		}
+		plantState(t, dir, name, strings.Repeat("a", maxStateBytes))
+		if _, err := Resolve(dir); err != nil {
+			t.Errorf("%s at the limit: %v", name, err)
+		}
+	}
+}
+
+// TestStoredRepoKeyIsNoReservedWindowsName: NUL and its kind are plain names, but
+// no folder of the hub can carry one on Windows.
+func TestStoredRepoKeyIsNoReservedWindowsName(t *testing.T) {
+	dir := newRepo(t)
+	plantState(t, dir, "repo-key", "NUL\n")
+	if _, err := RepoKey(dir); (err != nil) != (runtime.GOOS == "windows") {
+		t.Errorf("stored key NUL on %s: error %v", runtime.GOOS, err)
 	}
 }

@@ -638,6 +638,10 @@ func TestStoreRefusesAKeyThatLeavesTheHub(t *testing.T) {
 		if evs, err := s.Tail(1); err == nil {
 			t.Errorf("key %q: Tail returned %d event(s), want a refusal", key, len(evs))
 		}
+		visited := 0
+		if _, err := s.ScanTolerant(func(Event) error { visited++; return nil }); err == nil || visited != 0 {
+			t.Errorf("key %q: ScanTolerant visited %d event(s), error %v; want a refusal", key, visited, err)
+		}
 		if err := s.Append(ev); err == nil {
 			t.Errorf("key %q: appended, want a refusal", key)
 		}

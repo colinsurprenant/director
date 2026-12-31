@@ -2113,3 +2113,14 @@ func TestDoctorNewChecksSitBeforeTheHubCheck(t *testing.T) {
 		t.Errorf("trailing checks = %v, want %v", got, want)
 	}
 }
+
+// TestDoctorReportKeepsEachCheckOnOneLine: a check can name a folder of the hub,
+// which can be synced from elsewhere, and must not forge another check's line.
+func TestDoctorReportKeepsEachCheckOnOneLine(t *testing.T) {
+	var out strings.Builder
+	writeReport(&out, doctorReport{checks: logReadChecks([]projectSchema{{key: "evil\n✓ hub: fine\x1b[31m", badLines: 1, firstBad: 1}})})
+	first, _, _ := strings.Cut(out.String(), "\n")
+	if !strings.HasPrefix(first, "⚠ log lines: evil ✓ hub: fine [31m has 1 line(s)") || strings.Contains(out.String(), "\x1b") {
+		t.Errorf("report = %q", out.String())
+	}
+}

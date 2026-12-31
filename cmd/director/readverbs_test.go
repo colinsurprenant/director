@@ -367,3 +367,14 @@ func TestAShippedRepoKeyCannotOverwriteAFile(t *testing.T) {
 		t.Errorf("something was written beside it: %v (%v)", entries, err)
 	}
 }
+
+// TestAShippedWorkstreamIDCannotForgeAdoptOutput: adopt names the workstream it
+// read from .director/workstream-id, which a repository can ship.
+func TestAShippedWorkstreamIDCannotForgeAdoptOutput(t *testing.T) {
+	r := newRORepo(t)
+	setDefaultWorkstream(t, r.repo, "ws\x1b[31m\nforged line")
+	stdout, _, code := runCLI(t, "adopt")
+	if code != 0 || !strings.HasPrefix(stdout, "adopted ws [31m forged line\n") {
+		t.Errorf("code %d, stdout %q; want the id flattened to one line", code, stdout)
+	}
+}

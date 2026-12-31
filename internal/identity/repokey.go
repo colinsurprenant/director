@@ -170,14 +170,26 @@ func slugSegment(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
+// maxStateBytes bounds an identity file. It is far above what either can hold: a
+// key and a workstream name both have to fit in a file name.
+const maxStateBytes = 4096
+
 // readState returns the trimmed content of an identity file, or "" when there is
 // none to read, which sends the caller on to derive the value and persist it. A
 // symlink is refused: a repository can ship one, and it would be read, and then
 // written, wherever it points. persist relies on this check, since every write
 // follows a read here.
+//
+// A file over maxStateBytes is refused too, before it is read: this runs on every
+// tool call, and what it returns is copied into the hub.
 func readState(path string) (string, error) {
-	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it; delete it and it is written again", path)
+	if fi, err := os.Lstat(path); err == nil {
+		if !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it; delete it and it is written again", path)
+		}
+		if fi.Size() > maxStateBytes {
+			return "", fmt.Errorf("%s is larger than any repo key or workstream id (%d bytes), so Director does not read it; delete it and it is written again", path, fi.Size())
+		}
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

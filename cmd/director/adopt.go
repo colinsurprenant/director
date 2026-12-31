@@ -10,6 +10,7 @@ import (
 
 	"github.com/colinsurprenant/director/internal/adopt"
 	"github.com/colinsurprenant/director/internal/identity"
+	"github.com/colinsurprenant/director/internal/render"
 )
 
 const adoptUsage = `usage: director adopt [<dir>]
@@ -72,7 +73,7 @@ func runAdopt(args []string) int {
 		fmt.Fprintf(os.Stderr, "adopt: %v\n", err)
 		return 1
 	}
-	fmt.Printf("adopted %s\n", res.Workstream.ID)
+	fmt.Printf("adopted %s\n", render.NoControl(res.Workstream.ID))
 	if res.CharterScaffolded {
 		fmt.Printf("  CHARTER scaffolded at %s — fill in goal / non-goals / risk-line, or run /director:adopt in a session to draft it from the repo's docs\n", res.CharterPath)
 	} else {

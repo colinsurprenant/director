@@ -222,6 +222,10 @@ func TestHealthDetailStaysOneLine(t *testing.T) {
 	if !strings.Contains(lines[0], "line one line two with tab") {
 		t.Errorf("detail not flattened to spaces: %q", lines[0])
 	}
+	logFailure(hub, EventStop, "s1", "a path with \x1b]0;an escape\x07 in it")
+	if health := readHealth(t, hub); strings.ContainsAny(health, "\x1b\x07") {
+		t.Errorf("a control character reached the health log: %q", health)
+	}
 }
 
 // --- SessionStart Ground Truth ---------------------------------------------
