@@ -79,6 +79,10 @@ func runGit(dir string, args ...string) (string, error) {
 // index is not the real one, and core.fsmonitor is a command that git runs for any
 // call that reads the index. What a repository cannot ship is a .git, because git
 // tracks no path with that name in it. rev-parse reads no index and runs nothing.
+//
+// A GIT_DIR that names the checkout's own .git passes, as git sets it for its hooks.
+// One that joins a repository kept elsewhere to a folder without a .git, a way to
+// track dotfiles, is refused: from here it looks the same as the attack.
 func toplevel(dir string, git gitRunner) (string, error) {
 	out, err := git(dir, "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	if err != nil {
@@ -89,8 +93,7 @@ func toplevel(dir string, git gitRunner) (string, error) {
 	if !ok || top == "" || gitDir == "" || strings.Contains(gitDir, "\n") {
 		return "", fmt.Errorf("git gave no usable root for %s", shown(dir))
 	}
-	// GIT_DIR is the user's own word on where the repository is.
-	if os.Getenv("GIT_DIR") == "" && !sameGitDir(top, gitDir) {
+	if !sameGitDir(top, gitDir) {
 		return "", fmt.Errorf("the git repository found from %s is %s, which is not the .git of %s: a folder of the repository can be made to look like that, so Director does nothing here", shown(dir), shown(gitDir), shown(top))
 	}
 	return top, nil

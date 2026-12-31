@@ -550,7 +550,7 @@ In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), 
 
 ### When Director refuses a checkout
 
-A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director does nothing in a checkout where git tracks something in that folder, where the folder is a git checkout of its own (what a submodule leaves behind), or where git takes a folder of the repository for a repository. The commands exit with a message that names the folder. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
+A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director does nothing in a checkout where git tracks something in that folder, where the folder is a git checkout of its own (what a submodule leaves behind), or where the repository git finds is not the one the checkout's own `.git` names (a repository can ship a folder that git takes for one; an exported `GIT_DIR` that joins a repository kept elsewhere to the folder is refused too). The commands exit with a message that names the folder. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
 
 What to do depends on who wrote the folder. A stranger's pull request to your own repository counts as theirs. Run the commands from the top of the repository, and write the folder's name as `git --icase-pathspecs ls-files -- .director` prints it:
 

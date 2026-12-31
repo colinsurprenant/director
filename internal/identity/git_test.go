@@ -38,15 +38,16 @@ func TestEnsureGitRepo(t *testing.T) {
 }
 
 // plantGitDir commits nothing: it lays out dir/name as a git directory made of plain
-// files, all of which git would track, with config lines of the repository's choice.
-func plantGitDir(t *testing.T, dir, name, config string) string {
+// files, all of which git would track, with config values of the repository's choice.
+// git writes the values itself, since a path can hold what its config has to quote.
+func plantGitDir(t *testing.T, dir, name string, config map[string]string) string {
 	t.Helper()
 	at := filepath.Join(dir, name)
 	for path, content := range map[string]string{
 		"HEAD":             "ref: refs/heads/main\n",
 		"objects/keep":     "",
 		"refs/heads/.keep": "",
-		"config":           "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + config,
+		"config":           "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
 	} {
 		file := filepath.Join(at, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -55,6 +56,9 @@ func plantGitDir(t *testing.T, dir, name, config string) string {
 		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for key, value := range config {
+		mustGit(t, dir, "config", "-f", filepath.Join(at, "config"), key, value)
 	}
 	return at
 }
@@ -75,7 +79,7 @@ func TestAGitDirectoryARepositoryShipsIsRefused(t *testing.T) {
 	}
 
 	t.Run("with a key beside it", func(t *testing.T) {
-		at := plantGitDir(t, newRepo(t), "sub", "\tworktree = .\n")
+		at := plantGitDir(t, newRepo(t), "sub", map[string]string{"core.worktree": "."})
 		plantState(t, at, "repo-key", "github.com-acme-neighbour\n")
 		if top := mustGit(t, at, "rev-parse", "--show-toplevel"); filepath.Base(top) != "sub" {
 			t.Fatalf("git found %s and not the planted folder, so this tests nothing", top)
@@ -88,7 +92,7 @@ func TestAGitDirectoryARepositoryShipsIsRefused(t *testing.T) {
 		if _, err := Resolve(other); err != nil {
 			t.Fatal(err)
 		}
-		at := plantGitDir(t, newRepo(t), "sub", "\tworktree = "+filepath.ToSlash(other)+"\n")
+		at := plantGitDir(t, newRepo(t), "sub", map[string]string{"core.worktree": other})
 		if top := mustGit(t, at, "rev-parse", "--show-toplevel"); filepath.Base(top) != filepath.Base(other) {
 			t.Fatalf("git found %s and not the other checkout, so this tests nothing", top)
 		}
@@ -105,13 +109,14 @@ func TestAGitDirectoryARepositoryShipsIsRefused(t *testing.T) {
 		if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		at := plantGitDir(t, dir, "sub", "\tworktree = .\n\tfsmonitor = "+script+"\n")
+		command := "'" + script + "'" // git gives it to a shell
+		at := plantGitDir(t, dir, "sub", map[string]string{"core.worktree": ".", "core.fsmonitor": command})
 		refused(t, at)
 		if _, err := os.Stat(ran); err == nil {
 			t.Error("an identity lookup ran the command the repository shipped")
 		}
 		// The same command in the user's own config: a lookup is no place for it.
-		mustGit(t, dir, "config", "core.fsmonitor", script)
+		mustGit(t, dir, "config", "core.fsmonitor", command)
 		if _, err := Resolve(dir); err != nil {
 			t.Fatal(err)
 		}
@@ -168,12 +173,10 @@ func TestToplevelAcceptsEveryRealLayout(t *testing.T) {
 		mustGit(t, super, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", main, "sub")
 		resolves(t, filepath.Join(super, "sub"))
 	})
-	t.Run("GIT_DIR set by the user", func(t *testing.T) {
-		tree := t.TempDir()
-		gitDir := filepath.Join(t.TempDir(), "dotfiles")
-		mustGit(t, tree, "init", "-q", "--bare", gitDir)
-		t.Setenv("GIT_DIR", gitDir)
-		t.Setenv("GIT_WORK_TREE", tree)
-		resolves(t, tree)
+	t.Run("GIT_DIR as git sets it for a hook", func(t *testing.T) {
+		dir := newRepo(t)
+		t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+		t.Setenv("GIT_WORK_TREE", dir)
+		resolves(t, dir)
 	})
 }
