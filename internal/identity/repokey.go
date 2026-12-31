@@ -11,7 +11,9 @@ import (
 
 const repoKeyFile = ".director/repo-key"
 
-// RepoKey returns the canonical, collision-free key for the repo containing dir.
+// RepoKey returns the canonical key for the repo containing dir. It is not free of
+// collisions: the slug turns / into -, so acme-foo/bar and acme/foo-bar on one host
+// share a key.
 // It is derive-once: once persisted at <toplevel>/.director/repo-key the stored
 // value is returned verbatim, so a later remote change cannot shift it (§4.3,
 // §15.6). On first run it derives via the fallback chain and persists the result.
@@ -20,7 +22,7 @@ func RepoKey(dir string) (string, error) {
 }
 
 func repoKey(dir string, git gitRunner) (string, error) {
-	top, err := git(dir, "rev-parse", "--show-toplevel")
+	top, err := toplevel(dir, git)
 	if err != nil {
 		return "", err
 	}
@@ -81,15 +83,19 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 // environment that turns pathspec matching off makes git fail, and the checkout is
 // refused rather than trusted.
 //
-// Two ways in stay open, and the README names them: a name that only an HFS+ volume
-// takes for .director, and an unpacked archive that git does not track yet.
+// It sees what git tracks now. Files that came with a repository and are not tracked
+// any more, or not yet, pass: after git apply or a mixed reset of a pull request, or
+// in an unpacked archive. So does a name that only an HFS+ volume takes for
+// .director. The README says so.
 //
 // The message gives no command, since agents act on what they read here and no single
 // one is right: --cached leaves hostile files in place, untracked and so trusted, and
 // in a home folder that is a git repository .director can be the hub itself.
 func refuseTrackedState(top string, git gitRunner) error {
 	dir := filepath.Join(top, stateDir)
-	out, err := git(top, "--icase-pathspecs", "ls-files", "-z", "--", stateDir)
+	// No fsmonitor: git would run that command, the user's own too, on every lookup.
+	// An empty value turns it off in every version of git.
+	out, err := git(top, "-c", "core.fsmonitor=", "--icase-pathspecs", "ls-files", "-z", "--", stateDir)
 	if err != nil {
 		return fmt.Errorf("cannot tell whether git tracks %s: %w", shown(dir), err)
 	}
@@ -100,7 +106,7 @@ func refuseTrackedState(top string, git gitRunner) error {
 		}
 		why = "it is a git checkout of its own"
 	}
-	return fmt.Errorf("%s came with the repository (%s), so Director does not use it and does nothing here; what to do is under \"Hub layout\" in Director's README, and depends on whose repository this is: ask the user before you remove or untrack anything", shown(dir), why)
+	return fmt.Errorf("Director keeps out of this checkout, because %s may have come with the repository: %s; what to do is under \"When Director refuses a checkout\" in its README, and depends on who wrote that folder: ask the user before you remove or untrack anything", shown(dir), why)
 }
 
 // leftBySubmodule reports whether dir is a real folder that is a git checkout of its
@@ -186,9 +192,10 @@ func normalizeRemoteURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if strings.Contains(s, "://") {
 		s = s[strings.Index(s, "://")+3:]
-		if i := strings.Index(s, "@"); i >= 0 {
-			s = s[i+1:]
-		}
+		// The credentials end at the last @ before the path. One in the path is part
+		// of it: dropping up to that one would let a URL name any other host.
+		host, _, _ := strings.Cut(s, "/")
+		s = s[strings.LastIndex(host, "@")+1:]
 		if slash := strings.Index(s, "/"); slash >= 0 {
 			hostport, rest := s[:slash], s[slash:]
 			if c := strings.Index(hostport, ":"); c >= 0 {
@@ -197,8 +204,8 @@ func normalizeRemoteURL(raw string) string {
 			s = hostport + rest
 		}
 	} else {
-		if i := strings.Index(s, "@"); i >= 0 {
-			s = s[i+1:] // drop user@ in scp-like form
+		if host, _, scp := strings.Cut(s, ":"); scp && !strings.Contains(host, "/") {
+			s = s[strings.LastIndex(host, "@")+1:] // drop user@ in scp-like form
 		}
 		s = strings.Replace(s, ":", "/", 1) // host:path -> host/path
 	}

@@ -230,11 +230,13 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 
 From v1.28.0:
 
-1. **Upgrade every `director` binary** a hook or shell can reach. That is all for most setups: the log format and the installed files do not change, and running sessions can go on.
-2. **Look for repositories where you committed `.director/`:** `git ls-files .director` prints something there. Director now does nothing in such a checkout until the folder is no longer tracked. [Hub layout](#hub-layout) says how to do that and keep the project's key.
-3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why. A session only starts without the ground truth, and the reason is in the hub's `health/hook.log`.
+1. **Upgrade every `director` binary** a hook or shell can reach. The log format and the installed files do not change. Running sessions can go on, except one you started in a checkout you do not trust: end it, since it may have read planted state.
+2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](#when-director-refuses-a-checkout) says how to do that without losing sight of the project's log.
+3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
 
-**To see whether a repository has tried this,** look for a `.director/` folder that git tracks, on any branch or pull request you checked out. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+**To see whether a repository has tried this,** run the command of step 2 on any branch or pull request of someone else's you checked out. If it did, look at `.director/repo-key` in your other checkouts too: each should name its own project. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+
+A few cases stay open in this release. The same section [lists them](#when-director-refuses-a-checkout).
 
 **To go back to v1.28.0,** reinstall that binary. It trusts the folder again.
 
@@ -546,15 +548,25 @@ $DIRECTOR_HUB/
 
 In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), tiny and stable. To keep them out of git, Director writes `.director/.gitignore` (a comment and `*`, which also ignores the file itself), best effort: whenever identity resolves and finds that file missing or empty (an interrupted write), it writes it. If `.director/` cannot be written, or is a symlink, nothing is ignored and identity still works. Each linked worktree gets its own, a non-empty existing `.director/.gitignore` is never rewritten, and your repo's own `.gitignore` and `.git` are never touched. Without the file `git add -A` would commit the id and every other clone or worktree would inherit it. Ignore rules do not apply to files git already tracks: see the next paragraph for a repo that committed `.director/`.
 
-A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director uses nothing in that folder when git tracks anything in it, or when it is a git checkout of its own (what a submodule leaves behind). The commands exit with a message that names the folder, and a session starts without a Ground Truth block (the reason is in `health/hook.log`). What to do depends on whose repository it is. Run the commands from the top of the repository, and write the folder's name as the repository spells it:
+### When Director refuses a checkout
 
-- **If the folder is your hub** (`~/.director`, when your home folder is a git repository): change nothing. Director works in every other repository.
-- **Not your repository, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If git tracks nothing there, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
-- **Your repository, where an older Director or you committed the folder:** check that `.director` is a folder and not a link (`ls -ld .director`) and that `repo-key` and `workstream-id` hold what you expect. Then run `git rm -r --cached .director` and commit. The files stay, so the project keeps its key and its log. A key written again can differ from the stored one, for example when the repo got its remote later.
+A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director does nothing in a checkout where git tracks something in that folder, where the folder is a git checkout of its own (what a submodule leaves behind), or where git takes a folder of the repository for a repository. The commands exit with a message that names the folder. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
 
-Untracked files are checked too. A repo-key that cannot name a project folder (letters, digits, `.`, `_` and `-`, and no name Windows reserves), an identity file that is a symlink, and one over 4 KiB are refused the same way: delete the named file and Director writes it again.
+What to do depends on who wrote the folder. A stranger's pull request to your own repository counts as theirs. Run the commands from the top of the repository, and write the folder's name as `git --icase-pathspecs ls-files -- .director` prints it:
 
-Two cases are not covered. In a source archive you unpack and turn into a repository yourself, git tracks nothing yet. On an HFS+ volume (the Mac format before APFS), a folder name with an invisible character in it can open as `.director`. If you do not trust the source, look for a `.director` folder there before you start an agent.
+- **It is your hub** (`~/.director`, when your home folder is a git repository): change nothing. Director works in every other repository.
+- **Someone else wrote it, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If git tracks nothing there, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
+- **You or an older Director committed it:** check that `.director` is a folder and not a link (`ls -ld .director`), and write down what is in `.director/repo-key`. Then run `git rm -r --cached .director` and commit. The files stay in this checkout. In your other clones and worktrees, git deletes them when the commit arrives, and here when you switch to an older branch and back. Director then derives the key again, and that can be a different one, for example when the repo got its remote later: the project looks empty. Its log is still in the hub. Put the key you wrote down back in `.director/repo-key`.
+
+Files that git does not track are checked too. A repo-key that cannot name a project folder (letters, digits, `.`, `_` and `-`, and no name Windows reserves), an identity file that is a symlink, and one over 4 KiB are refused. Delete the named file and Director writes it again. If you had set such a key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
+
+**What this does not catch.** Director can only ask what git tracks now, and which repository a checkout says it is:
+
+- **Files that came with a repository and are not tracked any more, or not yet:** after `git apply` or a mixed `git reset` of someone's pull request, or in a source archive you turned into a repository yourself.
+- **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
+- **An HFS+ volume** (the Mac format before APFS), where a folder name with an invisible character can open as `.director`.
+
+In each case the session can load the state of another project of yours. If you do not trust the source, look for a `.director` folder, and at the owner's name, before you start an agent there.
 
 ## Fresh walkthrough
 

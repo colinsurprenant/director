@@ -31,7 +31,7 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	// Derive the repo toplevel once and reuse it for both the repo-key lookup and
 	// the workstream-id persistence path below — resolve() previously forked
 	// `git rev-parse --show-toplevel` twice (here and inside repoKey).
-	top, err := git(dir, "rev-parse", "--show-toplevel")
+	top, err := toplevel(dir, git)
 	if err != nil {
 		return Workstream{}, err
 	}

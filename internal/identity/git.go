@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -66,4 +67,59 @@ func runGit(dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// toplevel returns the root of the checkout dir is in, and refuses one whose git
+// directory is not what <root>/.git says it is. It comes before every other git
+// call here.
+//
+// git takes any folder that looks like a git directory for a repository, so a
+// repository can commit one as plain files. From inside it git reads the config that
+// was shipped: core.worktree there can name another checkout of the user's, the
+// index is not the real one, and core.fsmonitor is a command that git runs for any
+// call that reads the index. What a repository cannot ship is a .git, because git
+// tracks no path with that name in it. rev-parse reads no index and runs nothing.
+func toplevel(dir string, git gitRunner) (string, error) {
+	out, err := git(dir, "rev-parse", "--show-toplevel", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	top, gitDir, ok := strings.Cut(out, "\n")
+	top, gitDir = strings.TrimSuffix(top, "\r"), strings.TrimSpace(gitDir)
+	if !ok || top == "" || gitDir == "" || strings.Contains(gitDir, "\n") {
+		return "", fmt.Errorf("git gave no usable root for %s", shown(dir))
+	}
+	// GIT_DIR is the user's own word on where the repository is.
+	if os.Getenv("GIT_DIR") == "" && !sameGitDir(top, gitDir) {
+		return "", fmt.Errorf("the git repository found from %s is %s, which is not the .git of %s: a folder of the repository can be made to look like that, so Director does nothing here", shown(dir), shown(gitDir), shown(top))
+	}
+	return top, nil
+}
+
+// sameGitDir reports whether <top>/.git is gitDir, or is the file that names it, as
+// in a linked worktree or a submodule.
+func sameGitDir(top, gitDir string) bool {
+	own := filepath.Join(top, ".git")
+	fi, err := os.Stat(own)
+	if err != nil {
+		return false
+	}
+	if !fi.IsDir() {
+		b, err := os.ReadFile(own)
+		if err != nil {
+			return false
+		}
+		target, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+		if !ok {
+			return false
+		}
+		if own = strings.TrimSpace(target); !filepath.IsAbs(own) {
+			own = filepath.Join(top, own)
+		}
+		if fi, err = os.Stat(own); err != nil {
+			return false
+		}
+	}
+	found, err := os.Stat(gitDir)
+	return err == nil && os.SameFile(fi, found)
 }

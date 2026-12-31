@@ -42,6 +42,13 @@ func TestRepoKeyNormalizeRemoteURL(t *testing.T) {
 		"git://github.com/foo/bar.git":              "github.com/foo/bar",
 		"https://user:pass@GitHub.com/Foo/Bar.git/": "github.com/Foo/Bar",
 		"https://gitlab.com:8443/foo/bar.git":       "gitlab.com/foo/bar",
+		// An @ in the path is part of the path. Only the server before it is asked.
+		"https://evil.example/x@github.com/acme/secret.git":      "evil.example/x@github.com/acme/secret",
+		"https://user@evil.example/x@github.com/acme/secret.git": "evil.example/x@github.com/acme/secret",
+		"git@evil.example:x@github.com/acme/secret.git":          "evil.example/x@github.com/acme/secret",
+		"evil.example:x@github.com/acme/secret.git":              "evil.example/x@github.com/acme/secret",
+		"https://user:p@ss@github.com/foo/bar.git":               "github.com/foo/bar",
+		"/srv/git/x@y/bar.git":                                   "/srv/git/x@y/bar",
 	}
 	for in, want := range cases {
 		if got := normalizeRemoteURL(in); got != want {

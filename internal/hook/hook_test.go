@@ -3363,10 +3363,10 @@ func TestStopCopilotSkipsEmitGuard(t *testing.T) {
 	}
 }
 
-// TestSessionStartIgnoresStateARepositoryShips: a repository that commits its own
-// .director/repo-key, pointing at a log and a CHARTER beside its code, must not get
-// them injected as the authoritative state. The session starts with no block, and
-// the health log says which file to look at.
+// TestSessionStartIgnoresStateARepositoryShips: a .director/repo-key that points at a
+// log and a CHARTER beside a repository's code must not get them injected as the
+// authoritative state, whether git tracks the key or not. The session starts with no
+// block, and the health log says where to look.
 func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 	root := t.TempDir()
 	hub := filepath.Join(root, "hub")
@@ -3392,16 +3392,42 @@ func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
-	var out bytes.Buffer
-	if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
-		t.Fatalf("exit code = %d, want 0", code)
+	for _, tracked := range []bool{false, true} {
+		if tracked {
+			gitIn(t, repo, "add", "-f", ".director")
+		}
+		in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
+		var out bytes.Buffer
+		if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+			t.Fatalf("tracked %v: exit code = %d, want 0", tracked, code)
+		}
+		if out.Len() != 0 {
+			t.Errorf("tracked %v: a block was injected:\n%s", tracked, out.String())
+		}
+		if health := readHealth(t, hub); !strings.Contains(health, ".director") || strings.Contains(health, "MARKER") {
+			t.Errorf("tracked %v: the health log should name the place and not its content:\n%s", tracked, health)
+		}
 	}
-	if out.Len() != 0 {
-		t.Errorf("a block was injected:\n%s", out.String())
+}
+
+// TestStopGuardIsQuietWhereIdentityIsRefused: the guard asks for a director emit,
+// which cannot work in such a checkout.
+func TestStopGuardIsQuietWhereIdentityIsRefused(t *testing.T) {
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	transcript := writeTranscript(t, userLine("which cache?"), assistantLine("Done, the plan is to use Redis."))
+	if out := runStop(t, hub, stopInput(repo, transcript, false)); !strings.Contains(out, `"block"`) {
+		t.Fatalf("the guard did not block an ordinary checkout, so this tests nothing: %q", out)
 	}
-	if health := readHealth(t, hub); !strings.Contains(health, "repo-key") || strings.Contains(health, "MARKER") {
-		t.Errorf("the health log should name the file and not its content:\n%s", health)
+	if err := os.MkdirAll(filepath.Join(repo, ".director"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-f", ".director")
+	if out := runStop(t, hub, stopInput(repo, transcript, false)); out != "" {
+		t.Errorf("the guard asked for an emit that cannot work: %q", out)
 	}
 }
 

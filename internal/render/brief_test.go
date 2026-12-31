@@ -514,3 +514,14 @@ func TestBriefNeutralizesNamesAndCharters(t *testing.T) {
 		t.Errorf("the error for an unreadable log should be one plain line: %q", err)
 	}
 }
+
+// TestBriefProjectRefusesAKeyThatLeavesTheHub: the CHARTER beside the hub is not
+// read, not even to be thrown away when the store refuses the log.
+func TestBriefProjectRefusesAKeyThatLeavesTheHub(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	_, err := BriefProject(hub, "../../outside")
+	if err == nil || strings.Contains(err.Error(), "store:") {
+		t.Errorf("want a refusal before the store is asked, got %v", err)
+	}
+}
