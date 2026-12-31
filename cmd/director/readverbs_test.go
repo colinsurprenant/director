@@ -329,3 +329,41 @@ func dirNames(t *testing.T, dir string) []string {
 	}
 	return names
 }
+
+// TestAShippedRepoKeyCannotOverwriteAFile: a repository that commits
+// .director/repo-key picked where `director render` wrote its manifest, so a clone
+// and one render could replace any .json file of the user's. Every command that
+// works on the checkout's own project refuses such a key and changes nothing.
+func TestAShippedRepoKeyCannotOverwriteAFile(t *testing.T) {
+	r := newRORepo(t)
+	settings := filepath.Join(filepath.Dir(r.hub), "victim", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key := "x/../../../victim/settings"
+	if err := os.WriteFile(filepath.Join(r.repo, ".director", "repo-key"), []byte(key+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"render"},
+		{"render", "--json"},
+		{"open-items"},
+		{"search", "x"},
+		{"adopt"},
+		{"emit", "--type", "note", "--area", "x", "a body"},
+	} {
+		stdout, stderr, code := runCLI(t, args...)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, filepath.Join(".director", "repo-key")) {
+			t.Errorf("%v: code %d, stdout %q, stderr %q; want 1, nothing, and the file named", args, code, stdout, stderr)
+		}
+	}
+	if b, err := os.ReadFile(settings); err != nil || string(b) != "mine" {
+		t.Errorf("a file outside the hub changed: %q (%v)", b, err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(settings)); err != nil || len(entries) != 1 {
+		t.Errorf("something was written beside it: %v (%v)", entries, err)
+	}
+}

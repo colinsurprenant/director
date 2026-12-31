@@ -240,6 +240,9 @@ func BuildManifest(proj Projection, repoKey, source string, raw []event.Event) M
 // health/ if needed. The file is the §9 self-observability surface; a write
 // failure is returned (not swallowed) so the caller can log it loudly.
 func WriteManifest(hub string, m Manifest) error {
+	if err := event.CheckKeySegment(m.RepoKey); err != nil {
+		return fmt.Errorf("render: refusing to write a manifest: %w", err)
+	}
 	dir := filepath.Join(hub, "health")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("render: create health dir: %w", err)

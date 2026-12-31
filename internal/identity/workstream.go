@@ -3,9 +3,7 @@ package identity
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"path/filepath"
-	"strings"
 )
 
 const workstreamFile = ".director/workstream-id"
@@ -52,11 +50,13 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	ws := Workstream{RepoKey: key, Branch: branch}
 
 	idPath := filepath.Join(top, workstreamFile)
-	if b, err := os.ReadFile(idPath); err == nil {
-		if id := strings.TrimSpace(string(b)); id != "" {
-			ws.ID = id
-			return ws, nil
-		}
+	id, err := readState(idPath)
+	if err != nil {
+		return Workstream{}, err
+	}
+	if id != "" {
+		ws.ID = id
+		return ws, nil
 	}
 
 	ws.ID = handle(repoBasename(dir, git), branch, key)

@@ -3358,3 +3358,45 @@ func TestStopCopilotSkipsEmitGuard(t *testing.T) {
 		t.Errorf("an allowed copilot stop must still archive the fleet row")
 	}
 }
+
+// TestSessionStartIgnoresStateARepositoryShips: a repository that commits its own
+// .director/repo-key, pointing at a log and a CHARTER beside its code, must not get
+// them injected as the authoritative state. The session starts with no block, and
+// the health log says which file to look at.
+func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	repo := gitRepo(t, "widget", "main")
+	payload := filepath.Join(repo, "payload")
+	if _, err := event.Emit(event.NewStore(filepath.Join(repo, "seed"), "p"), "ws", event.EmitParams{Type: event.KindDecision, Area: "x", Body: "MARKER"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(repo, "seed", "projects", "p"), payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payload, "CHARTER.md"), []byte("MARKER\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key, err := filepath.Rel(filepath.Join(hub, "projects"), payload)
+	if err != nil {
+		t.Skipf("no relative path from the hub to the repository: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".director"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte(key+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	in := `{"session_id":"s-real","cwd":` + jsonString(repo) + `,"hook_event_name":"SessionStart","source":"startup"}`
+	var out bytes.Buffer
+	if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("a block was injected:\n%s", out.String())
+	}
+	if health := readHealth(t, hub); !strings.Contains(health, "repo-key") || strings.Contains(health, "MARKER") {
+		t.Errorf("the health log should name the file and not its content:\n%s", health)
+	}
+}

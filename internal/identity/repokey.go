@@ -1,9 +1,12 @@
 package identity
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/colinsurprenant/director/internal/event"
 )
 
 const repoKeyFile = ".director/repo-key"
@@ -35,10 +38,19 @@ func repoKey(dir string, git gitRunner) (string, error) {
 // an extra git fork on the hot hook path (identity.Resolve runs per PostToolUse).
 func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 	keyPath := filepath.Join(top, repoKeyFile)
-	if b, err := os.ReadFile(keyPath); err == nil {
-		if k := strings.TrimSpace(string(b)); k != "" {
-			return k, nil
+	k, err := readState(keyPath)
+	if err != nil {
+		return "", err
+	}
+	if k != "" {
+		// The file sits in the work tree, so a repository can ship it. An unchecked
+		// key would name a log, a CHARTER and a manifest outside the hub. Refused
+		// rather than derived again: a silent switch to another key would hide the
+		// project's own log. The content stays out of the message, which agents read.
+		if !event.ValidRepoKey(k) {
+			return "", fmt.Errorf("the repo key stored in %s is not a plain name (letters, digits, '.', '_' and '-'), so Director does not use it; delete that file and the key is derived again", keyPath)
 		}
+		return k, nil
 	}
 
 	key, err := deriveRepoKey(dir, git)
@@ -57,7 +69,10 @@ func repoKeyAt(top, dir string, git gitRunner) (string, error) {
 // share that directory.
 func deriveRepoKey(dir string, git gitRunner) (string, error) {
 	if url, ok := preferredRemote(dir, git); ok {
-		return slugSegment(normalizeRemoteURL(url)), nil
+		// A remote such as ".." slugs to no usable name; the common dir always does.
+		if key := slugSegment(normalizeRemoteURL(url)); event.ValidRepoKey(key) {
+			return key, nil
+		}
 	}
 
 	commonDir, err := git(dir, "rev-parse", "--git-common-dir")
@@ -153,6 +168,22 @@ func slugSegment(s string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-")
+}
+
+// readState returns the trimmed content of an identity file, or "" when there is
+// none to read, which sends the caller on to derive the value and persist it. A
+// symlink is refused: a repository can ship one, and it would be read, and then
+// written, wherever it points. persist relies on this check, since every write
+// follows a read here.
+func readState(path string) (string, error) {
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it; delete it and it is written again", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(string(b)), nil
 }
 
 func persist(path, val string) error {

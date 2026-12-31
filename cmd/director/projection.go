@@ -287,12 +287,8 @@ func validProjectKey(project string) error {
 	if project == "." || project == ".." {
 		return fmt.Errorf("invalid project key %q", project)
 	}
-	for _, r := range project {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
-		default:
-			return fmt.Errorf("invalid project key %q: only [A-Za-z0-9._-] allowed", project)
-		}
+	if !event.ValidRepoKey(project) {
+		return fmt.Errorf("invalid project key %q: only [A-Za-z0-9._-] allowed", project)
 	}
 	return nil
 }

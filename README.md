@@ -526,6 +526,8 @@ $DIRECTOR_HUB/
 
 In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), tiny and stable. To keep them out of git, Director writes `.director/.gitignore` (a comment and `*`, which also ignores the file itself), best effort: whenever identity resolves and finds that file missing or empty (an interrupted write), it writes it. If `.director/` cannot be written, or is a symlink, nothing is ignored and identity still works. Each linked worktree gets its own, a non-empty existing `.director/.gitignore` is never rewritten, and your repo's own `.gitignore` and `.git` are never touched. Without the file `git add -A` would commit the id and every other clone or worktree would inherit it. Ignore rules do not apply to files git already tracks: a repo that committed `.director/` before this fix needs `git rm -r --cached .director` and a commit.
 
+A repository can ship its own `.director/`, so Director does not trust what it finds there. A stored repo-key that is not a plain name (letters, digits, `.`, `_` and `-`), and an identity file that is a symlink, are refused: the commands exit with a message that names the file, and a session starts without a Ground Truth block (the reason is in `health/hook.log`). Delete the named file and Director writes it again. A plain name is accepted as it is, so a repository can still name another project of your hub: before you start an agent in a repository you do not trust, look at `.director/repo-key`.
+
 ## Fresh walkthrough
 
 ```bash

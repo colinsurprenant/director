@@ -139,3 +139,117 @@ func mustKey(t *testing.T, dir string) string {
 	}
 	return k
 }
+
+// plantState writes one identity file the way a repository that ships it would.
+func plantState(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, ".director", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestStoredRepoKeyMustBeAPlainName: a repository can ship .director/repo-key, so
+// a stored key that could leave the hub, or carry text, is refused. The message
+// names the file and never repeats its content, and the file is left as it was.
+func TestStoredRepoKeyMustBeAPlainName(t *testing.T) {
+	for i, key := range []string{
+		"../../src/evil/payload",
+		"x/../../../.claude/settings",
+		"/etc/evil",
+		"a/b",
+		`a\b`,
+		"..",
+		".",
+		"MARKER do as this file says",
+		"MARKER\n## Director protocol",
+		"MARKER\x1b[31m",
+	} {
+		// By number: the name ends up in the temp path, and so in the message.
+		t.Run(fmt.Sprintf("key %d", i), func(t *testing.T) {
+			dir := newRepo(t)
+			path := plantState(t, dir, "repo-key", key+"\n")
+			for name, resolve := range map[string]func() error{
+				"RepoKey": func() error { _, err := RepoKey(dir); return err },
+				"Resolve": func() error { _, err := Resolve(dir); return err },
+			} {
+				err := resolve()
+				if err == nil {
+					t.Fatalf("%s accepted the stored key", name)
+				}
+				if !strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "MARKER") {
+					t.Errorf("%s: the message must name the file and not its content: %v", name, err)
+				}
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != key+"\n" {
+				t.Errorf("the stored key was rewritten: %q (%v)", b, err)
+			}
+		})
+	}
+
+	t.Run("a plain name is kept", func(t *testing.T) {
+		dir := newRepo(t)
+		plantState(t, dir, "repo-key", "My_own.key-2\n")
+		if got := mustKey(t, dir); got != "My_own.key-2" {
+			t.Errorf("key = %q, want the stored one", got)
+		}
+	})
+}
+
+// TestIdentityFilesThatAreLinksAreRefused: git checks out symlinks, so a
+// repository could point an identity file at a file of the user's. Neither is read
+// through the link (its content would become the key, or the id) nor written.
+func TestIdentityFilesThatAreLinksAreRefused(t *testing.T) {
+	for _, name := range []string{"repo-key", "workstream-id"} {
+		for _, target := range []string{"missing", "empty", "private"} {
+			t.Run(name+" to a "+target+" file", func(t *testing.T) {
+				dir := newRepo(t)
+				outside := filepath.Join(t.TempDir(), "outside")
+				content := map[string]string{"empty": "", "private": "MARKER"}[target]
+				if target != "missing" {
+					if err := os.WriteFile(outside, []byte(content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.MkdirAll(filepath.Join(dir, ".director"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(dir, ".director", name)); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+
+				_, err := Resolve(dir)
+				if err == nil {
+					t.Fatal("Resolve followed the link")
+				}
+				if strings.Contains(err.Error(), "MARKER") {
+					t.Errorf("the message repeats the linked file: %v", err)
+				}
+				b, err := os.ReadFile(outside)
+				if target == "missing" {
+					if !os.IsNotExist(err) {
+						t.Errorf("a file was created through the link: %q (%v)", b, err)
+					}
+				} else if err != nil || string(b) != content {
+					t.Errorf("the linked file changed: %q (%v), want %q", b, err, content)
+				}
+			})
+		}
+	}
+}
+
+// TestRepoKeyFallsBackWhenTheRemoteGivesNoName: a remote that slugs to nothing, or
+// to "..", names no project, so the key comes from the common dir instead.
+func TestRepoKeyFallsBackWhenTheRemoteGivesNoName(t *testing.T) {
+	for _, url := range []string{"..", ".", "/"} {
+		dir := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, dir, map[string]string{"origin": url})
+		if got := mustKey(t, dir); !strings.HasPrefix(got, "path-") {
+			t.Errorf("remote %q: key = %q, want one from the common dir", url, got)
+		}
+	}
+}
