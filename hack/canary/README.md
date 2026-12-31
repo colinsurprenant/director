@@ -251,6 +251,7 @@ shipped this way, ahead of any Cursor adapter.
 **When a channel goes red.** A negative verdict is a finding, not a script
 error. Record it: open a tracking issue naming the harness version, the failing
 channel, an unpark condition (the release or upstream fix that would justify a
-re-test), and the exact command to reproduce. The Cursor IDE case (issue #50)
-is the worked example: injection broke upstream, so it is parked with a
-`--multikey` re-test recipe and unparks on the next IDE release.
+re-test), and the exact command to reproduce. The Cursor IDE case (issue #50,
+since moved into #81) is the worked example: injection broke upstream, so it is
+parked with a `--multikey` re-test recipe, to run again when Cursor says the bug
+is fixed.
