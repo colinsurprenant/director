@@ -324,6 +324,10 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newRepo(t)
+			folder := ".director"
+			if tc.name == "a folder in another case" {
+				folder = ".Director"
+			}
 			tc.ship(t, dir)
 			mustGit(t, dir, "add", "-f", ".")
 			mustGit(t, dir, "commit", "-q", "-m", "ship it")
@@ -340,7 +344,7 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 					if err == nil {
 						t.Fatalf("%s from %s used state the repository shipped", name, from)
 					}
-					if msg := err.Error(); !strings.Contains(msg, filepath.Join(dir, ".director")) || strings.Contains(msg, "git rm") || strings.Contains(msg, "MARKER") {
+					if msg := err.Error(); !strings.Contains(msg, filepath.Join(filepath.Base(dir), folder)+" ") || strings.Contains(msg, "git rm") || strings.Contains(msg, "MARKER") {
 						t.Errorf("%s: want the folder named, no command, and none of its text: %v", name, err)
 					}
 				}
@@ -350,10 +354,6 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			}
 
 			// What the README says for a repository of someone else's, before any commit.
-			folder := ".director"
-			if tc.name == "a folder in another case" {
-				folder = ".Director"
-			}
 			mustGit(t, dir, "rm", "-q", "-r", "-f", folder)
 			if got := mustKey(t, dir); got != "github.com-acme-widget" {
 				t.Errorf("key after git rm = %q, want the checkout's own", got)

@@ -3452,3 +3452,29 @@ func TestSessionStartNeutralizesCharterControls(t *testing.T) {
 		t.Errorf("the CHARTER should keep its lines and lose its controls:\n%q", ctx)
 	}
 }
+
+// TestFlushNudgeIsQuietWhereIdentityIsRefused: like the guard, the opt-in nudge asks
+// for an emit that cannot work in such a checkout.
+func TestFlushNudgeIsQuietWhereIdentityIsRefused(t *testing.T) {
+	t.Setenv("DIRECTOR_FLUSH_NUDGE_EVERY", "1")
+	hub := t.TempDir()
+	repo := gitRepo(t, "widget", "main")
+	call := func() string {
+		in := `{"session_id":"s1","cwd":` + jsonString(repo) + `,"hook_event_name":"PostToolUse","tool_name":"Bash"}`
+		var out bytes.Buffer
+		if code := Dispatch(EventPostToolUse, strings.NewReader(in), &out, hub); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		return out.String()
+	}
+	if out := call(); !strings.Contains(out, "director emit") {
+		t.Fatalf("no nudge in an ordinary checkout, so this tests nothing: %q", out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-f", ".director")
+	if out := call(); out != "" {
+		t.Errorf("a nudge for an emit that cannot work: %q", out)
+	}
+}

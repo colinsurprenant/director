@@ -67,7 +67,7 @@ func runAdopt(args []string) int {
 	res, err := adopt.Adopt(hub, absDir)
 	if err != nil {
 		if errors.Is(err, identity.ErrNotGitRepo) {
-			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity and liveness from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", absDir)
+			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity and liveness from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", render.NoControl(absDir))
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "adopt: %v\n", err)
@@ -75,9 +75,9 @@ func runAdopt(args []string) int {
 	}
 	fmt.Printf("adopted %s\n", render.NoControl(res.Workstream.ID))
 	if res.CharterScaffolded {
-		fmt.Printf("  CHARTER scaffolded at %s — fill in goal / non-goals / risk-line, or run /director:adopt in a session to draft it from the repo's docs\n", res.CharterPath)
+		fmt.Printf("  CHARTER scaffolded at %s — fill in goal / non-goals / risk-line, or run /director:adopt in a session to draft it from the repo's docs\n", render.NoControl(res.CharterPath))
 	} else {
-		fmt.Printf("  CHARTER already present at %s — left untouched\n", res.CharterPath)
+		fmt.Printf("  CHARTER already present at %s — left untouched\n", render.NoControl(res.CharterPath))
 	}
 	return 0
 }

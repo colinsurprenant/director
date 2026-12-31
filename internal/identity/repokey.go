@@ -100,7 +100,11 @@ func refuseTrackedState(top string, git gitRunner) error {
 		return fmt.Errorf("cannot tell whether git tracks %s: %w", shown(dir), err)
 	}
 	why := "git tracks files in it"
-	if out == "" {
+	if out != "" {
+		// As the repository spells it, for the commands in the README. The match
+		// leaves only the case open, so this is none of its text.
+		dir = filepath.Join(top, out[:len(stateDir)])
+	} else {
 		if !leftBySubmodule(dir) {
 			return nil
 		}
