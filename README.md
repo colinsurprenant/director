@@ -564,7 +564,7 @@ Files that git does not track are checked too. A repo-key that cannot name a pro
 
 - **Files that came with a repository and are not tracked any more, or not yet:** after `git apply` or a mixed `git reset` of someone's pull request, or in a source archive you turned into a repository yourself.
 - **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
-- **An HFS+ volume** (the Mac format before APFS), where a folder name with an invisible character can open as `.director`.
+- **A folder name that only looks different to git:** on an HFS+ volume (the Mac format before APFS) one with an invisible character can open as `.director`, and on Windows one that ends in a dot or a space, if you turned git's `core.protectNTFS` off.
 
 In each case the session can load the state of another project of yours. If you do not trust the source, look for a `.director` folder, and at the owner's name, before you start an agent there.
 
