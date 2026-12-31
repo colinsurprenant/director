@@ -215,6 +215,17 @@ func TestToplevelAcceptsEveryRealLayout(t *testing.T) {
 		mustGit(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "elsewhere"))
 		resolves(t, dir)
 	})
+	t.Run("git directory elsewhere, with a space at the end of its name", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows takes no such name")
+		}
+		dir := filepath.Join(t.TempDir(), "widget")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, "init", "-q", "--separate-git-dir", filepath.Join(t.TempDir(), "elsewhere "))
+		resolves(t, dir)
+	})
 	t.Run("submodule", func(t *testing.T) {
 		super := newRepo(t)
 		mustGit(t, super, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", main, "sub")

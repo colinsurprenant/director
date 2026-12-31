@@ -122,11 +122,12 @@ func sameGitDir(top, gitDir string) bool {
 		if err != nil {
 			return false
 		}
-		target, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
+		// As git reads it: all but the line ending is the path.
+		target, ok := strings.CutPrefix(strings.TrimRight(string(b), "\r\n"), "gitdir: ")
 		if !ok {
 			return false
 		}
-		if own = strings.TrimSpace(target); !filepath.IsAbs(own) {
+		if own = target; !filepath.IsAbs(own) {
 			own = filepath.Join(top, own)
 		}
 		if fi, err = os.Stat(own); err != nil {

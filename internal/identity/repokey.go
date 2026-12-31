@@ -197,11 +197,22 @@ func preferredRemote(dir string, git gitRunner) (string, bool) {
 
 // What git takes for a URL, as opposed to host:path or a local path: a scheme of these
 // characters and "://". In evil.example:x://github.com/a/b the host is evil.example.
-// A remote helper goes in front, as in codecommit::us-east-1://repo.
+// The name of a remote helper goes in front, as in codecommit::us-east-1://repo, and
+// what follows it need not be a URL.
 var (
-	urlScheme       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*://`)
-	transportHelper = regexp.MustCompile(`^[A-Za-z0-9]+::`)
+	urlScheme    = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9+.-]*)://`)
+	remoteHelper = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9+.-]*::)+`)
 )
+
+// hostEnd returns the characters that end the host in a URL with this scheme. git takes
+// ssh and git URLs apart itself, and only at the path. Others go to curl, or to a helper.
+func hostEnd(scheme string) string {
+	switch scheme {
+	case "ssh", "git", "git+ssh", "ssh+git":
+		return "/"
+	}
+	return "/?#"
+}
 
 // normalizeRemoteURL reduces any git remote URL form — https, ssh, scp-like,
 // with or without credentials/port/.git suffix — to a stable host/path key so
@@ -209,25 +220,36 @@ var (
 // lowercased; path case is preserved (path case can be significant off GitHub).
 func normalizeRemoteURL(raw string) string {
 	s := strings.TrimSpace(raw)
-	if m := transportHelper.FindString(s); m != "" {
-		s = s[len(m):]
-	}
-	if m := urlScheme.FindString(s); m != "" {
-		s = s[len(m):]
-		// The host is what git and curl ask: the part before the first /, ? or #, after
-		// its last @ and without the port. An @ further on is part of the path, and
-		// taking the host from there would let a URL pass for any other.
-		end := strings.IndexAny(s, "/?#")
+	helper := remoteHelper.FindString(s)
+	address := s[len(helper):]
+	if m := urlScheme.FindStringSubmatch(address); m != nil {
+		s = address[len(m[0]):]
+		// The host is the part before the path, after its last @ and without the port.
+		// An @ further on is part of the path, and taking the host from there would let
+		// a URL pass for any other.
+		end := strings.IndexAny(s, hostEnd(m[1]))
 		if end < 0 {
 			end = len(s)
 		}
 		host, rest := s[:end], s[end:]
 		host = host[strings.LastIndex(host, "@")+1:]
-		host, _, _ = strings.Cut(host, ":")
+		if strings.Contains(rest, "/") {
+			host, _, _ = strings.Cut(host, ":") // without a path the port stays, as it always did
+		}
 		s = host + rest
 	} else {
-		if host, _, scp := strings.Cut(s, ":"); scp && !strings.Contains(host, "/") {
-			s = s[strings.LastIndex(host, "@")+1:] // drop user@ in scp-like form
+		// The user name goes, in host:path and after a helper, and the helper's name goes
+		// with it. Where there is no user name the helper's stays, as in hg::/srv/x.
+		end := strings.IndexAny(address, ":/")
+		if helper != "" {
+			if end = strings.IndexAny(address, ":/?#"); end < 0 {
+				end = len(address)
+			}
+		} else if end < 0 || address[end] != ':' {
+			end = 0 // a local path
+		}
+		if at := strings.LastIndex(address[:end], "@"); at >= 0 {
+			s = address[at+1:]
 		}
 		s = strings.Replace(s, ":", "/", 1) // host:path -> host/path
 	}

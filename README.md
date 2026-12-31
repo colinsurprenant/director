@@ -226,6 +226,8 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 - have `director render`, which `/director:handoff` runs, replace a `.json` file outside the hub, such as `~/.claude/settings.json`
 - have Director create a file outside the checkout, or put the content of a private file into the session
 
+In v1.24.0 and older, `director status` could also have run a command that such a repository chose. That was found by reading the code and not reproduced.
+
 **Coming from a release before v1.28.0,** read [Upgrading to v1.28.0](#upgrading-to-v1280) too, and follow its steps with the v1.28.1 binary.
 
 From v1.28.0:
@@ -234,7 +236,14 @@ From v1.28.0:
 2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](#when-director-refuses-a-checkout) says how to do that without losing sight of the project's log.
 3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
 
-**To see whether a repository has tried this,** look at `.director/repo-key` in every checkout of someone else's code, and in the checkouts next to it: each should name its own project. An older release may have stored a wrong one, and this release does not notice that. Delete the file if it names another project. The command of step 2 shows whether the branch or pull request you are on ships the folder. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+**To see whether a repository has tried this,** look at `.director/repo-key` in every checkout that held someone else's code, your own clone with a stranger's pull request included, and in the checkouts next to it. Each should name its own project. An older release may have stored a wrong one, and this release does not notice that. An older name of the same repository, the name of its upstream, one that starts with `path-` and one you set by hand are fine: leave those. If it names another project:
+
+- **`.director` is a link** (`ls -ld .director`): delete the link and nothing behind it. The file belongs to the other checkout.
+- **It is a folder:** write the key down, then delete the file, and Director derives the right one. What sessions in this checkout recorded so far stays in the hub, in `projects/<the key you wrote down>/`, in one log with the other project's.
+
+The command of step 2 shows whether the branch or pull request you are on ships the folder. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
+
+**A remote address with an `@` in its path or its password** now gives another key. A checkout you already have keeps the one it stored. If a new clone or worktree of such a repository starts out empty, copy `.director/repo-key` from the old one.
 
 A few cases stay open in this release. The same section [lists them](#when-director-refuses-a-checkout).
 
@@ -550,12 +559,12 @@ In each adopted worktree: `.director/workstream-id` (and `.director/repo-key`), 
 
 ### When Director refuses a checkout
 
-A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director does nothing in a checkout where git tracks something in that folder, where the folder is a git checkout of its own (what a submodule leaves behind), or where the repository git finds is not the one the checkout's own `.git` names (a repository can ship a folder that git takes for one; an exported `GIT_DIR` that joins a repository kept elsewhere to the folder is refused too). The commands exit with a message that names the folder. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
+A repository can ship its own `.director/`, and what it holds could name another project of your hub. So Director does nothing in a checkout where git tracks something in that folder, where the folder is a git checkout of its own (what a submodule leaves behind), or where the repository git finds is not the one the checkout's own `.git` names (a repository can ship a folder that git takes for one; an exported `GIT_DIR` or `GIT_WORK_TREE` that joins a repository kept elsewhere to the folder is refused too, and so is a relative `GIT_DIR` when you start in a subfolder). The commands exit with a message that names the folder. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
 
 What to do depends on who wrote the folder. A stranger's pull request to your own repository counts as theirs. Run the commands from the top of the repository, and write the folder's name as `git --icase-pathspecs ls-files -- .director` prints it:
 
 - **It is your hub** (`~/.director`, when your home folder is a git repository): change nothing. Director works in every other repository.
-- **The message says that a repository is not the `.git` of the checkout:** leave `.director` alone. Start from the top of the checkout, or unset `GIT_DIR` if you had set it.
+- **The message says that a repository is not the `.git` of the checkout:** leave `.director` alone. Start from the top of the checkout, or unset `GIT_DIR` and `GIT_WORK_TREE` if you had set them.
 - **Someone else wrote it, or you are not sure:** `git rm -rf .director` deletes the files, and Director writes its own. If the message says that the folder is a git checkout of its own, delete the folder. Never use `--cached` here, even if git suggests it: the files would stay, no longer tracked, and Director would trust them.
 - **You or an older Director committed it:** check that `.director` is a folder and not a link (`ls -ld .director`), and write down what is in `.director/repo-key`. Then run `git rm -r --cached .director` and commit. The files stay in this checkout. In your other clones and worktrees, git deletes them when the commit arrives, and here when you switch to an older branch and back. Director then derives the key again, and that can be a different one, for example when the repo got its remote later: the project looks empty. Its log is still in the hub. Put the key you wrote down back in `.director/repo-key`.
 
@@ -565,9 +574,10 @@ Files that git does not track are checked too. A repo-key that cannot name a pro
 
 - **Files that came with a repository and are not tracked any more, or not yet:** after `git apply` or a mixed `git reset` of someone's pull request, or in a source archive you turned into a repository yourself.
 - **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
+- **A remote address made to pass for another,** such as `ssh://[other.example]@github.com/you/project` or `https://[::1]/github.com/you/project`: git asks the first host, and the key is the one of your project on the second. Look at `git remote -v` if someone gave you the address or a submodule brought it.
 - **A folder name that only looks different to git:** on an HFS+ volume (the Mac format before APFS) one with an invisible character can open as `.director`, and on Windows one that ends in a dot or a space, if you turned git's `core.protectNTFS` off.
 
-In each case the session can load the state of another project of yours. If you do not trust the source, look for a `.director` folder, and at the owner's name, before you start an agent there.
+In each case the session can load the state of another project of yours. If you do not trust the source, look for a `.director` folder, and at the owner's name and the address, before you start an agent there.
 
 ## Fresh walkthrough
 

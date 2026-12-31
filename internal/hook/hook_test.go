@@ -3493,4 +3493,8 @@ func TestFlushNudgeIsQuietWhereIdentityIsRefused(t *testing.T) {
 			t.Errorf("session %q: a nudge for an emit that cannot work: %q", session, out)
 		}
 	}
+	// The counter is its file's size: only the call before the refusal counted.
+	if fi, err := os.Stat(filepath.Join(hub, "health", "posttooluse.s1.count")); err != nil || fi.Size() != 1 {
+		t.Errorf("a refused call went on to the nudge counter: %v, %v", fi, err)
+	}
 }

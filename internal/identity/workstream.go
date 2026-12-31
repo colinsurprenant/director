@@ -73,7 +73,7 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 // holding the shared .git (git-common-dir's parent), so every worktree of a repo
 // yields the SAME name. filepath.Base(toplevel) would instead use a linked
 // worktree's OWN dir (often "<repo>-<branch>"), which doubled the branch in the
-// handle. Degrades to the cwd basename if git can't report the common dir.
+// handle. Degrades to the basename of dir if git can't report the common dir.
 func repoBasename(dir string, git gitRunner) string {
 	commonDir, err := git(dir, "rev-parse", "--git-common-dir")
 	if err != nil {

@@ -1,10 +1,12 @@
 package identity
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,8 +59,24 @@ func TestRepoKeyNormalizeRemoteURL(t *testing.T) {
 		"evil.example:x://github.com/acme/secret.git":     "evil.example/x://github.com/acme/secret",
 		"git@evil.example:x://github.com/acme/secret.git": "evil.example/x://github.com/acme/secret",
 		"/srv/x://github.com/acme/secret.git":             "/srv/x///github.com/acme/secret",
-		// A remote helper in front keeps the key it had.
-		"codecommit::us-east-1://widget": "widget",
+		// git ends the host of an ssh URL at the path alone.
+		"ssh://alice?ops@git.example/acme/widget.git": "git.example/acme/widget",
+		// Without a path the port stays.
+		"https://example.com:8443": "example.com:8443",
+		// Remote helpers: these are the keys of v1.28.0.
+		"codecommit::us-east-1://widget":                   "widget",
+		"codecommit::us-east-1://profile@widget":           "widget",
+		"codecommit::profile@widget":                       "widget",
+		"codecommit::widget":                               "codecommit/:widget",
+		"s3::bucket/widget":                                "s3/:bucket/widget",
+		"hg::/srv/widget":                                  "hg/:/srv/widget",
+		"hg::https://hg.example/acme/widget":               "hg.example/acme/widget",
+		"git-cinnabar::https://github.com/acme/widget.git": "github.com/acme/widget",
+		"gcrypt::git@github.com:acme/widget.git":           "github.com/acme/widget",
+		// A helper opens no way around the rules above.
+		"https::https://evil.example?@github.com/acme/secret.git": "evil.example?@github.com/acme/secret",
+		"https::evil.example?@github.com/acme/secret.git":         "https/:evil.example?@github.com/acme/secret",
+		"https::evil.example/x@github.com/acme/secret.git":        "https/:evil.example/x@github.com/acme/secret",
 	}
 	for in, want := range cases {
 		if got := normalizeRemoteURL(in); got != want {
@@ -416,6 +434,41 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 		}
 		if ws, err := Resolve(dir); err == nil {
 			t.Errorf("resolved to %+v although git tracks the folder", ws)
+		}
+	})
+
+	// git before 2.35 knows no ls-files --sparse and answers with its usage.
+	t.Run("--sparse is asked for first, and can be missing", func(t *testing.T) {
+		dir := newRepo(t)
+		for _, known := range []bool{true, false} {
+			var asked []bool
+			git := func(from string, args ...string) (string, error) {
+				sparse := slices.Contains(args, "--sparse")
+				asked = append(asked, sparse)
+				if sparse && !known {
+					return "", errors.New("error: unknown option `sparse'")
+				}
+				return runGit(from, args...)
+			}
+			want := []bool{true}
+			if !known {
+				want = []bool{true, false}
+			}
+			if err := refuseTrackedState(dir, git); err != nil || !slices.Equal(asked, want) {
+				t.Errorf("known %v, nothing tracked: %v after the calls %v, want %v", known, err, asked, want)
+			}
+		}
+
+		plantState(t, dir, "repo-key", "github.com-acme-neighbour\n")
+		mustGit(t, dir, "add", "-f", ".")
+		old := func(from string, args ...string) (string, error) {
+			if slices.Contains(args, "--sparse") {
+				return "", errors.New("error: unknown option `sparse'")
+			}
+			return runGit(from, args...)
+		}
+		if err := refuseTrackedState(dir, old); err == nil {
+			t.Error("an older git: tracked state passed")
 		}
 	})
 
