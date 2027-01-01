@@ -17,7 +17,8 @@ import (
 // It is derive-once: once saved in the git dir the stored value is returned verbatim, so
 // a later remote change cannot shift it (§4.3, §15.6).
 func RepoKey(dir string) (string, error) {
-	return repoKey(dir, runGit)
+	ws, err := Resolve(dir)
+	return ws.RepoKey, err
 }
 
 func repoKey(dir string, git gitRunner) (string, error) {
@@ -135,25 +136,45 @@ func remoteURLs(dir string, git gitRunner, max int) ([]string, error) {
 		if len(urls) == max {
 			break
 		}
-		// git lists a remote that has any setting, without a URL too, as one in the user's
-		// own config. Asked for the URL it then fails, or gives the name of the remote,
-		// which can also be a URL. So the config says first whether there is one.
-		_, err := git(dir, "config", "--get-all", "remote."+name+".url")
-		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		url, err := git(dir, "remote", "get-url", "--", name)
+		// git lists a remote that has any setting, also one without a URL, and one whose
+		// URL is in the user's own config, which it does not use. Asked for the URL of
+		// such a remote it fails, or gives the remote's name, which can also be a URL.
+		// So in these two cases the config has to say whether there is one.
+		if err != nil {
+			has, cerr := hasURL(git, dir, name, "--local", "--includes")
+			if cerr != nil || has {
+				return nil, err
+			}
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		url, err := git(dir, "remote", "get-url", "--", name)
-		if err != nil {
-			return nil, err
+		if url == name {
+			if has, err := hasURL(git, dir, name); err != nil {
+				return nil, err
+			} else if !has {
+				continue
+			}
 		}
 		if url != "" {
 			urls = append(urls, url)
 		}
 	}
 	return urls, nil
+}
+
+// hasURL reports whether the config gives the remote a URL. An empty one clears those
+// before it and is none.
+func hasURL(git gitRunner, dir, name string, scope ...string) (bool, error) {
+	args := append(append([]string{"config"}, scope...), "--get-all", "remote."+name+".url")
+	out, err := git(dir, args...)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	last := out[strings.LastIndex(out, "\n")+1:]
+	return strings.TrimSpace(last) != "", nil
 }
 
 // What git takes for a URL, as opposed to host:path or a local path: a scheme of these

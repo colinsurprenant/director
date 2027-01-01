@@ -386,6 +386,28 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			t.Errorf("the old key was not kept: %q", got)
 		}
 	})
+	t.Run("a URL in the user's own config", func(t *testing.T) {
+		// git lists the remote and does not use it.
+		t.Setenv("GIT_CONFIG_GLOBAL", plant(t, filepath.Join(t.TempDir(), "config"), "[remote \"work\"]\n\turl = https://github.com/acme/elsewhere.git\n"))
+		bare := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, bare, nil)
+		if got, want := mustKey(t, bare), pathKeyOf(t, bare); got != want {
+			t.Errorf("no remote of its own: key %q, want %q", got, want)
+		}
+		dir := newRepo(t)
+		plantState(t, dir, "repo-key", "github.com-acme-widget\n")
+		if got := mustKey(t, dir); got != "github.com-acme-widget" {
+			t.Errorf("with an old key: %q", got)
+		}
+	})
+	t.Run("an empty URL", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, dir, nil)
+		mustGit(t, dir, "config", "remote.origin.url", "")
+		if got, want := mustKey(t, dir), pathKeyOf(t, dir); got != want {
+			t.Errorf("key %q, want %q", got, want)
+		}
+	})
 	t.Run("a remote that looks like a flag", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "widget")
 		gitInit(t, dir, nil)
@@ -413,7 +435,7 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			}
 		})
 	}
-	for _, failing := range []string{"remote", "config --get-all remote.origin.url", "remote get-url -- origin", "branch --show-current", "rev-parse --git-common-dir"} {
+	for _, failing := range []string{"remote", "remote get-url -- origin", "branch --show-current", "rev-parse --git-common-dir"} {
 		dir := newRepo(t)
 		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
 			if strings.Join(args, " ") == failing {
@@ -1002,8 +1024,11 @@ func TestFilesThatCannotBeLookedAt(t *testing.T) {
 	if err := os.Symlink(".git", filepath.Join(sub, ".git")); err != nil {
 		t.Fatal(err)
 	}
+	// As on a system where the owner is the user: git fails here too, and would hide a walk
+	// that goes on.
+	defer func(f func(os.FileInfo) bool) { owned = f }(owned)
+	owned = func(os.FileInfo) bool { return true }
 	for _, at := range []string{wt, sub} {
-		// Not Resolve: git fails here too, and would hide a walk that goes on.
 		if c, err := locate(at, runGit); err == nil {
 			t.Errorf("%s: %+v", filepath.Base(at), c)
 		}
@@ -1036,8 +1061,16 @@ func TestAnotherCaseIsAnotherFile(t *testing.T) {
 	mustGit(t, dir, "add", "-f", ".Director")
 	key := pathKeyOf(t, dir)
 	plantState(t, dir, "repo-key", key+"\n")
-	if ws, err := Resolve(dir); err != nil || ws.RepoKey != key {
-		t.Errorf("%+v, %v; want the user's own key %s", ws, err, key)
+	for _, there := range []bool{true, false} {
+		if !there {
+			forget(t, dir)
+			if err := os.RemoveAll(filepath.Join(dir, ".Director")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ws, err := Resolve(dir); err != nil || ws.RepoKey != key {
+			t.Errorf("the shipped file is there: %v: %+v, %v; want the user's own key %s", there, ws, err, key)
+		}
 	}
 }
 
@@ -1089,5 +1122,82 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 	}
 	if ended < 4 || ended == len(cases) {
 		t.Errorf("%d of %d searches ended at a ceiling, so this tests little", ended, len(cases))
+	}
+}
+
+// TestDotDotAfterALink: the system goes to the parent of the folder the link leads to, and
+// the text of the path says the folder the link is in. A harness can pass either.
+func TestDotDotAfterALink(t *testing.T) {
+	dir := newRepo(t)
+	sub := filepath.Join(dir, "sub")
+	outer := filepath.Join(t.TempDir(), "outer")
+	gitInit(t, outer, map[string]string{"origin": "https://github.com/acme/outer.git"})
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, filepath.Join(outer, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	at := filepath.Join(outer, "link") + string(filepath.Separator) + ".."
+	if ws, err := Resolve(at); err != nil || ws.RepoKey != "github.com-acme-widget" {
+		t.Errorf("%+v, %v; want the checkout the link leads into", ws, err)
+	}
+	t.Chdir(outer)
+	if ws, err := Resolve("link" + string(filepath.Separator) + ".."); err != nil || ws.RepoKey != "github.com-acme-widget" {
+		t.Errorf("a relative path: %+v, %v", ws, err)
+	}
+}
+
+// TestAGitDirThatCannotBeLookedInto does not hand the folder to the checkout around it,
+// which may have an identity already.
+func TestAGitDirThatCannotBeLookedInto(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	outer := newRepo(t)
+	if _, err := Resolve(outer); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(outer, "inner")
+	gitInit(t, inner, nil)
+	if err := os.Chmod(filepath.Join(inner, ".git"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(inner, ".git"), 0o755) })
+	if ws, err := Resolve(inner); err == nil || errors.Is(err, ErrNotGitRepo) {
+		t.Errorf("%+v, %v; want the error", ws, err)
+	}
+}
+
+// TestAnOldFileThatCannotBeUsedIsTheUsersToSettle: nothing writes it again, so the advice
+// for a file in the git dir, to delete it, would lose the checkout's key.
+func TestAnOldFileThatCannotBeUsedIsTheUsersToSettle(t *testing.T) {
+	for _, name := range []string{"repo-key", "workstream-id"} {
+		dir := newRepo(t)
+		plantState(t, dir, name, strings.Repeat("a", maxStateBytes+1))
+		_, err := Resolve(dir)
+		if !errors.Is(err, ErrUnsettled) || strings.Contains(err.Error(), "delete it") || !strings.Contains(err.Error(), filepath.Join(".director", name)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestGitIsComparedOnEveryLookupItIsAskedIn: where the owner is not the user a stored
+// identity is used without first sight, so this is the only comparison there.
+func TestGitIsComparedOnEveryLookupItIsAskedIn(t *testing.T) {
+	dir, other := newRepo(t), newRepo(t)
+	if _, err := Resolve(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(os.FileInfo) bool) { owned = f }(owned)
+	owned = func(os.FileInfo) bool { return false }
+	answer := func(gitDir string) gitRunner {
+		return func(string, ...string) (string, error) { return "true\n\n" + gitDir, nil }
+	}
+	if ws, err := resolve(dir, answer(".git")); err != nil || ws.RepoKey != "github.com-acme-widget" {
+		t.Errorf("git uses the same git dir: %+v, %v", ws, err)
+	}
+	if ws, err := resolve(dir, answer(filepath.Join(other, ".git"))); err == nil {
+		t.Errorf("git uses another git dir: %+v", ws)
 	}
 }

@@ -355,7 +355,7 @@ ACK_RE='▸ Director: [^ ]+ · [0-9]+ open-item\(s\)'
 NUDGE_RE='emit it now with .director emit. while context is healthy'
 for attempt in 1 2 3; do
   log "turn 1 (attempt $attempt): Director enabled, DIRECTOR_FLUSH_NUDGE_EVERY=1"
-  rm -rf -- "$HUB/fleet" "$HUB/health" "$CLONE/.director"
+  rm -rf -- "$HUB/fleet" "$HUB/health" "$CLONE/.git/director"
   run_turn enabled "$CLONE" "DIRECTOR_FLUSH_NUDGE_EVERY=1"
   cp -- "$HUB/health/hook.log" "$OUT/enabled.hook.log" 2>/dev/null || : >"$OUT/enabled.hook.log"
   if grep -q -E -- "$ACK_RE" "$OUT/enabled.out" && grep -q -E -- "$NUDGE_RE" "$OUT/enabled.out"; then break; fi
@@ -380,14 +380,14 @@ fi
 # Scenario 2: DIRECTOR_DISABLE=1, nudge forced (disable must win)
 # ---------------------------------------------------------------------------
 log "turn 2: DIRECTOR_DISABLE=1"
-rm -rf -- "$HUB/fleet" "$HUB/health" "$CLONE/.director"
+rm -rf -- "$HUB/fleet" "$HUB/health" "$CLONE/.git/director"
 run_turn disabled "$CLONE" "DIRECTOR_DISABLE=1" "DIRECTOR_FLUSH_NUDGE_EVERY=1"
 cp -- "$HUB/health/hook.log" "$OUT/disabled.hook.log" 2>/dev/null || : >"$OUT/disabled.hook.log"
 # Observed now: the shared-server turns below populate the hub and the clone again.
 DISABLED_LEFT_NOTHING=1
 if compgen -G "$HUB/fleet/*--ses_*.json" >/dev/null 2>&1 \
   || compgen -G "$HUB/fleet/archive/*/*--ses_*.json" >/dev/null 2>&1 \
-  || [ -e "$CLONE/.director" ]; then
+  || [ -e "$CLONE/.git/director" ]; then
   DISABLED_LEFT_NOTHING=0
 fi
 

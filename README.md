@@ -232,11 +232,11 @@ A new worktree now always belongs to the project of its repository. Before, one 
 
 **Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has run in every checkout of a repository, they have no use but the way back. `~/.director` is not one of them: it is your hub.
 
-**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade there is none, and it works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It does nothing where a `.director` exists:
+**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It does nothing where there is a key already, or where `.director` is a link:
 
 ```bash
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-[ -e .director ] || [ -L .director ] || { mkdir .director &&
+[ -L .director ] || [ -L .director/repo-key ] || [ -e .director/repo-key ] || [ -L .director/workstream-id ] || { mkdir -p .director &&
   cp "$(git rev-parse --git-common-dir)/director/repo-key" .director/ &&
   cp "$(git rev-parse --git-dir)/director/workstream-id" .director/; }
 ```
@@ -587,7 +587,7 @@ $DIRECTOR_HUB/
 └── health/                 # hook health log + render manifests
 ```
 
-In each repository, inside its git dir: `director/repo-key`, which every worktree shares (`git rev-parse --git-common-dir` prints where), and `director/workstream-id`, one per worktree (`git rev-parse --git-dir`). Both are tiny and written once, when Director first sees the checkout. It finds the checkout as git does, from the folder up to the one that holds a `.git`, no further than the filesystem goes, and not into a folder listed in `GIT_CEILING_DIRECTORIES`. It does not read `GIT_DIR` or `GIT_WORK_TREE`. Nothing is written to the work tree, so `git status`, `git add -A` and `git clean` see nothing of Director's, and a clone does not copy them. Where the git dir cannot be written, as in some sandboxes, Director works the identity out again each time, and its commands say so.
+In each repository, inside its git dir: `director/repo-key`, which every worktree shares (`git rev-parse --git-common-dir` prints where), and `director/workstream-id`, one per worktree (`git rev-parse --git-dir`). Both are tiny and written once, when Director first sees the checkout. It finds the checkout as git does, from the folder up to the one that holds a `.git`, no further than the filesystem goes, and not into a folder listed in `GIT_CEILING_DIRECTORIES`. It does not read `GIT_DIR`, `GIT_WORK_TREE` or `GIT_DISCOVERY_ACROSS_FILESYSTEM`. Nothing is written to the work tree, so `git status`, `git add -A` and `git clean` see nothing of Director's, and a clone does not copy them. Where the git dir cannot be written, as in some sandboxes, Director works the identity out again each time, and its commands say so.
 
 Up to v1.28.1 both files were in `.director/` at the top of the checkout. Director reads them there when it first sees the checkout, and never again once it has saved its own. It never writes there.
 
@@ -597,7 +597,7 @@ Director does nothing in a checkout where it cannot tell which project it belong
 
 **The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too. The choice is yours:
 
-- **You do not know the file, or someone else wrote the code:** delete `.director/repo-key` and `.director/workstream-id`, both. Director then uses the repository's own key and a name of its own.
+- **You do not know the file, or someone else wrote the code:** look first whether `.director` is a link (`ls -ld .director`). If it is, delete the link and nothing behind it: those files belong to another checkout. If it is a folder, delete `.director/repo-key` and `.director/workstream-id`, both. Director then uses the repository's own key and a name of its own.
 - **The key in the file is the one you want:** look for it in `projects/` in your hub to be sure, then run this at the top of the checkout the message names, which can be the repository's main one. Every worktree of the repository follows it from then on.
 
   ```bash
@@ -615,13 +615,13 @@ Director does nothing in a checkout where it cannot tell which project it belong
 
 The key is in the shared git dir (`git rev-parse --git-common-dir`), so changing it moves every worktree of the repository:
 
-- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing.
+- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing, and delete `.director/repo-key` in the clone if it has one.
 - **To make a repository leave a project,** write a key of its own into that file (letters, digits, `.`, `_` and `-`), and delete `.director/repo-key` in every checkout of it that still has one.
 
 **What a repository can ship.** git tracks nothing inside `.git`, so what someone else commits cannot name a project. A `.director/` that git tracks is ignored. These cases stay open:
 
 - **Files that git does not show as tracked,** there before Director first saw the checkout: after `git apply` of someone's pull request, or in a source archive you turned into a repository yourself. A `repo-key` among them makes Director stop, unless it is a key the checkout explains. A `workstream-id` can file events under a wrong name, in the right project. Where the git dir cannot be written, this goes for files that come later too. On an HFS+ volume (the Mac format before APFS), and on Windows with git's `core.protectNTFS` off, a plain clone is enough: a name that only the filesystem takes for `.director` is not one git shows.
-- **A pull request that ships `.director/repo-key`,** checked out before Director has moved your old one. git replaces your file, which it ignores, and removes it on the way back. If your key was the one of the folder, from before the repository had a remote, the project looks empty: its log is still in the hub, and copying the key back as above brings it back.
+- **A pull request that ships `.director/repo-key`,** checked out before Director has moved your old one. git replaces your file, which it ignores, and removes it on the way back. If your key was the one of the folder, from before the repository had a remote, the project looks empty. Its log is still in the hub: find the folder in `projects/` that starts with `path-` and spells this repository's folder, and write that name into `director/repo-key` in the shared git dir.
 - **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
 - **A remote address made to pass for another,** such as `ssh://[other.example]@github.com/you/project` or `https://[::1]/github.com/you/project`: git asks the first host, and the key is the one of your project on the second. Look at `git remote -v` if someone gave you the address or a submodule brought it.
 - **An archive that brings its own `.git`.** It can hold any address and any key. It can also make git run a command, so do not use one you do not trust. The same goes for a `.git` that another account can write to.

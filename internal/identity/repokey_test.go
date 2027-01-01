@@ -173,7 +173,11 @@ func TestRepoKeyGitFailureSurfaces(t *testing.T) {
 			}
 			return runGit(dir, args...)
 		}
-		key, err := repoKey(newRepo(t), git)
+		dir := newRepo(t)
+		if failing == "config" { // asked only where the URL can be the remote's name
+			mustGit(t, dir, "remote", "set-url", "origin", "origin")
+		}
+		key, err := repoKey(dir, git)
 		if !asked {
 			t.Errorf("git %s was never called, so this tests nothing", failing)
 		}

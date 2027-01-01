@@ -42,8 +42,11 @@ func (c checkout) idPath() string { return filepath.Join(c.gitDir, storeDir, idF
 // message, which agents read.
 func storedKey(path string) (string, error) {
 	key, found, err := readState(path)
-	if err != nil || !found {
-		return "", err
+	if err != nil {
+		return "", rewritten(err)
+	}
+	if !found {
+		return "", nil
 	}
 	if key == "" {
 		return "", emptyState(path)
@@ -52,6 +55,12 @@ func storedKey(path string) (string, error) {
 		return "", fmt.Errorf("the repo key stored in %s cannot name a project folder (letters, digits, '.', '_' and '-', and on Windows no name it reserves), so Director does not use it; if nobody set it by hand, delete that file and the key is derived again, and if someone did, read \"When Director refuses a checkout\" in Director's README first, or the project's log stays under the old name", path)
 	}
 	return key, nil
+}
+
+// rewritten adds the remedy for a file in the git dir. It is not one for an old file, which
+// nothing writes again: with it the checkout's key would go.
+func rewritten(err error) error {
+	return fmt.Errorf("%w; delete it and it is written again", err)
 }
 
 func emptyState(path string) error {
@@ -72,7 +81,7 @@ func readState(path string) (val string, found bool, err error) {
 	}
 	s, err := readSmall(path, fi)
 	if err != nil {
-		return "", false, fmt.Errorf("%w; delete it and it is written again", err)
+		return "", false, err
 	}
 	return strings.TrimSpace(s), true, nil
 }
@@ -189,7 +198,7 @@ func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 			continue
 		}
 		if *f.into, _, err = readState(f.path); err != nil {
-			return oldState{}, err
+			return oldState{}, fmt.Errorf("%w: %w; the choices are under \"When Director refuses a checkout\" in its README: ask the user before you change anything", err, ErrUnsettled)
 		}
 	}
 	return old, nil
@@ -225,17 +234,27 @@ func shipped(top string, git gitRunner) (key, id bool, err error) {
 	if leftBySubmodule(filepath.Join(top, oldDir)) {
 		return true, true, nil
 	}
+	// Two spellings are one file where the filesystem says so: another case, or on HFS+ an
+	// invisible character. A name that is tracked and not there is not the user's file,
+	// which is.
 	is := func(tracked, own string) bool {
-		if tracked == own || !strings.EqualFold(tracked, own) {
-			return tracked == own
+		if tracked == own {
+			return true
 		}
-		a, aerr := os.Lstat(filepath.Join(top, tracked))
-		b, berr := os.Lstat(filepath.Join(top, own))
-		return aerr != nil || berr != nil || os.SameFile(a, b)
+		b, err := os.Lstat(filepath.Join(top, own))
+		if err != nil {
+			return false
+		}
+		a, err := os.Lstat(filepath.Join(top, tracked))
+		return err == nil && os.SameFile(a, b) || err != nil && !absent(err)
 	}
 	for path := range strings.SplitSeq(out, "\x00") {
+		path = strings.TrimSuffix(path, "/")
+		if path == "" || strings.Count(path, "/") > 1 {
+			continue
+		}
 		switch {
-		case is(strings.TrimSuffix(path, "/"), oldDir): // with a slash: a folder in a sparse index
+		case !strings.Contains(path, "/") && is(path, oldDir): // a link, a submodule, or a folder in a sparse index
 			return true, true, nil
 		case is(path, oldDir+"/"+keyFile):
 			key = true

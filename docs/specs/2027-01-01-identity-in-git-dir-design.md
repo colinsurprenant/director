@@ -57,7 +57,7 @@ The files keep their format and limits: one line, 4 KiB at most, a regular file 
 
 ### 4.1 Find the checkout, from files
 
-Resolve the links in `dir`, which has to exist, from the root down, and walk up from there. A walk over the path as it was typed is wrong: after a link, `..` leads elsewhere than the text says, and two links that a repository ships can lead it to a neighbour. (`filepath.EvalSymlinks` does this, and fails below a Windows junction, so there Director resolves the path itself.) Every folder below is a real path for the same reason: git writes `../.git/modules/sub` and `../..` into its files.
+Resolve the links in `dir`, which has to exist, from the root down, and walk up from there. A walk over the path as it was typed is wrong: after a link, `..` leads elsewhere than the text says, and two links that a repository ships can lead it to a neighbour. For the same reason the path is not cleaned first. (`filepath.EvalSymlinks` is not enough: it does not take a Windows junction for a link, fails below one, and returns one at the end of a path as it is. Director resolves the path itself, in the same way on every system.) Every folder below is a real path for the same reason: git writes `../.git/modules/sub` and `../..` into its files.
 
 The walk ends at the edge of the filesystem, as git's does, and a folder inside a git dir is in no checkout. It does not go up into a folder listed in `GIT_CEILING_DIRECTORIES`, git's own setting for a home folder that is a repository or for slow drives, with git's rules for links and empty entries (the maintainer allowed this one variable on 2027-01-01). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
 
@@ -120,7 +120,7 @@ Every git call runs in that root, without the variables that move a repository: 
 
 The calls made here read no index and run no configured command: with 16 hostile settings planted, `rev-parse`, `remote`, `remote get-url` and `branch --show-current` ran none, and `git status` in the same repository ran one (R).
 
-A git call that fails is an error, and nothing is saved: whatever can fail is asked first. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. A remote can have settings and no address, for example from a `remote.origin.*` line in the user's own config. `git remote get-url` then fails, with an exit code that depends on the version, or gives the remote's name (R), which can be an address too. So `git config --get-all remote.<name>.url` says first whether there is one.
+A git call that fails is an error, and nothing is saved: whatever can fail is asked first. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. A remote can have settings and no address, for example from a `remote.origin.*` line in the user's own config. `git remote get-url` then fails, with an exit code that depends on the version, or gives the remote's name (R), which can be an address too. The same goes for an address in the user's own config, which git lists and does not use. In these two cases, and only then, `git config --get-all remote.<name>.url` says whether the repository gives the remote one.
 
 ### 4.5 Errors, stops, notices, and nowhere to save
 
@@ -187,7 +187,7 @@ What the common forms give (R):
 
 An older version left `repo-key` and `workstream-id` in `<root>/.director/`. They are looked at only at first sight.
 
-git is asked before anything looks into `.director`, which can be a link the repository ships. An old file counts as absent when it is a folder, which Director never made, when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. A name git tracks in another case counts when it opens the same file. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
+git is asked before anything looks into `.director`, which can be a link the repository ships. An old file counts as absent when it is a folder, which Director never made, when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. A name git tracks in another spelling counts when it opens the same file. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
 
 In a linked worktree the main checkout's `repo-key` is always looked at as well, by the same rules, and never its id. The main checkout is the folder that holds the shared git dir, when that is named `.git`. In other layouts it is not looked for, and row 1 below catches a difference later.
 
@@ -238,6 +238,8 @@ Reading the address from `.git/config` directly was tried: a prototype agreed wi
 **Forward again:** the files in the git dir still count. What v1.28.1 wrote in between under another key stays in that project.
 
 ## 8. What this does not catch
+
+This is the state with sections 5.1 and 5.2 and the notices of 4.5. Until they are built, every project is open to an address with the same key, malformed addresses included, and no notice is given: the README says what holds now.
 
 - **An unpacked archive that brings its own `.git`.** It can carry the user's address, or a `director/` folder that names a project, and its files belong to the user who unpacked it. It can also run commands the moment anything runs `git status` in it, so joining a project is not the worst it can do.
 - **An existing project whose address would get a hash now.** It keeps its key without one, so an address that gives that key plainly joins it: the project of `acme-foo/bar` is still open to `acme/foo-bar`. New projects are closed on both sides. To close an old one, rename its folder in the hub to the key with the hash, and write that key in its checkouts.

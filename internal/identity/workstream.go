@@ -48,7 +48,7 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	}
 	id, found, err := readState(c.idPath())
 	if err != nil {
-		return Workstream{}, err
+		return Workstream{}, rewritten(err)
 	}
 	if found && id == "" {
 		return Workstream{}, emptyState(c.idPath())
@@ -81,7 +81,7 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 		}
 	}
 	name := func(string) string { return old.id }
-	if !event.ValidWorkstreamName(old.id) {
+	if ws.ID == "" && !event.ValidWorkstreamName(old.id) {
 		if name, err = c.namer(git); err != nil {
 			return Workstream{}, err
 		}

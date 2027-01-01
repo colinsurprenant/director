@@ -39,7 +39,7 @@ var owned = ownedByUser
 // git, the walk ends where the filesystem does and below a ceiling the user has set, and a
 // folder inside a git dir is in no checkout.
 func findRoot(dir string) (top string, entry os.FileInfo, err error) {
-	abs, err := filepath.Abs(dir)
+	abs, err := absolute(dir)
 	if err != nil {
 		return "", nil, err
 	}
@@ -66,16 +66,23 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 		case err == nil && fi.Mode().IsRegular():
 			return at, fi, nil
 		case err == nil && fi.IsDir():
-			if below != nil && os.SameFile(fi, below) {
+			_, err := os.Lstat(filepath.Join(own, "HEAD"))
+			if err != nil && !absent(err) {
+				return "", nil, err
+			}
+			if err == nil && below != nil && os.SameFile(fi, below) {
 				return "", nil, fmt.Errorf("%s is inside a git directory: %w", dir, ErrNotGitRepo)
 			}
-			if _, err := os.Lstat(filepath.Join(own, "HEAD")); err == nil {
+			if err == nil {
 				return at, fi, nil
 			}
 		}
 		parent := filepath.Dir(at)
 		up, err := os.Stat(parent)
-		if parent == at || err != nil || !sameFilesystem(here, up) || slices.Contains(ceilings(), parent) {
+		if err != nil {
+			return "", nil, err // a sandbox can hide it, and then there may be a checkout
+		}
+		if parent == at || !sameFilesystem(here, up) || slices.Contains(ceilings(), parent) {
 			return "", nil, fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 		}
 		at, here, below = parent, up, here
@@ -119,18 +126,36 @@ func absent(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-// realPath returns path, which has to exist, without links. It may hold .. after a link,
-// and then leads where the system would.
-func realPath(path string) (string, error) {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real, nil
+// absolute makes dir absolute and changes nothing else. filepath.Abs would also clean it,
+// and after a link .. leads elsewhere than its text says.
+func absolute(dir string) (string, error) {
+	if filepath.IsAbs(dir) {
+		return dir, nil
 	}
-	if _, err := os.Stat(path); err != nil {
+	wd, err := os.Getwd()
+	return wd + string(filepath.Separator) + dir, err
+}
+
+// realPath returns an absolute path, which has to lead somewhere, without links. It may
+// hold .. after a link, and then leads where the system would.
+//
+// It is not filepath.EvalSymlinks, which does not take a Windows junction for a link: it
+// fails below one, and returns one at the end of the path as it is.
+func realPath(path string) (string, error) {
+	real, err := resolveLinks(path)
+	if err != nil {
 		return "", err
 	}
-	// It is there, and EvalSymlinks fails all the same: below a Windows junction, which Go
-	// does not take for a link.
-	return resolveLinks(path)
+	if _, err := os.Stat(real); err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		// No link is left. This spells short names out, as git does.
+		if long, err := filepath.EvalSymlinks(real); err == nil {
+			real = long
+		}
+	}
+	return real, nil
 }
 
 // maxLinks ends a path through links that lead to each other.

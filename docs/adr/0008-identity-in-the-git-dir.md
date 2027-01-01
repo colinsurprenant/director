@@ -14,7 +14,7 @@ v1.28.1 asked git on every lookup whether it tracks anything in that folder, and
 1. **The repo key is kept in the shared git dir and the workstream id in the worktree's own.** git tracks nothing there, so a repository cannot ship a file into it. All worktrees of a repository share one key.
 2. **The checkout is found from files,** by the exact name `.git`, after every link in the path is resolved, and its owner is checked as git does. Where the owner is not the user, and on Windows, git is asked.
 3. **git is asked for the rest once,** when Director first sees a checkout. After that a lookup reads files.
-4. **Files of older versions are taken over once,** when the checkout explains their key: it is the key of its folder or of one of its remotes, and no other checkout of the repository has a different one. Otherwise Director stops, and the session says that the user has to choose.
+4. **Files of older versions are taken over once,** when the checkout explains their key: it is the key of its folder or of one of its remotes. The first checkout of a repository that is seen gives the repository its key, a linked worktree asks the main checkout first, and a checkout whose old key differs stops. So does one whose old key nothing explains, and the session says that the user has to choose.
 
 The [design](../specs/2027-01-01-identity-in-git-dir-design.md) has the details, the tests and the gaps that stay open.
 
