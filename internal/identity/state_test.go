@@ -81,6 +81,7 @@ func TestIdentityLivesInTheGitDir(t *testing.T) {
 		t.Errorf("the worktree's stored id %q, want %q and not the main checkout's", got, linked.ID)
 	}
 	for _, at := range []string{dir, wt} {
+		mustGit(t, at, "add", "-A")
 		if out := mustGit(t, at, "status", "--porcelain", "--ignored"); out != "" {
 			t.Errorf("git sees something in %s: %q", at, out)
 		}
@@ -249,6 +250,16 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 			t.Errorf("main checkout: key %q", got)
 		}
 		wantUnsettled(t, wt, wtGitDir, "github.com-acme-widget")
+		// Also where git cannot name the branch: the user has to hear that they are needed.
+		_, err := resolve(wt, func(from string, args ...string) (string, error) {
+			if args[0] == "branch" {
+				return "", errors.New("boom")
+			}
+			return runGit(from, args...)
+		})
+		if !errors.Is(err, ErrUnsettled) {
+			t.Errorf("git branch fails too: %v; want ErrUnsettled", err)
+		}
 	})
 	t.Run("different ones, worktree first", func(t *testing.T) {
 		dir, wt, wtGitDir := setup(t)
@@ -386,6 +397,15 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			t.Errorf("the old key was not kept: %q", got)
 		}
 	})
+	t.Run("with GIT_CONFIG exported", func(t *testing.T) {
+		// Only git config reads it, and it says nothing of origin.
+		dir := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, dir, map[string]string{"origin": "origin"})
+		t.Setenv("GIT_CONFIG", plant(t, filepath.Join(t.TempDir(), "config"), ""))
+		if got := mustKey(t, dir); got != "origin" {
+			t.Errorf("key %q, want that of the remote", got)
+		}
+	})
 	t.Run("a URL in the user's own config", func(t *testing.T) {
 		// git lists the remote and does not use it.
 		t.Setenv("GIT_CONFIG_GLOBAL", plant(t, filepath.Join(t.TempDir(), "config"), "[remote \"work\"]\n\turl = https://github.com/acme/elsewhere.git\n"))
@@ -513,6 +533,11 @@ func TestCheckoutsAsGitSeesThem(t *testing.T) {
 	if err := os.Symlink(filepath.Join(main, ".git"), filepath.Join(main, "a", ".git")); err == nil {
 		same["a .git that is a link"] = filepath.Join(main, "a")
 	}
+	if volume := filepath.VolumeName(main); volume != "" {
+		rooted := at("rooted")
+		plant(t, filepath.Join(rooted, ".git"), "gitdir: "+strings.TrimPrefix(filepath.Join(main, ".git"), volume)+"\n")
+		same["a .git file with a path from the root of the volume"] = rooted
+	}
 	for name, dir := range same {
 		c, err := locate(dir, runGit)
 		if err == nil {
@@ -621,7 +646,7 @@ func TestAnExportedGitDirHasNoSay(t *testing.T) {
 func TestOnlyTheRepositorysVariablesAreDropped(t *testing.T) {
 	keep := []string{"PATH=/bin", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_DIRECTORY=x"}
 	environ := slices.Clone(keep)
-	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE"} {
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG"} {
 		environ = append(environ, name+"=x")
 	}
 	if got := withoutMoves(environ); !slices.Equal(got, keep) {

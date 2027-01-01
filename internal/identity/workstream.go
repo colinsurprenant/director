@@ -80,6 +80,10 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 			return Workstream{}, err
 		}
 	}
+	// Before git is asked for a name, which can fail: the user has to hear of this first.
+	if err := old.agrees(ws.RepoKey); err != nil {
+		return Workstream{}, err
+	}
 	name := func(string) string { return old.id }
 	if ws.ID == "" && !event.ValidWorkstreamName(old.id) {
 		if name, err = c.namer(git); err != nil {
@@ -96,11 +100,11 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 			if ws.RepoKey == "" {
 				return Workstream{}, fmt.Errorf("%s came and went while it was read; try again", c.keyPath())
 			}
+			if err := old.agrees(ws.RepoKey); err != nil {
+				return Workstream{}, err
+			}
 		}
 		ws.Unsaved = err != nil
-	}
-	if old.key != "" && old.key != ws.RepoKey {
-		return Workstream{}, unsettled(old.keyPath)
 	}
 	if ws.ID == "" {
 		ws.ID = name(ws.RepoKey)

@@ -37,7 +37,8 @@ var owned = ownedByUser
 //
 // A .git that is neither a file nor a folder with a HEAD is passed over, as git does. Like
 // git, the walk ends where the filesystem does and below a ceiling the user has set, and a
-// folder inside a git dir is in no checkout.
+// folder inside a .git folder is in no checkout. One inside a git dir of another name is in
+// the checkout around it, as any folder is that only looks like a git dir.
 func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 	abs, err := absolute(dir)
 	if err != nil {
@@ -274,7 +275,11 @@ func locate(dir string, git gitRunner) (checkout, error) {
 // follow returns the real path of the git dir that target names, seen from the real folder
 // from.
 func (c *checkout) follow(git gitRunner, from, target string) (string, error) {
-	if !filepath.IsAbs(target) {
+	switch {
+	case filepath.IsAbs(target):
+	case target != "" && os.IsPathSeparator(target[0]): // on Windows, from the root of this volume
+		target = filepath.VolumeName(from) + target
+	default:
 		target = from + string(filepath.Separator) + target // not Join: it would clean .. by its text
 	}
 	dir, err := realPath(target)

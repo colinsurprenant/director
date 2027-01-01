@@ -51,9 +51,10 @@ type gitRunner func(dir string, args ...string) (string, error)
 
 // movesRepository lists the variables that make git look at another repository, work
 // tree or index than the one it finds in the folder it runs in. Every call here is about
-// that one. Variables that carry configuration stay: a container can set safe.directory
-// through them.
-var movesRepository = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE"}
+// that one. GIT_CONFIG is among them because git config alone reads it, and would then
+// answer from another file than git remote. Variables that carry configuration stay: a
+// container can set safe.directory through them.
+var movesRepository = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG"}
 
 // withoutMoves returns environ without the variables of movesRepository.
 func withoutMoves(environ []string) []string {

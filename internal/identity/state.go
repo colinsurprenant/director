@@ -149,6 +149,14 @@ type oldState struct {
 	keyPath string
 }
 
+// agrees returns the error for an old key that is not the repository's.
+func (o oldState) agrees(key string) error {
+	if o.key != "" && o.key != key {
+		return unsettled(o.keyPath)
+	}
+	return nil
+}
+
 // oldFile reports whether an older version can have left a file at path. Director never
 // made a folder there.
 func oldFile(path string) (bool, error) {
@@ -235,8 +243,8 @@ func shipped(top string, git gitRunner) (key, id bool, err error) {
 		return true, true, nil
 	}
 	// Two spellings are one file where the filesystem says so: another case, or on HFS+ an
-	// invisible character. A name that is tracked and not there is not the user's file,
-	// which is.
+	// invisible character. A name that is tracked and cannot be found is not the user's
+	// file, which can.
 	is := func(tracked, own string) bool {
 		if tracked == own {
 			return true
@@ -246,7 +254,7 @@ func shipped(top string, git gitRunner) (key, id bool, err error) {
 			return false
 		}
 		a, err := os.Lstat(filepath.Join(top, tracked))
-		return err == nil && os.SameFile(a, b) || err != nil && !absent(err)
+		return err == nil && os.SameFile(a, b)
 	}
 	for path := range strings.SplitSeq(out, "\x00") {
 		path = strings.TrimSuffix(path, "/")

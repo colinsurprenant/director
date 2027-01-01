@@ -230,7 +230,7 @@ From v1.28.1, replacing the binary is the whole upgrade. Each checkout moves ove
 
 A new worktree now always belongs to the project of its repository. Before, one made after the repository got its first remote could start a project of its own.
 
-**Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has run in every checkout of a repository, they have no use but the way back. `~/.director` is not one of them: it is your hub.
+**Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has saved an identity of its own for every checkout of a repository (a `director/workstream-id` in the git dir of each), they have no use but the way back. Where it says that the identity is not saved, or that it needs you, it still reads the old ones. `~/.director` is not one of them: it is your hub.
 
 **To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It does nothing where there is a key already, or where `.director` is a link:
 
@@ -595,9 +595,11 @@ Up to v1.28.1 both files were in `.director/` at the top of the checkout. Direct
 
 Director does nothing in a checkout where it cannot tell which project it belongs to, or whether it is yours. The commands exit with a message. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
 
-**The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too. The choice is yours:
+**The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too.
 
-- **You do not know the file, or someone else wrote the code:** look first whether `.director` is a link (`ls -ld .director`). If it is, delete the link and nothing behind it: those files belong to another checkout. If it is a folder, delete `.director/repo-key` and `.director/workstream-id`, both. Director then uses the repository's own key and a name of its own.
+Before you delete something in a `.director`, here or in the steps further down, look whether that `.director` is a link (`ls -ld .director`). If it is, delete the link and nothing behind it: those files belong to another checkout. The choice is yours:
+
+- **You do not know the file, or someone else wrote the code:** delete `.director/repo-key` and `.director/workstream-id`, both, or the link. Director then uses the repository's own key and a name of its own.
 - **The key in the file is the one you want:** look for it in `projects/` in your hub to be sure, then run this at the top of the checkout the message names, which can be the repository's main one. Every worktree of the repository follows it from then on.
 
   ```bash
@@ -605,7 +607,7 @@ Director does nothing in a checkout where it cannot tell which project it belong
   d="$(git rev-parse --git-common-dir)" && mkdir -p "$d/director" && cp .director/repo-key "$d/director/repo-key"
   ```
 
-- **Two worktrees disagree:** run the same in the one whose key you want to keep, and delete `.director/repo-key` in the other.
+- **Two worktrees disagree:** run the same in the one whose key you want to keep, and delete `.director/repo-key`, or the link, in the other.
 
 **The message says that git does not take a folder for the root of a checkout.** `core.worktree` or `core.bare` in its config says otherwise, or its `.git` is damaged. Director works again when git does there.
 
@@ -615,8 +617,8 @@ Director does nothing in a checkout where it cannot tell which project it belong
 
 The key is in the shared git dir (`git rev-parse --git-common-dir`), so changing it moves every worktree of the repository:
 
-- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing, and delete `.director/repo-key` in the clone if it has one.
-- **To make a repository leave a project,** write a key of its own into that file (letters, digits, `.`, `_` and `-`), and delete `.director/repo-key` in every checkout of it that still has one.
+- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing, and delete `.director/repo-key`, or the link, in the clone if it has one.
+- **To make a repository leave a project,** write a key of its own into that file (letters, digits, `.`, `_` and `-`), and delete `.director/repo-key`, or the link, in every checkout of it that still has one.
 
 **What a repository can ship.** git tracks nothing inside `.git`, so what someone else commits cannot name a project. A `.director/` that git tracks is ignored. These cases stay open:
 

@@ -59,7 +59,7 @@ The files keep their format and limits: one line, 4 KiB at most, a regular file 
 
 Resolve the links in `dir`, which has to exist, from the root down, and walk up from there. A walk over the path as it was typed is wrong: after a link, `..` leads elsewhere than the text says, and two links that a repository ships can lead it to a neighbour. For the same reason the path is not cleaned first. (`filepath.EvalSymlinks` is not enough: it does not take a Windows junction for a link, fails below one, and returns one at the end of a path as it is. Director resolves the path itself, in the same way on every system.) Every folder below is a real path for the same reason: git writes `../.git/modules/sub` and `../..` into its files.
 
-The walk ends at the edge of the filesystem, as git's does, and a folder inside a git dir is in no checkout. It does not go up into a folder listed in `GIT_CEILING_DIRECTORIES`, git's own setting for a home folder that is a repository or for slow drives, with git's rules for links and empty entries (the maintainer allowed this one variable on 2027-01-01). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
+The walk ends at the edge of the filesystem, as git's does, and a folder inside a `.git` folder is in no checkout. One inside a git dir of another name is in the checkout around it, by the rule for folders that look like a git dir below. It does not go up into a folder listed in `GIT_CEILING_DIRECTORIES`, git's own setting for a home folder that is a repository or for slow drives, with git's rules for links and empty entries (the maintainer allowed this one variable on 2027-01-01). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
 
 - a folder that holds a `HEAD` is the git dir;
 - a regular file of at most 4 KiB is a pointer: `gitdir: ` and a path, relative to the file's folder unless absolute. Any other content is an error;
@@ -110,7 +110,7 @@ An id that is not a valid name is returned as it is, as today (workstream.go:52-
 
 These answers compare no path, so a git that prints `/c/...` on Windows is no longer a question. The git dir of the third one is then compared, as a file, with the one §4.1 found. They have to be the same, unless the path git prints means nothing to this system.
 
-Every git call runs in that root, without the variables that move a repository: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_PREFIX` and `GIT_IMPLICIT_WORK_TREE`. Those that carry configuration stay, since a container can set `safe.directory` through them. `--git-dir=<path>` is never passed: with it, git skips the ownership check (R).
+Every git call runs in that root, without the variables that move a repository: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_PREFIX` and `GIT_IMPLICIT_WORK_TREE`, and without `GIT_CONFIG`, which only `git config` reads, so that it would answer from another file than `git remote`. Those that carry configuration stay, since a container can set `safe.directory` through them. `--git-dir=<path>` is never passed: with it, git skips the ownership check (R).
 
 **Then get the key:** §5.
 
