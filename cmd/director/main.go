@@ -117,7 +117,8 @@ write path (model-emitted):
 
 projections:
   render      deterministic machine digest (+ --json, --verify, manifest)
-  brief       human re-orientation view (the bigger picture)
+  brief       human re-orientation view (the bigger picture) of this project
+              (--project names another; --all-projects: a short board of every one)
   open-items  unresolved open-items (ULID + body), for /complete
               (default: current workstream; --workstream <ws> targets a sibling;
               --all: every open item in the project; --closeout <ws>: <ws>'s

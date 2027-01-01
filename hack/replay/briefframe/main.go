@@ -1,5 +1,7 @@
 // Command briefframe tells the legacy replay (hack/replay/legacy.sh) what it
-// needs to know about a hub copy before it rewrites any brief or digest line.
+// needs to know about a hub copy before it rewrites any brief or digest line. Like the
+// replay, it describes the brief of the releases up to v1.28; later ones end the
+// CHARTER at "## needs you" and print an id on each entry's line.
 //
 //	briefframe <projects dir>
 //

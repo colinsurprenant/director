@@ -10,8 +10,7 @@ import (
 )
 
 // TestEmptyProjectIsRefused: `--project "$P"` with P unset must not answer for this
-// checkout (show, render) or for every project (brief) as if that were the one asked
-// about.
+// checkout as if that were the one asked about.
 func TestEmptyProjectIsRefused(t *testing.T) {
 	r := newRORepo(t)
 	item := roID(t, 1)
@@ -168,7 +167,7 @@ func TestRenderInARepoNotAdoptedYet(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(r.hub, "projects", r.ws.RepoKey)); !os.IsNotExist(err) {
 		t.Fatalf("setup: the project folder is there already (%v)", err)
 	}
-	for _, args := range [][]string{{"render"}, {"render", "--json"}, {"search", "word"}} {
+	for _, args := range [][]string{{"render"}, {"render", "--json"}, {"brief"}, {"search", "word"}} {
 		if _, stderr, code := runCLI(t, args...); code != 0 {
 			t.Errorf("%v: exit %d stderr %q, want 0", args, code, stderr)
 		}

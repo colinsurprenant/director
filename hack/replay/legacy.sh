@@ -18,7 +18,9 @@
 #                  commit with `git archive b41c438` into a temp dir and build
 #                  there; not the installed `director`). It is the oracle: see
 #                  "The old-binary success check" below.
-#   <new-binary>   the build under test. It must differ from the old binary.
+#   <new-binary>   the build under test. It must differ from the old binary, and be
+#                  no newer than v1.28: the brief has another layout since then,
+#                  and covers every project only with --all-projects.
 #
 # Both binaries run, one after the other, against ONE temp hub, so every path
 # that appears in an output (the manifest records the log path) is the same.
