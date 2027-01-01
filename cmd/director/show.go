@@ -137,20 +137,25 @@ func eventsWithPrefix(events []event.Event, prefix string) []event.Event {
 
 // formatEvent renders one event in full: a headline line mirroring the digest
 // grammar (so the two are visually relatable), the remaining metadata, then the
-// untruncated body verbatim. Every field is printed AS RECORDED, except that a
-// control character in a header line becomes a space — a resolved
-// open-item still shows [status:open], because that is what the log says. The
+// untruncated body verbatim. Every field is printed AS RECORDED, with two
+// exceptions: a control character in a header line becomes a space, and a closed
+// open-item shows [status:closed], not the open it was written with, because many
+// readers stop at the first line. The JSON form keeps the recorded status. The
 // derived additions are the trailing `lifecycle:` line, which the fold (not
-// this function) decides, and the `reason:` line a close adds to it: they correct
-// the recorded status for a reader
-// who followed a pointer here, and are absent for an active event, whose
+// this function) decides, and the `reason:` line a close adds to it: they tell a
+// reader who followed a pointer here how the event ended,
+// and are absent for an active event, whose
 // output is byte-for-byte the as-recorded record. On a valid log its verb is the
 // lifecycle string `show --json` carries for the same event.
 func formatEvent(ev event.Event, retirement render.Retirement, closing render.Closing) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s", render.NoControl(ev.ID), render.NoControl(string(ev.Type)))
-	if ev.Status != "" {
-		fmt.Fprintf(&b, " [status:%s]", render.NoControl(string(ev.Status)))
+	status := ev.Status
+	if ev.Type == event.KindOpenItem && retirement.Verb == render.VerbClosed {
+		status = event.StatusClosed
+	}
+	if status != "" {
+		fmt.Fprintf(&b, " [status:%s]", render.NoControl(string(status)))
 	}
 	if ev.Area != "" {
 		fmt.Fprintf(&b, " [%s]", render.NoControl(ev.Area))
@@ -169,7 +174,7 @@ func formatEvent(ev event.Event, retirement render.Retirement, closing render.Cl
 	if len(ev.Refs) > 0 {
 		fmt.Fprintf(&b, "refs: %s\n", render.NoControl(strings.Join(ev.Refs, " ")))
 	}
-	// Last header line, so it sits beside the [status:...] tag it corrects.
+	// Last of the header lines.
 	if retirement.By != "" {
 		fmt.Fprintf(&b, "lifecycle: %s\n", render.RetirementLabel(retirement, closing))
 		// On one line, whatever the close holds: a line break in it could forge the

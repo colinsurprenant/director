@@ -56,8 +56,8 @@ type Projection struct {
 	// note that concluded it or the later same-workstream handoff that
 	// superseded it. An event still in the active set has NO entry. It carries
 	// no digest weight — `director show` reads it to print the derived
-	// lifecycle beside the as-recorded status, which is why the reason is kept
-	// here rather than folded into the id lists above.
+	// lifecycle, which is why the reason is kept here rather than folded into
+	// the id lists above.
 	Retired map[string]Retirement
 
 	// NewerSchema counts the events stamped with a schema version newer than

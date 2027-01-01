@@ -145,6 +145,30 @@ func TestFormatEvent(t *testing.T) {
 	}
 }
 
+// TestFormatEventClosedStatus: a closed open-item reads closed in its first line,
+// whatever status it was stored with, none included (the store accepts that). Another
+// kind under a reused id keeps what was recorded: only an open-item can be closed.
+func TestFormatEventClosedStatus(t *testing.T) {
+	closed := render.Retirement{By: "01MARKER000000000000000000", Verb: render.VerbClosed}
+	for _, tt := range []struct {
+		kind   event.Kind
+		status event.Status
+		want   string
+	}{
+		{event.KindOpenItem, event.StatusOpen, "open-item [status:closed]\n"},
+		{event.KindOpenItem, "", "open-item [status:closed]\n"},
+		{event.KindDecision, event.StatusPromoted, "decision [status:promoted]\n"},
+		{event.KindNote, "", "note\n"},
+	} {
+		got := formatEvent(event.Event{
+			ID: "01TESTULID0000000000000000", Type: tt.kind, Status: tt.status, Workstream: "widget-main", Body: "a body",
+		}, closed, render.Closing{})
+		if want := "01TESTULID0000000000000000 " + tt.want; !strings.HasPrefix(got, want) {
+			t.Errorf("%s stored with status %q prints:\n%s\nwant it to start with %q", tt.kind, tt.status, got, want)
+		}
+	}
+}
+
 // TestFormatEventPromoteMarker pins the promote-marker rendering: status and
 // promoted_to are both visible — show is the full record, so the doc pointer
 // must not live only in the body prose.
@@ -267,9 +291,8 @@ func lifecycleLog(t *testing.T, hub string) lifecycleIDs {
 
 // TestShowLifecycleLine is the derived-state gate, end to end through
 // --project: an event the fold has retired gains exactly one lifecycle line,
-// last among the header lines so it sits beside the [status:...] tag it
-// corrects, and an active event's record stays byte-identical to the
-// as-recorded print.
+// last among the header lines, a closed open-item says so in its first line too,
+// and an active event's record stays byte-identical to the as-recorded print.
 func TestShowLifecycleLine(t *testing.T) {
 	hub := t.TempDir()
 	t.Setenv("DIRECTOR_HUB", hub)
@@ -281,7 +304,7 @@ func TestShowLifecycleLine(t *testing.T) {
 		want string
 	}{
 		{"resolved open-item is closed", ids.openResolved, fmt.Sprintf(
-			"%s open-item [status:open]\nworkstream: widget-main\nts: %s\nlifecycle: closed by %s\nreason: closed: shipped\n\nwill be resolved\n",
+			"%s open-item [status:closed]\nworkstream: widget-main\nts: %s\nlifecycle: closed by %s\nreason: closed: shipped\n\nwill be resolved\n",
 			ids.openResolved, lifecycleTS, ids.closeMarker)},
 		{"decision superseded by a later decision", ids.decSuperseded, fmt.Sprintf(
 			"%s decision\nworkstream: widget-main\nts: %s\nlifecycle: superseded by %s\n\nsuperseded decision\n",

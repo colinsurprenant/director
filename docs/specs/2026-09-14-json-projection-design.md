@@ -110,6 +110,8 @@ there is nothing to say, as on a close-marker without a body, which is what `res
 wrote before it asked for a reason. They are new optional fields, so `schema_version` stays 1. `show`'s text form prints the
 same two things for such an item, on its `lifecycle:` line and a `reason:` line, so what this
 document says about unchanged text output no longer covers a close that says something.
+(Amended 2027-01-01.) Nor does it cover the first line of a closed open-item, which now
+reads `[status:closed]`. The JSON keeps the stored `open`.
 
 The top-level `schema_version` versions these disposable read envelopes. The nested
 event's `schema_version` continues to version its durable log record. Consumers must
