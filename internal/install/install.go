@@ -787,6 +787,15 @@ func eventHasUntaggedCommand(hooks map[string]any, event string, commands []stri
 // reports an unreadable settings file as its own failure, and reporting it twice
 // would invent a second verdict for one broken file.
 func MissingManagedEvents(path, hooksDir string) []string {
+	return missingEvents(path, hooksDir, directorEntries)
+}
+
+// CodexMissingEvents is MissingManagedEvents for the Codex hooks file at path.
+func CodexMissingEvents(path, hooksDir string) []string {
+	return missingEvents(path, hooksDir, codexEntries)
+}
+
+func missingEvents(path, hooksDir string, entries []managedEntry) []string {
 	root, err := loadSettings(path)
 	if err != nil {
 		return nil
@@ -796,7 +805,7 @@ func MissingManagedEvents(path, hooksDir string) []string {
 		return nil
 	}
 	var missing []string
-	for _, e := range directorEntries {
+	for _, e := range entries {
 		if managedEntryPresent(hooks, e, hooksDir) || containsName(missing, e.event) {
 			continue
 		}

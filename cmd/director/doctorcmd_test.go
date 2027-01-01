@@ -829,6 +829,58 @@ func TestDoctorCodexReportedWhenInstalled(t *testing.T) {
 	}
 }
 
+// TestDoctorCodexFlagsAMissingEvent: one entry left in hooks.json is not a wired
+// Codex. Each event Director registers there is missed when its entry is gone, and
+// when its matcher was edited: a re-install then adds a second entry beside it, so
+// the remedy has to say what to delete first.
+func TestDoctorCodexFlagsAMissingEvent(t *testing.T) {
+	remove := func(hooks map[string]any, event string) { delete(hooks, event) }
+	narrow := func(hooks map[string]any, event string) {
+		hooks[event].([]any)[0].(map[string]any)["matcher"] = "startup"
+	}
+	for _, tt := range []struct {
+		name, event string
+		edit        func(hooks map[string]any, event string)
+	}{
+		{"no SessionStart", "SessionStart", remove},
+		{"no PostToolUse", "PostToolUse", remove},
+		{"no Stop", "Stop", remove},
+		{"another matcher", "SessionStart", narrow},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := installedFixture(t)
+			t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(t.TempDir(), "skills"))
+			in.codexHooks = filepath.Join(t.TempDir(), "codex-hooks.json")
+			if err := install.InstallCodex(in.codexHooks); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(in.codexHooks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var root map[string]map[string]any
+			if err := json.Unmarshal(data, &root); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := root["hooks"][tt.event]; !ok {
+				t.Fatalf("setup: no %s entry in %s", tt.event, data)
+			}
+			tt.edit(root["hooks"], tt.event)
+			if data, err = json.Marshal(root); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(in.codexHooks, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			c, ok := codexHooksCheck(in)
+			if !ok || c.level != levelFail || !strings.Contains(c.detail, "not the entry `director install --codex` writes for "+tt.event+",") || !strings.Contains(c.detail, "under another matcher, delete it first") {
+				t.Errorf("check = %+v ok=%v, want a failure that names %s and the remedy", c, ok, tt.event)
+			}
+		})
+	}
+}
+
 func TestDoctorCopilotReportedWhenInstalled(t *testing.T) {
 	in := installedFixture(t)
 	t.Setenv("DIRECTOR_CODEX_SKILLS_DIR", filepath.Join(t.TempDir(), "skills"))

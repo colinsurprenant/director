@@ -549,6 +549,11 @@ func codexHooksCheck(in doctorInputs) (check, bool) {
 	if !install.ManagedEntriesPresent(in.codexHooks, in.hooksDir) {
 		return check{}, false
 	}
+	if missing := install.CodexMissingEvents(in.codexHooks, in.hooksDir); len(missing) > 0 {
+		return check{"codex hooks", levelFail, fmt.Sprintf(
+			"%s carries Director hooks but not the entry `director install --codex` writes for %s, so that hook may never fire. Re-run that command. If a Director command is still there under another matcher, delete it first, or the hook runs twice.",
+			in.codexHooks, strings.Join(missing, ", "))}, true
+	}
 	if missing := missingShims(in.hooksDir, install.CodexShims()); len(missing) > 0 {
 		return check{"codex hooks", levelFail, fmt.Sprintf(
 			"%s references Director hooks, but shims are missing from %s (%s) — re-run `director install --codex`.", in.codexHooks, in.hooksDir, strings.Join(missing, ", "))}, true

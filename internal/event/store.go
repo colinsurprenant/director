@@ -274,11 +274,9 @@ func (s *Store) scan(fn func(Event) error) error {
 //     is a fresh repo.
 //
 // Any re-check error other than not-exist (EACCES, ELOOP, …) fails loud rather
-// than being read as absence. This goes deeper than fleet.dirTrulyAbsent, which
-// classifies only its own directory: here the opened path (the log file) sits
-// below the components that can be broken, and on Windows every broken ancestor
-// collapses to ERROR_PATH_NOT_FOUND, so a one-level check would read a broken
-// hub as empty.
+// than being read as absence. The walk goes up the ancestors because on Windows
+// every broken one collapses to ERROR_PATH_NOT_FOUND, so a check of the path alone
+// would read a broken hub as empty.
 func logTrulyAbsent(path string, openErr error) bool {
 	if !os.IsNotExist(openErr) {
 		return false

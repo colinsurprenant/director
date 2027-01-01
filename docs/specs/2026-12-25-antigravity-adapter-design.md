@@ -227,7 +227,7 @@ a block or a `CHECKPOINT`. That record decides:
 | neither exists | yes | `startup` |
 | a `CHECKPOINT` | yes | `compact` |
 | a block for another checkout: its marker differs from the one Director would write now | yes | `resume` |
-| a block, and from it on two neighbouring records are more than 4 hours apart (`render.IdleAfter`) | yes | `resume` |
+| a block, and from it on two neighbouring records are more than 4 hours apart (`fleet.IdleAfter`) | yes | `resume` |
 | any other block | no | |
 
 "Another checkout" means another hub, repo key or workstream. Two clones that share all three

@@ -55,9 +55,9 @@ func (s *Store) ScanTolerant(visit func(Event) error) (TolerantScan, error) {
 // itself must be nothing, and the nearest ancestor that exists must be a real
 // directory, so a dangling symlink at the path or above it, an ancestor that is a
 // file, or an error that is not a plain "not found" is a broken surface and not an
-// absence. It is exported so that a diagnostic making the same decision about a
-// path next to the log (the health log, the sessions directory, an installed
-// copy) decides it the same way, without a second implementation.
+// absence. It is exported so that whoever makes the same decision about another
+// path (the fleet rows, the projects directory, the health log, an installed copy)
+// decides it the same way, without a second implementation.
 func PathTrulyAbsent(path string, err error) bool { return logTrulyAbsent(path, err) }
 
 // scanTolerant is the loop of ScanTolerant over r, split out so a test can feed

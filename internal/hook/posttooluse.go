@@ -128,7 +128,7 @@ func handlePostToolUse(in Input, out io.Writer, hub string) error {
 // refreshFleetRow resolves the session's workstream and creates or refreshes
 // its fleet row (the heartbeat): liveness is derived from heartbeat age (§5.5),
 // and PostToolUse, firing on every tool call, is what keeps a long-running
-// ACTIVE session from aging into idle/dormant. fleet.Heartbeat is
+// session counted as live past fleet.IdleAfter. fleet.Heartbeat is
 // create-or-update, so it also recreates the row a Stop archived. It is the
 // whole of what a muted subagent's call does (Dispatch, subagentRefreshesRow).
 //

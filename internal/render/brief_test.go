@@ -137,6 +137,19 @@ func TestBriefFleetProjectsPathAsFileErrors(t *testing.T) {
 	}
 }
 
+// TestBriefFleetBrokenHubErrors: a hub that is a link to nothing is a broken hub,
+// not a fresh one.
+func TestBriefFleetBrokenHubErrors(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	if err := os.Symlink(filepath.Join(root, "gone"), hub); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if out, err := BriefFleet(hub); err == nil {
+		t.Fatalf("BriefFleet under a dangling hub link must error, got:\n%s", out)
+	}
+}
+
 // TestBriefDates locks the staleness signal on the brief's two ground-truth
 // sections, mirroring the digest's date tags: where-we-are and carried-forward
 // lines carry the event's stamped emission date (never the clock — the brief's

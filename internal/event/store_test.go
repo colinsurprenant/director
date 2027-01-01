@@ -203,7 +203,7 @@ func TestReadMissingLog(t *testing.T) {
 // is the §9/LIE-TEST failure class. Portable classification via logTrulyAbsent:
 // unix Open hits ENOTDIR and fails loud already; Windows hits
 // ERROR_PATH_NOT_FOUND and, without the parent-dir re-check, would misread it as
-// "no log yet" (twin of fleet.TestDoneWorkstreamFleetPathAsFileErrors).
+// "no log yet" (twin of fleet.TestLiveSessionsFleetPathAsFileErrors).
 func TestReadProjectPathAsFileErrors(t *testing.T) {
 	store := NewStore(t.TempDir(), "broken-repo")
 	projectDir := filepath.Dir(store.Path()) // <hub>/projects/broken-repo
@@ -244,8 +244,7 @@ func TestReadProjectDirWithoutLogIsEmpty(t *testing.T) {
 // TestReadProjectPathAsDanglingSymlinkErrors: a <hub>/projects/<repoKey> that is
 // a symlink to a nonexistent target is a broken surface, not an absent log —
 // it must error, never read as empty. os.Stat follows the link and reports
-// not-exist; logTrulyAbsent's Lstat tiebreak keeps it failing loud (mirroring
-// fleet.dirTrulyAbsent's dangling-symlink stance).
+// not-exist; logTrulyAbsent's Lstat tiebreak keeps it failing loud.
 func TestReadProjectPathAsDanglingSymlinkErrors(t *testing.T) {
 	skipIfNoSymlinks(t)
 	store := NewStore(t.TempDir(), "dangling-repo")
@@ -293,7 +292,7 @@ func TestReadProjectPathAsSymlinkedDirIsEmpty(t *testing.T) {
 // a nonexistent target is a broken surface, not an absent log. Open follows the
 // link to a missing target (not-exist) and the parent is a real directory, so
 // logTrulyAbsent must Lstat the log path itself to catch the dangling link and
-// fail loud — parity with fleet.dirTrulyAbsent, which Lstats its exact target.
+// fail loud.
 func TestReadLogFileAsDanglingSymlinkErrors(t *testing.T) {
 	skipIfNoSymlinks(t)
 	store := NewStore(t.TempDir(), "dangling-log-repo")

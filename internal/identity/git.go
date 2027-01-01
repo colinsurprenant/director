@@ -18,8 +18,8 @@ import (
 )
 
 // ErrNotGitRepo reports that a directory is not inside a git work tree. Identity
-// and liveness are structurally git-derived, so callers surface this with the
-// `git init` remedy instead of a raw rev-parse failure.
+// is structurally git-derived, so callers surface this with the `git init` remedy
+// instead of a raw rev-parse failure.
 var ErrNotGitRepo = errors.New("not inside a git work tree")
 
 // EnsureGitRepo verifies dir is inside a git work tree. Both failure shapes map

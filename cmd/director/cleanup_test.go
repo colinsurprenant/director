@@ -108,3 +108,69 @@ func TestAdoptRefusesAnEmptyDirectory(t *testing.T) {
 		t.Errorf("the refusal left a project in the hub: %v", err)
 	}
 }
+
+// TestUnknownProjectIsRefused: a --project key no project has, a typo for example, is
+// an error and not an empty project, and nothing is written for it. A project that is
+// there but empty is no error, whatever it lacks.
+func TestUnknownProjectIsRefused(t *testing.T) {
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	writeRawLog(t, hub, "widget", event.Event{ID: mintID(t), SchemaVersion: event.SchemaV1, Type: event.KindNote, Workstream: "w", Body: "a word"})
+	if err := os.MkdirAll(filepath.Join(hub, "projects", "fresh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	verbs := [][]string{
+		{"render"}, {"render", "--json"}, {"render", "--verify"}, {"brief"},
+		{"search", "word"}, {"search", "--json", "word"}, {"show", mintID(t)},
+	}
+	for _, verb := range verbs {
+		args := append(append([]string{}, verb[0], "--project", "widgte"), verb[1:]...)
+		stdout, stderr, code := runCLI(t, args...)
+		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, verb[0]+": no project widgte in ") || strings.Count(stderr, "\n") != 1 {
+			t.Errorf("%v: exit %d stdout %q stderr %q, want exit 1 and one line that says there is no such project", args, code, stdout, stderr)
+		}
+	}
+	for _, left := range []string{"health", filepath.Join("projects", "widgte")} {
+		if _, err := os.Lstat(filepath.Join(hub, left)); !os.IsNotExist(err) {
+			t.Errorf("%s exists after the refusals (%v), want nothing written", left, err)
+		}
+	}
+	for _, verb := range verbs[:len(verbs)-1] { // show has no event to print there
+		args := append(append([]string{}, verb[0], "--project", "fresh"), verb[1:]...)
+		if _, stderr, code := runCLI(t, args...); code != 0 {
+			t.Errorf("%v: exit %d stderr %q, want 0 for a project with no log", args, code, stderr)
+		}
+	}
+}
+
+// TestUnknownProjectIsNotABrokenOne: a project folder that is a link to nothing is
+// reported as what it is, not as a key nobody has.
+func TestUnknownProjectIsNotABrokenOne(t *testing.T) {
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	if err := os.MkdirAll(filepath.Join(hub, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(hub, "gone"), filepath.Join(hub, "projects", "widget")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, args := range [][]string{{"render", "--project", "widget"}, {"brief", "--project", "widget"}, {"search", "--project", "widget", "word"}} {
+		if _, stderr, code := runCLI(t, args...); code != 1 || strings.Contains(stderr, "no project") || stderr == "" {
+			t.Errorf("%v: exit %d stderr %q, want exit 1 and the read error", args, code, stderr)
+		}
+	}
+}
+
+// TestRenderInARepoNotAdoptedYet: without --project the key is this checkout's own, so
+// a project with no folder yet is a fresh one and not a typo.
+func TestRenderInARepoNotAdoptedYet(t *testing.T) {
+	r := newRORepo(t)
+	if _, err := os.Lstat(filepath.Join(r.hub, "projects", r.ws.RepoKey)); !os.IsNotExist(err) {
+		t.Fatalf("setup: the project folder is there already (%v)", err)
+	}
+	for _, args := range [][]string{{"render"}, {"render", "--json"}, {"search", "word"}} {
+		if _, stderr, code := runCLI(t, args...); code != 0 {
+			t.Errorf("%v: exit %d stderr %q, want 0", args, code, stderr)
+		}
+	}
+}

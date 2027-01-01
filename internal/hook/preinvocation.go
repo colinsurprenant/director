@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/colinsurprenant/director/internal/fleet"
 	"github.com/colinsurprenant/director/internal/identity"
-	"github.com/colinsurprenant/director/internal/render"
 )
 
 // preinvocation.go delivers the Ground Truth on Antigravity
@@ -128,7 +128,7 @@ type delivery struct {
 	block      bool // that record is a block
 	compaction bool // that record is a CHECKPOINT; neither set: no such record
 	current    bool // the block carries the marker looked for
-	paused     bool // from the record on, two neighbouring records are over render.IdleAfter apart
+	paused     bool // from the record on, two neighbouring records are over fleet.IdleAfter apart
 	responses  int  // model responses after it, a line that does not parse counted as one
 }
 
@@ -214,7 +214,7 @@ func lastDelivery(path, marker string, opening bool) (delivery, error) {
 			step = n
 		}
 		if at, err := time.Parse(time.RFC3339, string(rec.CreatedAt)); err == nil {
-			if !newer.IsZero() && newer.Sub(at) > render.IdleAfter {
+			if !newer.IsZero() && newer.Sub(at) > fleet.IdleAfter {
 				d.paused = true
 			}
 			newer = at

@@ -1,8 +1,7 @@
 // Package render holds Director's deterministic projections (§5.3): the fold that
 // collapses the raw LOG into a resolved view, and the two views over it —
 // `render` (the machine/hook digest) and `brief` (the human re-orientation
-// narrative). status.go keeps the retired fleet-cockpit renderer, which no verb
-// calls, until its removal.
+// narrative).
 // Determinism is the contract these all uphold: the same event SET must produce
 // a byte-identical projection and digest regardless of read order, which is what
 // lets a fresh session trust the digest it is handed and lets `--verify` assert
@@ -57,8 +56,8 @@ type Projection struct {
 	// note that concluded it or the later same-workstream handoff that
 	// superseded it. An event still in the active set has NO entry. It carries
 	// no digest weight — `director show` reads it to print the derived
-	// lifecycle beside the as-recorded status, which is why the reason is kept
-	// here rather than folded into the id lists above.
+	// lifecycle, which is why the reason is kept here rather than folded into
+	// the id lists above.
 	Retired map[string]Retirement
 
 	// NewerSchema counts the events stamped with a schema version newer than

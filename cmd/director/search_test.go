@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,13 +72,17 @@ func TestSearchExitCodes(t *testing.T) {
 	}
 }
 
-// Zero hits from an empty log says so: a wrong directory or a mistyped project
-// must not read as "nothing is recorded about this".
+// Zero hits from an empty log says so: a project with nothing recorded must not
+// read as "nothing is recorded about this".
 func TestSearchEmptyLog(t *testing.T) {
-	t.Setenv("DIRECTOR_HUB", t.TempDir())
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	if err := os.MkdirAll(filepath.Join(hub, "projects", "widget"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var code int
-	stdout, stderr := captureStreams(t, func() { code = run([]string{"search", "--project", "widgte", "word"}) })
-	if code != 0 || stdout != "terms: word 0\n0 hits\n" || !strings.Contains(stderr, "widgte has no recorded events") {
+	stdout, stderr := captureStreams(t, func() { code = run([]string{"search", "--project", "widget", "word"}) })
+	if code != 0 || stdout != "terms: word 0\n0 hits\n" || !strings.Contains(stderr, "widget has no recorded events") {
 		t.Errorf("exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
 }

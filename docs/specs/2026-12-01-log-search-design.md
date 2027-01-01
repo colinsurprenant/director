@@ -168,8 +168,8 @@ terms: merge 212 · adapter 31 · ci 87
   body is empty: up to 200 runes of it around the first occurrence of the rarest matched
   term it holds, or its start when the match is elsewhere. Control characters are
   stripped with `render.NoControl`, as `show` does.
-- Lifecycle is the only status printed. The as-recorded `status` field, which `show`
-  prints in its header, is left out: on a closed open-item it still reads `open`.
+- Lifecycle is the only status printed. The as-recorded `status` field is left out: on a
+  closed open-item it still reads `open`.
 - Ten hits are about 3KB.
 
 ### JSON output
@@ -205,7 +205,8 @@ prints that hit with the lifecycle `unknown`, so one odd line does not hide the 
 | No term and no filter, an unknown kind or flag, an empty filter value, a bad project key, a limit below 1 | 2 |
 
 Zero hits is not an error: the answer "nothing recorded" is a result. When the log itself
-holds no events (a wrong directory, a mistyped `--project`), stderr says so.
+holds no events (a wrong directory), stderr says so. A `--project` key that no project
+has, a mistyped one for example, is refused instead: the project cannot be resolved.
 
 ### Determinism and cost
 
