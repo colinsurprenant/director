@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -34,26 +36,34 @@ func TestWorkstreamStableAcrossResume(t *testing.T) {
 	}
 }
 
-// TestResolveDerivesToplevelOnce locks the hot-path optimization: resolve() must
-// fork `git rev-parse --show-toplevel` exactly once and reuse it for both the
-// repo-key and workstream-id persistence paths, rather than twice as before.
-func TestResolveDerivesToplevelOnce(t *testing.T) {
+// TestASecondLookupRunsNoGit locks the hot-path property: resolve runs on every tool
+// call, so a checkout seen before costs no git process. On Windows one call is left, which
+// has git say whose files these are.
+func TestASecondLookupRunsNoGit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "widget")
 	gitInit(t, dir, map[string]string{"origin": "https://github.com/acme/widget.git"})
-	mustGit(t, dir, "checkout", "-q", "-b", "feature/login")
-
-	var toplevelCalls int
-	counting := func(d string, args ...string) (string, error) {
-		if len(args) >= 2 && args[0] == "rev-parse" && args[1] == "--show-toplevel" {
-			toplevelCalls++
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, dir, "worktree", "add", "-q", "-b", "feature/login", wt)
+	want := 0
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		want = 1
+	}
+	for _, at := range []string{dir, wt} {
+		first, err := Resolve(at)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return runGit(d, args...)
-	}
-	if _, err := resolve(dir, counting); err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	if toplevelCalls != 1 {
-		t.Errorf("git rev-parse --show-toplevel called %d times, want 1 (derive once, reuse)", toplevelCalls)
+		calls := 0
+		second, err := resolve(at, func(d string, args ...string) (string, error) {
+			calls++
+			return runGit(d, args...)
+		})
+		if err != nil || second != first {
+			t.Errorf("second lookup gave %+v (%v), the first %+v", second, err, first)
+		}
+		if calls != want {
+			t.Errorf("a second lookup made %d git calls, want %d", calls, want)
+		}
 	}
 }
 

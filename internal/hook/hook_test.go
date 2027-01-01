@@ -2746,7 +2746,7 @@ func TestSessionStartNeutralizesAStoredEventID(t *testing.T) {
 }
 
 // TestSessionStartNeutralizesACheckoutDefaultWithLineBreaks: the checkout default
-// is read from .director/workstream-id, a hand-editable file that is only trimmed,
+// is read from workstream-id in the git dir, a hand-editable file that is only trimmed,
 // so one holding line breaks, a heading and an instruction line must forge no line
 // of the injection: not in the acknowledgment banner and not in either Resume
 // choice block. A position stored on that very name (a schema-1 handoff can hold
@@ -2761,7 +2761,7 @@ func TestSessionStartNeutralizesACheckoutDefaultWithLineBreaks(t *testing.T) {
 		hub := t.TempDir()
 		repo := gitRepo(t, "widget", "main")
 		ws := mustResolve(t, repo)
-		if err := os.WriteFile(filepath.Join(repo, ".director", "workstream-id"), []byte(forged+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(repo, ".git", "director", "workstream-id"), []byte(forged+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		seed(hub, ws)
@@ -3350,8 +3350,9 @@ func TestStopCopilotSkipsEmitGuard(t *testing.T) {
 
 // TestSessionStartIgnoresStateARepositoryShips: a .director/repo-key that points at a
 // log and a CHARTER beside a repository's code must not get them injected as the
-// authoritative state, whether git tracks the key or not. The session starts with no
-// block, and the health log says where to look.
+// authoritative state, and neither must one that names another project of the hub. A key
+// that git tracks is the repository's and has no say. One that git does not track can be
+// the user's: the session is told that the user has to choose, and no more.
 func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 	root := t.TempDir()
 	hub := filepath.Join(root, "hub")
@@ -3386,12 +3387,11 @@ func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 		}
 		return out.String(), readHealth(t, hub)
 	}
-	if block, health := start(t, hub); block != "" || !strings.Contains(health, "repo-key") || strings.Contains(health, "MARKER") {
+	if block, health := start(t, hub); injectedContext(t, block) != unsettledText || !strings.Contains(health, "repo-key") || strings.Contains(health, "MARKER") {
 		t.Errorf("a key with a path in it: block %q, health log %q", block, health)
 	}
 
-	// A plain key that names another project of the hub is a valid one. Only git can
-	// tell that the repository shipped it.
+	// A plain key that names another project of the hub is a valid one.
 	other := filepath.Join(root, "hub2")
 	if _, err := event.Emit(event.NewStore(other, "neighbour"), "ws", event.EmitParams{Type: event.KindDecision, Area: "x", Body: "MARKER"}); err != nil {
 		t.Fatal(err)
@@ -3399,12 +3399,27 @@ func TestSessionStartIgnoresStateARepositoryShips(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("neighbour\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if block, _ := start(t, other); !strings.Contains(block, "MARKER") {
-		t.Fatalf("the untracked key does not reach the other project, so the next check tests nothing: %q", block)
+	if block, _ := start(t, other); injectedContext(t, block) != unsettledText {
+		t.Errorf("an untracked key that names another project: block %q", block)
 	}
 	gitIn(t, repo, "add", "-f", ".director/repo-key")
-	if block, health := start(t, other); block != "" || !strings.Contains(health, "git tracks files in it") {
-		t.Errorf("a key that git tracks: block %q, health log %q", block, health)
+	if block, _ := start(t, other); !strings.Contains(block, "(no charter yet") || strings.Contains(block, "MARKER") {
+		t.Errorf("a key that git tracks: block %q, want the checkout's own", block)
+	}
+}
+
+// unsettle makes repo a checkout Director has not seen, with an old repo key it cannot
+// explain, so identity is refused there.
+func unsettle(t *testing.T, repo string) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(repo, ".git", "director")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".director"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -3417,13 +3432,7 @@ func TestStopGuardIsQuietWhereIdentityIsRefused(t *testing.T) {
 	if out := runStop(t, hub, stopInput(repo, transcript, false)); !strings.Contains(out, `"block"`) {
 		t.Fatalf("the guard did not block an ordinary checkout, so this tests nothing: %q", out)
 	}
-	if err := os.MkdirAll(filepath.Join(repo, ".director"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, repo, "add", "-f", ".director")
+	unsettle(t, repo)
 	if out := runStop(t, hub, stopInput(repo, transcript, false)); out != "" {
 		t.Errorf("the guard asked for an emit that cannot work: %q", out)
 	}
@@ -3469,10 +3478,7 @@ func TestFlushNudgeIsQuietWhereIdentityIsRefused(t *testing.T) {
 	if out := call(); !strings.Contains(out, "director emit") {
 		t.Fatalf("no nudge in an ordinary checkout, so this tests nothing: %q", out)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".director", "repo-key"), []byte("k\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, repo, "add", "-f", ".director")
+	unsettle(t, repo)
 	for _, session = range []string{"s1", ""} {
 		if out := call(); out != "" {
 			t.Errorf("session %q: a nudge for an emit that cannot work: %q", session, out)

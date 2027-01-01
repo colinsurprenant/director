@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -138,6 +139,12 @@ func protocolFor(hub, repoKey, flavor string) string {
 	return p + fmt.Sprintf(codexAddDirNote, shellquote.Single(dir))
 }
 
+// unsettledText is all a session gets in a checkout whose stored repo key Director cannot
+// explain. Without it the session would only start without a block, and nobody reads the
+// health log for that. It names no key and no command that settles the matter, because
+// the agent would act on it, and the choice is the user's.
+const unsettledText = "Director does nothing in this checkout until the user has made a choice: it cannot tell which project the checkout belongs to. Say so in your next reply, and change nothing yourself. `director render` names the file concerned, and \"When Director refuses a checkout\" in Director's README gives the choices."
+
 // handleSessionStart derives identity, refreshes the fleet row, and writes the
 // Ground-Truth injection. It degrades gracefully at every step: a fleet write
 // failure still injects context; an identity failure means there is nothing to
@@ -156,6 +163,9 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 		// or git is unavailable). Log and inject nothing: the session starts
 		// without Director state rather than failing (§5.4 graceful degrade).
 		logFailure(hub, EventSessionStart, in.SessionID, fmt.Sprintf("resolve workstream from %q: %v", in.CWD, err))
+		if errors.Is(err, identity.ErrUnsettled) {
+			return writeSessionStartContext(out, unsettledText, agentFlavor(in))
+		}
 		return nil
 	}
 

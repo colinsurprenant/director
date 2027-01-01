@@ -86,6 +86,8 @@ Read the two files. This is the path of every tool call: no git process.
 | both files | that is the answer |
 | no key, or no id | first sight, §4.4. What is there is kept, and only what is missing is made |
 
+The lookup also reads the branch from `<git dir>/HEAD`, for the fleet row, where a person reads it. Nothing depends on it, so a detached head or reftable storage leaves it empty.
+
 An id that is not a valid name is returned as it is, as today (workstream.go:52-59): `emit` refuses to write under it and says what to do.
 
 ### 4.4 First sight
@@ -115,7 +117,7 @@ Every git call runs in that root, without the variables that move a repository: 
 
 The calls made here read no index and run no configured command: with 16 hostile settings planted, `rev-parse`, `remote`, `remote get-url` and `branch --show-current` ran none, and `git status` in the same repository ran one (R).
 
-A git call that fails is an error, and nothing is saved. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. One failure is an answer: `git remote get-url` exits with 2 for a remote without an address, which a `remote.origin.*` setting in the user's own config is enough to cause (R). Then try the next remote, and after the last one the repository has none.
+A git call that fails is an error, and nothing is saved. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. One failure is an answer: `git remote get-url` exits with 2 for a remote without an address, which a `remote.origin.*` setting in the user's own config is enough to cause. With such a setting in the repository's config it gives the remote's name instead (R), and v1.28.1 makes the key `origin` of that. In both cases try the next remote, and after the last one the repository has none.
 
 ### 4.5 Errors, stops, notices, and nowhere to save
 
@@ -130,7 +132,7 @@ A git call that fails is an error, and nothing is saved. Today a failing `git re
 
 Stops and notices also reach the session, which v1.28.1 does not do: SessionStart puts one fixed sentence in the block, asking the agent to tell the user that Director needs them in this checkout, and that the README section says why. The message of the command names the old file. None of these texts contains a stored key, an address, or a command that settles the matter, because agents act on what they read (repokey.go:93-95).
 
-**When something cannot be saved,** save neither file and answer with what was found. The next lookup does it all again. In a new checkout that means the key follows the remote, and the id follows the branch, until something can save them. Commands say on stderr that the identity is not saved here.
+**When something cannot be saved,** answer with what was found. The id is never saved without the key. The next lookup does it all again. In a new checkout that means the key follows the remote, and the id follows the branch, until something can save them. Commands say on stderr that the identity is not saved here.
 
 This happens in Codex: in its `workspace-write` sandbox `.git` is read-only. It ends with the first hook, because Codex runs hooks outside its sandbox: the hooks of the canary run of 2026-07-22 (0.144.6) wrote their log outside the workspace, and the source of 0.179.0 starts them with a plain process spawn (R, `codex-rs/hooks/src/engine/command_runner.rs`).
 
@@ -272,8 +274,6 @@ The same check, on a new path or number of calls:
 
 The key rule changes no existing test: the addresses they use get no hash, and those without a remote only ask for a key that starts with `path-`.
 
-Going with the code of §10: the tests of `render.Status` and `fleet.BranchAlive`, one call in `hook_test.go:560`, and the `Branch` half of `TestWorkstreamBranchRenameKeepsID`. Its id half stays.
-
 New, each of which must fail when its guard is removed:
 
 - every row of the tables in §4.3, §4.4, §5.1, §5.2 and §5.4, and every kind of right in §5.4;
@@ -292,11 +292,13 @@ Before release: the attack reproductions kept from v1.28.1, on both binaries; th
 ## 10. What goes
 
 - `refuseTrackedState` on the path of every call, `toplevel`, `sameGitDir`, and all of `gitignore.go`.
-- `render.Status`, `fleet.List` and `fleet.BranchAlive`. No command has called them since v1.25.0, and `BranchAlive` runs git in a folder a fleet row names (branchalive.go:58). With them go `Workstream.Branch` and the row's `branch` and `dir`, which nothing else reads. Old rows that carry them still parse. `render.IdleAfter` is in the same file and stays: two hooks use it (sessionstart.go:321, preinvocation.go:217).
+- The git calls for the branch on every lookup.
+
+The unused status renderer, `fleet.List` and `fleet.BranchAlive`, which ran git in a folder a fleet row names, went with #142 on 2027-01-01.
 
 ## 11. Order of work
 
-1. **Remove the dead code** of §10. Its own small pull request, no change a user can see.
+1. **The unused code:** done, #142.
 2. **The git dir,** one pull request: §4.1 with a test that compares it with git on every layout, then storage, then the old files, all with the key as it is derived today. Parts of it alone would leave checkouts with two identities.
 3. **The key rule** of §5.1 and §5.2, and the notices. It must not ship before step 2: while each worktree still derives its own key, every new worktree of a project whose address gets a hash would split off from it.
 4. **Docs with each:** the README's hub layout, "When Director refuses a checkout" and upgrade section, `SECURITY.md` (which promises writes only in the hub and `.director/`), the risk table in architecture 11, and an ADR for §2.

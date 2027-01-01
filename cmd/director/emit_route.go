@@ -29,11 +29,11 @@ func invalidWorkstreamFlagMessage(name string) string {
 
 // invalidDefaultMessage is the exit-1 refusal when the event (or marker) would
 // carry this checkout's default workstream id and that id is not a valid name,
-// which only a hand-edited .director/workstream-id can cause. emit has a way
+// which only a hand-edited file can cause. emit has a way
 // out (--workstream); resolve and promote write a marker on the default and
 // have none, so their text only says to fix the file.
 func invalidDefaultMessage(verb, d string) string {
-	base := fmt.Sprintf("this checkout's default workstream id %q (from .director/workstream-id) is not a valid workstream name (%s); ", d, workstreamNameRule)
+	base := fmt.Sprintf("this checkout's default workstream id %q (from director/workstream-id in its git dir) is not a valid workstream name (%s); ", d, workstreamNameRule)
 	if verb == "emit" {
 		return base + "pass --workstream <name>, or fix that file"
 	}

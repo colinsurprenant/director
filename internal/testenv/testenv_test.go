@@ -60,7 +60,7 @@ var notCleared = map[string]string{
 // (os.Environ, os.ExpandEnv): the guard cannot say which variables such a use
 // reads.
 var wholeEnvUses = map[string]string{
-	"internal/identity/git.go": "passes the inherited environment on to the git it runs, adding LC_ALL=C, and names no variable itself; the variables git reads (GIT_DIR and the like) are not in Clear's list, because Director does not read them: testenv.Isolate removes every GIT_ variable from the test process instead (gitenv.go)",
+	"internal/identity/git.go": "passes the inherited environment on to the git it runs, without the variables that point git at another repository; the variables git reads (GIT_DIR and the like) are not in Clear's list, because Director does not read them: testenv.Isolate removes every GIT_ variable from the test process instead (gitenv.go)",
 }
 
 func TestClearUnsetsExactlyThePinnedList(t *testing.T) {

@@ -26,7 +26,7 @@ func TestOpenItemsWorkstreamTargetsSibling(t *testing.T) {
 
 	// Emit the sibling's open-item from its own linked WORKTREE — the shape that
 	// produces a true sibling. Same-directory branch switching would not: the
-	// workstream id is persisted per worktree toplevel (.director/workstream-id),
+	// workstream id is persisted per worktree (director/workstream-id in its git dir),
 	// so a branch switch in one dir keeps one workstream identity.
 	wtDir := filepath.Join(t.TempDir(), "repo-feature")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "feature", wtDir)

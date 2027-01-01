@@ -73,6 +73,7 @@ func runAdopt(args []string) int {
 		fmt.Fprintf(os.Stderr, "adopt: %s\n", render.NoControl(err.Error()))
 		return 1
 	}
+	noteUnsaved(res.Workstream)
 	fmt.Printf("adopted %s\n", render.NoControl(res.Workstream.ID))
 	if res.CharterScaffolded {
 		fmt.Printf("  CHARTER scaffolded at %s — fill in goal / non-goals / risk-line, or run /director:adopt in a session to draft it from the repo's docs\n", render.NoControl(res.CharterPath))

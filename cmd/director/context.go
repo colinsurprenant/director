@@ -35,5 +35,15 @@ func resolveContext() (hub string, ws identity.Workstream, err error) {
 	if err != nil {
 		return "", identity.Workstream{}, err
 	}
+	noteUnsaved(ws)
 	return hub, ws, nil
+}
+
+// noteUnsaved says on stderr that a checkout's identity could not be saved, as in a
+// sandbox that makes .git read-only. Its key then follows the remote and its workstream
+// the branch, which would otherwise look like state that went missing.
+func noteUnsaved(ws identity.Workstream) {
+	if ws.Unsaved {
+		fmt.Fprintln(os.Stderr, "director: this checkout's identity is not saved, because its git dir cannot be written; the next command derives it again")
+	}
 }
