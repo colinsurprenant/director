@@ -1265,3 +1265,67 @@ func TestAntigravityHubAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityLeadingBOM(t *testing.T) {
+	hooksPath, _, hooksDir := setupAntigravity(t)
+	hooksPath = filepath.Join(filepath.Dir(hooksPath), "director", "hooks.json")
+	if err := InstallAntigravity(hooksPath); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(filepath.Dir(hooksPath), "plugin.json")
+	off, on := false, true
+	if err := writeAntigravityHooks(hooksPath, hooksDir, &off); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAntigravityManifest(manifest, &on); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{hooksPath, manifest} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, path, "\ufeff"+string(data))
+	}
+	config := filepath.Join(t.TempDir(), "config.json")
+	const configData = "\ufeff" + `{"plugins":{"director":{"enabled":true}}}`
+	writeFile(t, config, configData)
+	p := InspectAntigravity(hooksPath, hooksDir)
+	if p.HooksErr != nil || p.ManifestErr != nil || p.HooksRefusal != "" || p.ManifestRefusal != "" || !p.Wired || !p.ManifestOurs || len(p.Unwired) != 0 {
+		t.Errorf("BOM-prefixed managed plugin not recognized: %+v", p)
+	}
+	warnings := AntigravitySwitchWarnings(hooksPath, config)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `"enabled": false`) {
+		t.Errorf("warnings = %q, want only hooks disabled (config enables plugin)", warnings)
+	}
+	if err := InstallAntigravity(hooksPath); err != nil {
+		t.Fatalf("reinstall: %v", err)
+	}
+	if got := decodeJSONFile(t, hooksPath).(map[string]any)["director"].(map[string]any)["enabled"]; got != false {
+		t.Errorf("reinstall changed the hook switch: %v", got)
+	}
+	if got := decodeJSONFile(t, manifest).(map[string]any)["disabled"]; got != true {
+		t.Errorf("reinstall changed the plugin switch: %v", got)
+	}
+	if data, err := os.ReadFile(config); err != nil || string(data) != configData {
+		t.Errorf("config was changed: %q, %v", data, err)
+	}
+}
+
+func TestAntigravityLeadingBOMDoesNotProveOwnership(t *testing.T) {
+	hooksPath, folder, _ := setupAntigravity(t)
+	putFiles(t, folder, map[string]string{
+		"hooks.json":  "\ufeff" + `{"another-plugin":{}}`,
+		"plugin.json": "\ufeff" + `{"name":"another-plugin"}`,
+	})
+	before := pluginTree(t, folder)
+	if err := InstallAntigravity(hooksPath); err == nil {
+		t.Fatal("install accepted a foreign BOM-prefixed plugin")
+	}
+	if err := UninstallAntigravity(hooksPath); err == nil {
+		t.Fatal("uninstall accepted a foreign BOM-prefixed plugin")
+	}
+	if after := pluginTree(t, folder); !reflect.DeepEqual(before, after) {
+		t.Errorf("a refused operation changed the foreign plugin: %v", after)
+	}
+}

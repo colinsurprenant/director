@@ -66,6 +66,10 @@ func runAdopt(args []string) int {
 
 	res, err := adopt.Adopt(hub, absDir)
 	if err != nil {
+		if errors.Is(err, identity.ErrUnreadableGitRepo) {
+			fmt.Fprintf(os.Stderr, "adopt: git cannot read the repository at %s despite a .git marker in this directory or an ancestor\nCheck that git's repository files are accessible; for a linked worktree in Antigravity's sandbox, see the read_file rule for the main repository's .git in docs/getting-started.md.\n", render.NoControl(absDir))
+			return 1
+		}
 		if errors.Is(err, identity.ErrNotGitRepo) {
 			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", render.NoControl(absDir))
 			return 1

@@ -102,3 +102,46 @@ func TestRunAdoptRegistersOnly(t *testing.T) {
 		t.Fatalf("adopt on non-git dir exit = %d, want 1", code)
 	}
 }
+
+func TestRunAdoptUnreadableRepository(t *testing.T) {
+	hub := t.TempDir()
+	t.Setenv("DIRECTOR_HUB", hub)
+	repo := t.TempDir()
+	// A linked worktree whose Git directory is not visible. A missing target
+	// reproduces the sandbox error even when tests run as root.
+	marker := filepath.Join(repo, ".git")
+	if err := os.WriteFile(marker, []byte("gitdir: "+filepath.Join(t.TempDir(), "missing")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(repo, "sub")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := t.TempDir()
+	// With just HEAD visible, Git's discovery reports "not a git repository".
+	if err := os.Mkdir(filepath.Join(unreadable, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unreadable, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{repo, subdir, unreadable, t.TempDir()} {
+		t.Run(dir, func(t *testing.T) {
+			code := 0
+			_, stderr := captureStreams(t, func() { code = runAdopt([]string{dir}) })
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if dir == repo || dir == subdir || dir == unreadable {
+				if strings.Contains(stderr, "run 'git init'") || !strings.Contains(stderr, "cannot read the repository") || !strings.Contains(stderr, "read_file") {
+					t.Errorf("wrong remedy for unreadable checkout: %s", stderr)
+				}
+			} else if !strings.Contains(stderr, "run 'git init'") {
+				t.Errorf("missing remedy for non-repo: %s", stderr)
+			}
+		})
+	}
+	if entries, err := os.ReadDir(hub); err != nil || len(entries) != 0 {
+		t.Errorf("adopt registered a refused checkout: %v, %v", entries, err)
+	}
+}

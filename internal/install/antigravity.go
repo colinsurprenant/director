@@ -371,7 +371,7 @@ func (p *AntigravityPlugin) inspectHooks(path, hooksDir string) {
 	var tree any
 	var root map[string]json.RawMessage
 	if err == nil {
-		err = json.Unmarshal(data, &tree)
+		err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &tree)
 	}
 	if err == nil {
 		p.Wired = antigravityHoldsCommand(tree, hooksDir)
@@ -604,10 +604,11 @@ func antigravityEventRuns(raw json.RawMessage, grouped bool, command string) boo
 }
 
 // jsonObject decodes data as a JSON object. A bare null is none, although
-// json.Unmarshal takes it for an empty one.
+// json.Unmarshal takes it for an empty one. agy accepts a leading UTF-8 byte
+// order mark, which encoding/json does not.
 func jsonObject(data []byte) (map[string]json.RawMessage, error) {
 	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &root); err != nil {
 		return nil, err
 	}
 	if root == nil {
@@ -1004,8 +1005,7 @@ func AntigravityHubAccess(settingsPath, hub string) (allowed bool, denies []stri
 	if err != nil || !present {
 		return false, nil, err
 	}
-	// agy takes a byte order mark there, and encoding/json does not.
-	root, err := jsonObject(bytes.TrimPrefix(data, []byte("\ufeff")))
+	root, err := jsonObject(data)
 	if err != nil {
 		return false, nil, err
 	}
