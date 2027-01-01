@@ -84,7 +84,7 @@ Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, Gi
 - A SessionStart hook **injects** the CHARTER + digest into every new session as ground truth, so a cold re-entry into a parked repo starts from your handoff instead of from git archaeology.
 - The log is **model-agnostic**: the next session can be you tomorrow, you after a compaction, or a stronger model you escalate a stuck problem to, with the tried-and-failed hypotheses traveling along. Escalate with context, not with amnesia.
 
-When several things are in flight, `director brief` with no `--project` is the whole board: every project's outlook, where each workstream stands (its live resume positions), the open loops carried forward (an `escalate` one is what is waiting on *you*), and the active decisions. *One human, many workstreams: which are parked between blocks, and the one loop blocked on a human call.*
+Back on a project after some days, `director brief` is the way in: what waits on *you* (an open loop marked `escalate`), where each workstream stands and what comes next, the other open loops, and the newest decisions. When several projects are in flight, `director brief --all-projects` is the board to choose from: each project's goal, its live resume points and what waits on you, in a few lines. *One human, many workstreams: which are parked between blocks, and the one loop blocked on a human call.*
 
 Memory tools answer *"what does the agent know?"* Director answers *"what is the state of the work?"*: what was decided and why, which loops were deliberately deferred, and what still needs *you*. Facts accumulate; loops open and close, and nothing in a memory store ever *closes*. That lifecycle is the difference, and so is the delivery: pushed at session start, not recalled by similarity. Run both: they don't overlap.
 
@@ -312,7 +312,7 @@ From v1.24.0 there is nothing to prepare. The log format does not change, and th
 2. **Run `director install` again with every target you wired.** The hooks now skip relative and empty `PATH` entries, so a repository cannot supply its own `./director`. That fix lives in the installed shims and in the OpenCode plugin, so it takes effect only then.
 3. **Restart or `/clear` running sessions.** They hold the old protocol text. Restart OpenCode itself, and on OpenCode 2 its background server: it loads the plugin when it starts, so until then it can keep running the old one.
 4. **Update anything of yours that replaces a decision through `--refs`.** `director emit --type decision --supersedes <ulid,...>` is now the way to replace one. A decision's `--refs` are links: one that names a decision, or an id the log does not hold, is refused with exit 2 and nothing is written. Decisions that a link retired in the past stay retired: emit them again if they still hold. The reasons are in [ADR 0006](docs/adr/0006-a-decision-is-superseded-explicitly.md).
-5. **Replace `director status` with `director brief`** in your own scripts and notes, and drop `director register`, `heartbeat` and `done`, which already did nothing. All four are now unknown commands (exit 2). A close-out command installed before v1.24.0 still calls `director status` and `director done`: step 2 replaces it.
+5. **Replace `director status` with `director brief`** (after v1.28: `director brief --all-projects`, a short board of every project) in your own scripts and notes, and drop `director register`, `heartbeat` and `done`, which already did nothing. All four are now unknown commands (exit 2). A close-out command installed before v1.24.0 still calls `director status` and `director done`: step 2 replaces it.
 
 **To go back to v1.24.0,** return any checkout a harness loads the skill or the commands from, then reinstall that binary and run its `director install` with the same targets. The texts have to go back too: those of v1.25.0 teach `director search` and `--supersedes`, which v1.24.0 refuses.
 
@@ -392,7 +392,8 @@ write path (model-emitted):
 
 projections:
   render      deterministic machine digest (+ --json, --verify, manifest)
-  brief       human re-orientation view (the bigger picture)
+  brief       human re-orientation view (the bigger picture) of this project
+              (--project names another; --all-projects: a short board of every one)
   open-items  a workstream's unresolved open-items (ULID + body), for /complete
               (default: current workstream; --workstream <id> targets a sibling;
               --all: every open item in the project; --closeout <ws>: <ws>'s
@@ -477,7 +478,7 @@ Validation is `resolve`-parity: every target must be a decision the CLI surfaced
 | Command | Audience | What it is |
 |---|---|---|
 | `render [--project <key>] [--verify] [--json]` | machines / hooks | the deterministic digest a session-start injects; `--json` returns the same live projection as versioned JSON with complete event bodies; `--verify` re-folds and asserts the selected output is byte-identical, exiting non-zero on drift. Also writes a manifest under `health/`. |
-| `brief [--project <key>]` | human | the on-demand bigger-picture re-orientation view (outlook from CHARTER, the resume point(s) per workstream, open/escalate items, active decisions), for one project or for all of them. It also names the resume points that have not moved for 30 days or more while the project kept working. |
+| `brief [--project <key> \| --all-projects]` | human | the on-demand bigger-picture re-orientation view of this checkout's project, or of the one `--project` names: the counts, the CHARTER, what needs you, each resume point in full, every other open item, and the ten newest decisions, with the command that lists them all when there are more. Each entry's line carries its ULID, for `show`. It also names the resume points that have not moved for 30 days or more while the project kept working. `--all-projects` prints a short board instead: each project's counts, goal, resume points and what needs you. |
 
 A `--project` key that no project has, a typo for example, is refused with exit 1 by `render`, `brief`, `search` and `show`, and nothing is written for it. A project that is there and holds nothing yet prints as an empty one. Where the file system ignores letter case, as macOS does by default, a key in another case still finds the project.
 
@@ -508,7 +509,7 @@ There are exactly four model-emitted semantic kinds. Pick by what the fact *is*:
 | `handoff` | a positional snapshot: current task · next action · hypotheses · dead ends (tried X, failed: Y) | active → superseded (a later handoff naming it in `--refs`: exactly the positions named, same workstream) or concluded (a note's `--conclude`, via `/director:complete`); either way it leaves the digest, stays in the log. Schema-1 events written by older binaries keep their legacy sweep rules for schema-1 positions only |
 | `note` | context to be read on demand: a finished task's outcome (a review verdict, an investigation result), evidence behind a decision | none; no digest shows it, `show` and `search` do |
 
-- **There is no `blocker` kind.** "Stuck, needs a human" is an `open-item` with `--risk escalate`, exactly the open-set that counts as a need-you in every session's banner and stays in `brief`'s carried-forward list until resolved.
+- **There is no `blocker` kind.** "Stuck, needs a human" is an `open-item` with `--risk escalate`, exactly the open-set that counts as a need-you in every session's banner and stays under `needs you` in `brief` until resolved.
 - **There is no message kind.** What another session must see is an `open-item` in that session's project (an emit lands in the log of the repo it is run from), and what waits for the human is an `open-item` with `--risk escalate`. Resolving it with a reason is the answer back. A `note` or a handoff body is for what may be read on demand: no digest shows a note, and a handoff shows only its start.
 - **Nothing is marked done.** "What's done" belongs in a `handoff` body when the work resumes, or in the task-outcome `note` when it doesn't.
 

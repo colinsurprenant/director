@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,31 +151,33 @@ func TestBriefFleetBrokenHubErrors(t *testing.T) {
 	}
 }
 
-// TestBriefDates locks the staleness signal on the brief's two ground-truth
-// sections, mirroring the digest's date tags: where-we-are and carried-forward
-// lines carry the event's stamped emission date (never the clock — the brief's
-// byte-identical determinism must hold), a ts-less event renders untagged, and
-// the date sits before the escalate marker exactly as in the digest.
+// TestBriefDates locks the staleness signal of the brief's entries: each carries the
+// event's stamped emission date after its id (never the clock: the brief's
+// byte-identical determinism must hold), a ts-less event renders untagged, and the
+// date sits before the escalate marker exactly as in the digest.
 func TestBriefDates(t *testing.T) {
 	hub := t.TempDir()
+	escalated, undated, position, decided := mint(t), mint(t), mint(t), mint(t)
 	seedProject(t, hub, "widget", []event.Event{
-		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
-		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
-		{ID: mint(t), SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "dated position", TS: "2026-07-15T01:02:03Z"},
+		{ID: escalated, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "dated escalation", TS: "2026-07-08T09:00:00Z"},
+		{ID: undated, SchemaVersion: event.SchemaV1, Type: event.KindOpenItem, Workstream: "ws1", Status: event.StatusOpen, Body: "undated loop"},
+		{ID: position, SchemaVersion: event.SchemaV1, Type: event.KindHandoff, Workstream: "ws1", Body: "dated position", TS: "2026-07-15T01:02:03Z"},
+		{ID: decided, SchemaVersion: event.SchemaV1, Type: event.KindDecision, Workstream: "ws1", Area: "api", Body: "dated decision", TS: "2026-07-16T01:02:03Z"},
 	})
 
 	out, err := BriefProject(hub, "widget")
 	if err != nil {
 		t.Fatalf("BriefProject: %v", err)
 	}
-	if !strings.Contains(out, "- (2026-07-15) [ws1] dated position") {
-		t.Errorf("where-we-are line missing its date tag:\n%s", out)
-	}
-	if !strings.Contains(out, "- (2026-07-08) [risk:escalate] dated escalation") {
-		t.Errorf("carried-forward line must render date-then-risk-then-body:\n%s", out)
-	}
-	if !strings.Contains(out, "- undated loop") || strings.Contains(out, ") undated loop") {
-		t.Errorf("ts-less open-item must render without a date tag:\n%s", out)
+	for _, want := range []string{
+		"- " + position + " (2026-07-15) [ws1] dated position\n",
+		"- " + escalated + " (2026-07-08) [risk:escalate] dated escalation\n",
+		"- " + decided + " (2026-07-16) [api] dated decision\n",
+		"- " + undated + " undated loop\n", // no ts, no tag
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("brief lacks %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -219,6 +222,194 @@ func TestBriefParallelPositions(t *testing.T) {
 	}
 	if strings.Contains(out, "position both sessions read") {
 		t.Errorf("the superseded position must leave the brief:\n%s", out)
+	}
+}
+
+// briefLog is a project with something in every section, and more decisions than the
+// brief lists. Its bodies are long enough for every cap to show. It returns the ids
+// by name.
+func briefLog(t *testing.T, hub, repoKey string) (ids map[string]string, decisions []string) {
+	t.Helper()
+	ids = map[string]string{}
+	long := strings.Repeat("0123456789", 60)
+	var events []event.Event
+	add := func(name string, ev event.Event) {
+		ev.ID, ev.SchemaVersion, ev.Workstream, ev.TS = mint(t), event.SchemaV2, "main", "2026-12-01T00:00:00Z"
+		ids[name] = ev.ID
+		events = append(events, ev)
+	}
+	for i := 1; i <= 12; i++ {
+		add("", event.Event{Type: event.KindDecision, Area: "api", Body: fmt.Sprintf("decision %02d %s", i, long)})
+		decisions = append(decisions, ids[""])
+	}
+	add("first", event.Event{Type: event.KindOpenItem, Status: event.StatusOpen, Body: "first loop " + long})
+	add("need", event.Event{Type: event.KindOpenItem, Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "your call " + long})
+	add("last", event.Event{Type: event.KindOpenItem, Status: event.StatusOpen, Risk: event.RiskLow, Body: "last loop"})
+	add("position", event.Event{Type: event.KindHandoff, Body: "done " + long + "\nnext: the end of it"})
+	seedProject(t, hub, repoKey, events)
+	return ids, decisions
+}
+
+// TestBriefProjectLayout pins the whole brief of one project: the counts, the charter
+// whole, what needs the human before anything else, each position whole (its next step
+// stands at the end), every other open item, and the newest decisions first with the
+// command that lists them all.
+func TestBriefProjectLayout(t *testing.T) {
+	hub := t.TempDir()
+	ids, decisions := briefLog(t, hub, "widget")
+	writeCharter(t, hub, "widget", "# Widget\n\n- **Goal:** ship it.\n- **Risk line:** none.\n")
+	out, err := BriefProject(hub, "widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("0123456789", 60)
+	cut := func(s string, n int) string { return s[:n] + "…" }
+	const day = " (2026-12-01) "
+	var b strings.Builder
+	b.WriteString("# project: widget\n1 resume point(s) · 3 open item(s), 1 need(s) you · 12 decision(s)\n" +
+		"\n## outlook\n# Widget\n\n- **Goal:** ship it.\n- **Risk line:** none.\n" +
+		"\n## needs you\n- " + ids["need"] + day + "[risk:escalate] " + cut("your call "+long, 300) + "\n" +
+		"\n## where we are\n- " + ids["position"] + day + "[main] done " + long + " next: the end of it\n" +
+		"\n## carried forward\n- " + ids["first"] + day + cut("first loop "+long, 160) + "\n- " + ids["last"] + day + "last loop\n" +
+		"\n## decisions\n")
+	for i := 12; i > 2; i-- {
+		b.WriteString("- " + decisions[i-1] + day + "[api] " + cut(fmt.Sprintf("decision %02d %s", i, long), 160) + "\n")
+	}
+	b.WriteString("(2 older: `director search --project widget --kind decision --live --limit 12` lists all 12, newest first)\n" +
+		"\n`director show --project widget <ulid>` prints one in full.\n")
+	if out != b.String() {
+		t.Errorf("brief:\n%s\nwant:\n%s", out, b.String())
+	}
+}
+
+// TestGoalOf: the board reads a goal from a "Goal:" line only, marks one that goes on
+// below it as cut, and takes no other text of the CHARTER for it.
+func TestGoalOf(t *testing.T) {
+	for name, tt := range map[string]struct{ charter, want string }{
+		"the adopt stub's shape":     {"# CHARTER: w\n\n- **Goal:** ship it.\n- **Non-goals:** none.\n", "ship it."},
+		"colon outside the bold":     {"Some prose.\n\n+ **Goal**: ship it\n", "ship it"},
+		"plain, before other lines":  {"Goal: ship it\nNon-goals: selling it\nRisk line: none\n", "ship it"},
+		"bold in the text":           {"- **Goal:** ship it **on time**\n", "ship it on time"},
+		"wrapped":                    {"- **Goal:** ship the API\n  behind a flag,\n  by spring.\n- **Non-goals:** none\n", "ship the API…"},
+		"with sub-bullets":           {"- **Goal:** ship it\n  - fast\n  1. cheap\n", "ship it…"},
+		"left empty":                 {"- **Goal:**\n- **Non-goals:** selling it\n", ""},
+		"left empty, with a space":   {"- **Goal:** \n- **Non-goals:** selling it\n", ""},
+		"left empty, field indented": {"- **Goal:**\n  **Non-goals:** selling it\n", ""},
+		"a heading indented below":   {"Goal: ship it\n  ## Non-goals\n", "ship it…"},
+		"only a no-break space":      {"- **Goal:** \u00a0\n  - **Non-goals:** selling it\n", ""},
+		"a blank line of them":       {"Goal: ship it\n  \u00a0\n", "ship it"},
+		"left empty, plain":          {"Goal:\nNon-goals: selling it\n", ""},
+		"only non-goals":             {"- **Non-goals:** selling it\n", ""},
+		"under a heading":            {"## Goal\n\nship it\n", ""},
+		"prose":                      {"A tool with one goal: to ship.\n", ""},
+	} {
+		if got := goalOf(tt.charter); got != tt.want {
+			t.Errorf("%s: goalOf(%q) = %q, want %q", name, tt.charter, got, tt.want)
+		}
+	}
+}
+
+// TestBriefSaysWhenTheLogIsNewer: the digest's line about events this build may not
+// fold right stands under the counts, which are no longer exact then.
+func TestBriefSaysWhenTheLogIsNewer(t *testing.T) {
+	hub := t.TempDir()
+	seedRawLog(t, hub, "newer", []event.Event{{ID: mint(t), SchemaVersion: 3, Type: event.KindDecision, Workstream: "w", Body: "from a newer director"}})
+	seedProject(t, hub, "plain", []event.Event{handoffEvent(mint(t), "w", "a position")})
+	const line = "decision(s)\n⚠ 1 event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n"
+	one, err := BriefProject(hub, "newer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for view, out := range map[string]string{"brief": one, "board": all} {
+		if strings.Count(out, line) != 1 || strings.Count(out, "newer director (schema") != 1 {
+			t.Errorf("%s: want the line once, under the counts of the project it is about:\n%s", view, out)
+		}
+	}
+}
+
+// TestBriefListsEveryOpenItemOnce: however long the list, no open item is left out and
+// none is printed twice: those that need the human stand in their own section only.
+func TestBriefListsEveryOpenItemOnce(t *testing.T) {
+	hub := t.TempDir()
+	var events []event.Event
+	for i := 0; i < 120; i++ {
+		ev := event.Event{ID: mint(t), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Workstream: "w", Status: event.StatusOpen, Body: "a loop"}
+		if i%3 == 0 {
+			ev.Risk = event.RiskEscalate
+		}
+		events = append(events, ev)
+	}
+	seedProject(t, hub, "widget", events)
+	out, err := BriefProject(hub, "widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	needs, rest := strings.Index(out, "\n## needs you\n"), strings.Index(out, "\n## carried forward\n")
+	for _, ev := range events {
+		at := strings.Index(out, ev.ID)
+		if strings.Count(out, ev.ID) != 1 || (at > needs && at < rest) != (ev.Risk == event.RiskEscalate) {
+			t.Errorf("open item %s (risk %q) printed %d time(s), at %d; needs you starts at %d, carried forward at %d", ev.ID, ev.Risk, strings.Count(out, ev.ID), at, needs, rest)
+		}
+	}
+}
+
+// TestBriefEmptySections: a section with nothing in it says so, and the line under
+// carried forward does not say that nothing is open when something needs the human.
+func TestBriefEmptySections(t *testing.T) {
+	hub := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(hub, "projects", "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := BriefProject(hub, "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# project: empty\n0 resume point(s) · 0 open item(s), 0 need(s) you · 0 decision(s)\n" +
+		"\n## outlook\n(no charter yet — run `director adopt` to add one)\n\n## needs you\n(nothing)\n\n## where we are\n(no handoffs yet)\n" +
+		"\n## carried forward\n(none open)\n\n## decisions\n(none)\n"; out != want {
+		t.Errorf("empty brief:\n%s\nwant:\n%s", out, want)
+	}
+
+	seedProject(t, hub, "asked", []event.Event{{ID: mint(t), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Workstream: "w", Status: event.StatusOpen, Risk: event.RiskEscalate, Body: "your call"}})
+	if out, err = BriefProject(hub, "asked"); err != nil || !strings.Contains(out, "\n## carried forward\n(nothing else open)\n") {
+		t.Errorf("err %v, brief:\n%s", err, out)
+	}
+}
+
+// TestBriefFleetIsAShortBoard pins the all-projects brief: per project the counts, the
+// goal, the positions and what needs the human, each on one short line, and nothing of
+// the other open items or the decisions but their number.
+func TestBriefFleetIsAShortBoard(t *testing.T) {
+	hub := t.TempDir()
+	ids, _ := briefLog(t, hub, "widget")
+	ids["second"] = mint(t)
+	seedProject(t, hub, "widget", []event.Event{{ID: ids["second"], SchemaVersion: event.SchemaV2, Type: event.KindHandoff, Workstream: "main", Body: "a parallel position"}})
+	writeCharter(t, hub, "widget", "# Widget\n\n- **Goal:** ship "+strings.Repeat("g", 300)+"\n- **Risk line:** none.\n")
+	writeCharter(t, hub, "prose", "# Prose\n\nA charter with no goal line.\nMore of it.\n")
+	if err := os.MkdirAll(filepath.Join(hub, "projects", "bare"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("0123456789", 60)
+	const none = "0 resume point(s) · 0 open item(s), 0 need(s) you · 0 decision(s)\n"
+	want := "# director brief — all projects\n" +
+		"\n# project: bare\n" + none + "(no charter yet — run `director adopt` to add one)\n" +
+		"\n# project: prose\n" + none + "(no `Goal:` line in the charter)\n" +
+		"\n# project: widget\n2 resume point(s) · 3 open item(s), 1 need(s) you · 12 decision(s)\n" +
+		"goal: ship " + strings.Repeat("g", 235) + "…\n" +
+		"- " + ids["position"] + " (2026-12-01) [main] " + ("done " + long)[:240] + "…\n" +
+		"- " + ids["second"] + " [main] a parallel position\n(2 parallel positions on this workstream)\n" +
+		"- " + ids["need"] + " (2026-12-01) [risk:escalate] " + ("your call " + long)[:160] + "…\n" +
+		"\n`director brief --project <repo-key>` prints one project, `director show --project <repo-key> <ulid>` one entry in full.\n"
+	if out != want {
+		t.Errorf("board:\n%s\nwant:\n%s", out, want)
 	}
 }
 
@@ -420,8 +611,8 @@ func TestBriefFleetIncludesSymlinkedProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BriefFleet: %v", err)
 	}
-	// With its outlook: a link that could not be read gets a heading too.
-	if !strings.Contains(out, "# project: linked\n\n## outlook\n") {
+	// With its counts: a link that could not be read gets a heading too.
+	if !strings.Contains(out, "# project: linked\n2 resume point(s)") {
 		t.Errorf("all-projects brief leaves out the symlinked project:\n%s", out)
 	}
 	if !strings.Contains(out, "project: alpha") {
@@ -464,7 +655,7 @@ func TestBriefFleetNamesUnreadableProjectLinks(t *testing.T) {
 	for _, want := range []string{
 		"# project: gone\n\n(cannot read this project: link to " + filepath.Join(hub, "nowhere") + ": " + reason("gone") + ")\n",
 		"# project: loop\n\n(cannot read this project: link to " + filepath.Join(projects, "loop") + ": " + reason("loop") + ")\n",
-		"# project: zulu\n\n## outlook\n",
+		"# project: zulu\n2 resume point(s)",
 	} {
 		i := strings.Index(out, want)
 		if i <= at {
@@ -492,7 +683,7 @@ func TestBriefFleetFollowsWindowsJunction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BriefFleet: %v", err)
 	}
-	if !strings.Contains(out, "# project: linked\n\n## outlook\n") {
+	if !strings.Contains(out, "# project: linked\n2 resume point(s)") {
 		t.Errorf("all-projects brief leaves out the project behind a junction:\n%s", out)
 	}
 }
@@ -507,7 +698,7 @@ func TestBriefNeutralizesNamesAndCharters(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Skipf("this filesystem refuses such a name: %v", err)
 	}
-	charter := "# Goal\r\n\tship\x1b]0;title\x07 it\u009b31m\n\n- one\n"
+	charter := "- **Goal:** ship\x1b]0;title\x07 it\u009b31m\r\n\tnow\n\n- one\n"
 	if err := os.WriteFile(filepath.Join(dir, "CHARTER.md"), []byte(charter), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -515,9 +706,22 @@ func TestBriefNeutralizesNamesAndCharters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "# project: evil ## decisions [31m\n\n## outlook\n# Goal\n\tship ]0;title  it 31m\n\n- one\n"
+	want := "# project: evil ## decisions [31m\n0 resume point(s) · 0 open item(s), 0 need(s) you · 0 decision(s)\ngoal: ship ]0;title  it 31m…\n"
 	if !strings.Contains(out, want) {
-		t.Errorf("brief =\n%q\nwant it to hold\n%q", out, want)
+		t.Errorf("board =\n%q\nwant it to hold\n%q", out, want)
+	}
+	seedRawLog(t, hub, name, []event.Event{handoffEvent(mint(t), "w", "a position")})
+	if out, err = BriefProject(hub, name); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# project: evil ## decisions [31m\n",
+		"\n## outlook\n- **Goal:** ship ]0;title  it 31m\n\tnow\n\n- one\n",
+		"\n`director show --project evil ## decisions [31m <ulid>` prints one in full.\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("brief =\n%q\nwant it to hold\n%q", out, want)
+		}
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "log.ndjson"), []byte("not json\n"), 0o644); err != nil {

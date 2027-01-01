@@ -30,8 +30,8 @@ var charters = map[string]*string{
 func ptr(s string) *string { return &s }
 
 // TestOutlookLinesAgreeWithTheRealBrief: the brief of a project with no log is a
-// fixed frame of twelve lines around the outlook block, so the block's length is
-// the brief's line count minus twelve; the helper's count must equal it.
+// fixed frame of sixteen lines around the outlook block, so the block's length is
+// the brief's line count minus sixteen; the helper's count must equal it.
 func TestOutlookLinesAgreeWithTheRealBrief(t *testing.T) {
 	for name, content := range charters {
 		t.Run(name, func(t *testing.T) {
@@ -49,7 +49,7 @@ func TestOutlookLinesAgreeWithTheRealBrief(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := strings.Count(brief, "\n") - 12
+			want := strings.Count(brief, "\n") - 16
 			if got := outlookLines(filepath.Join(dir, "CHARTER.md")); got != want {
 				t.Errorf("outlookLines = %d, the real brief's outlook block has %d lines:\n%s", got, want, brief)
 			}

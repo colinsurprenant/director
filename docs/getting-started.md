@@ -143,10 +143,10 @@ With a binary you built from a clone, away from a release tag or with local chan
 warning that its compatibility is unverified and ends with "Director works, with caveats". That is expected: such
 a build carries no release version.
 
-`director brief` confirms the read side:
+`director brief --all-projects` confirms the read side:
 
 ```bash
-director brief
+director brief --all-projects
 # (no projects yet)            ← expected before you adopt anything / open a session
 ```
 
@@ -492,20 +492,24 @@ before the first turn included).
 
 ## 4. Read the brief
 
-One read view tells you where everything stands. Run it anytime, from anywhere:
+One read view tells you where a project stands:
 
 ```bash
-director brief                       # every project: the bigger picture
-director brief --project <repo-key>  # one project
+director brief                       # the project you are in
+director brief --project <repo-key>  # another one, from anywhere
+director brief --all-projects        # a short board of every project, to choose what to pick up
 ```
 
-`brief` composes the outlook (from each CHARTER), the resume point(s) per workstream, the carried-forward
-open items, and the active decisions: the moving narrative between the stable CHARTER and the per-session
-handoff. It's fully deterministic: you read the same picture a fresh session reads. When a resume point has not
-moved for 30 days or more while the project kept working, a line says so, and asks you to close it if it is finished.
+`brief` composes the outlook (the CHARTER), what needs you, the resume point(s) per workstream, the other
+carried-forward open items, and the newest decisions: the moving narrative between the stable CHARTER and the
+per-session handoff. It's fully deterministic: you read the same picture a fresh session reads. Each entry's line
+carries its ULID, and `director show <ulid>` prints it whole. Resume points are printed in full, and no open item is
+ever left out. When a resume point has not moved for 30 days or more while the project kept working, a line says so,
+and asks you to close it if it is finished.
 
 ```text
 # project: github.com-acme-acme-api
+1 resume point(s) · 2 open item(s), 1 need(s) you · 1 decision(s)
 
 ## outlook
 # CHARTER: acme-api
@@ -514,21 +518,25 @@ moved for 30 days or more while the project kept working, a line says so, and as
 - **Non-goals:** No offset fallback; no response-shape changes beyond the added cursor field.
 - **Risk line:** Never run the backfill against production without a verified dry-run first.
 
+## needs you
+- 01K9T4B2XG3M8Q0V5R7N1C6DWE (2026-11-28) [risk:escalate] timezone edge case before the backfill merges
+
 ## where we are
-- (2026-11-28) [acme-api-main-7c21e9d4] cursor rework done · next: the backfill script · watch the p99
+- 01K9T4C7HJ2P9S4W6Y8A0E3FZK (2026-11-28) [acme-api-main-7c21e9d4] cursor rework done · next: the backfill script · watch the p99
 
 ## carried forward
-- (2026-11-28) [risk:escalate] timezone edge case before the backfill merges
-- (2026-11-28) drop the legacy /v1/list alias once dashboards migrate
+- 01K9T4BKQ5N7R1T3V9X2Z4B6DG (2026-11-28) drop the legacy /v1/list alias once dashboards migrate
 
 ## decisions
-- cursor pagination, not offset; offsets break under deletes
+- 01K9T4A8M0C2E4G6J8K1N3P5RT (2026-11-28) [api] cursor pagination, not offset; offsets break under deletes
+
+`director show --project github.com-acme-acme-api <ulid>` prints one in full.
 ```
 
-What is waiting on *you* is an open item with `--risk escalate` (`[risk:escalate]` above); it also counts as a need-you in the banner every new session opens with. When one is yours to decide, make the call in the session, then close the loop:
+What is waiting on *you* is an open item with `--risk escalate`; it also counts as a need-you in the banner every new session opens with. When one is yours to decide, make the call in the session, then close the loop:
 
 ```bash
-director show <ulid>                    # read it in full first: digest lines are capped headlines
+director show <ulid>                    # read it in full first: brief and digest lines are capped headlines
 director resolve <ulid> "done in #41"   # the ULID from emit/render/open-items/show, and how it ended
 ```
 

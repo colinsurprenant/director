@@ -117,15 +117,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# director render — %s\n", repoKey)
-	// A log written by a newer director folds by the nearest rules this build
-	// knows, so the view may be missing a rule only that binary has. That holds
-	// for a line that still parses; one that does not fails the read before it
-	// gets here (docs/architecture/08-crosscutting-concepts.md, "Additive-only
-	// schema"). Said right under the heading, and only when there is something
-	// to say: a log with no such event gets no such line.
-	if proj.NewerSchema > 0 {
-		fmt.Fprintf(&b, "⚠ %d event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n", proj.NewerSchema)
-	}
+	b.WriteString(newerSchemaLine(proj))
 
 	b.WriteString("\n## open-items\n")
 	if len(proj.OpenItems) == 0 {
@@ -154,7 +146,7 @@ func digest(proj Projection, repoKey string, keepDecisions, openRunes int) strin
 			// repeated [ws] lines otherwise read as a duplicate render rather
 			// than as parallel positions, each live until something names it.
 			// The marker only reports the state; it prescribes nothing. Same
-			// wording as the brief's marker (see writeProjectBrief) — one state,
+			// wording as the brief's marker (see writePositions) — one state,
 			// one sentence, whichever surface the reader is on.
 			if len(stack) > 1 {
 				fmt.Fprintf(&b, "  (%d parallel positions on this workstream)\n", len(stack))
@@ -302,8 +294,21 @@ func sortedKeys(m map[string][]event.Event) []string {
 	return keys
 }
 
-// dateTag renders an entry's emission date — "(2026-07-07) " — onto the two
-// ground-truth sections (open-items, handoffs) so a reading session can weigh
+// newerSchemaLine is the warning that stands right under a view's heading when the log
+// holds events from a newer director, and "" when it holds none. Such a log folds by
+// the nearest rules this build knows, so the view may be missing a rule only that
+// binary has. That holds for a line that still parses; one that does not fails the read
+// before it gets here (docs/architecture/08-crosscutting-concepts.md, "Additive-only
+// schema").
+func newerSchemaLine(proj Projection) string {
+	if proj.NewerSchema == 0 {
+		return ""
+	}
+	return fmt.Sprintf("⚠ %d event(s) from a newer director (schema ≥3): this view is approximate; upgrade director.\n", proj.NewerSchema)
+}
+
+// dateTag renders an entry's emission date — "(2026-07-07) " — onto the digest's two
+// ground-truth sections (open-items, handoffs) and every entry of the brief, so a reading session can weigh
 // staleness instead of taking every entry as equally current: stale state
 // re-entering as apparent ground truth is the poisoning failure mode the LIE
 // TEST guards against. The date is the event's own stamped ts, never the
@@ -363,7 +368,8 @@ func oneLine(s string) string {
 //     DigestCollapsedShort), taken only when the payload is still over the
 //     injection budget after the older decisions collapse. Open-items are
 //     never DROPPED on any rung: the headline shortens and the full text
-//     stays one `director show` away
+//     stays one `director show` away. The brief borrows the decision and
+//     open-item caps (brief.go), so a change here changes it too
 //   - the handoff is the resume point; cutting it defeats its purpose — and
 //     that holds for EVERY line of a multi-position stack, since each is a
 //     live position the resuming session may be continuing. No rung touches

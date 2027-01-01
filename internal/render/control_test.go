@@ -152,6 +152,34 @@ func TestBriefRendersAStoredForgedWorkstreamOnOneLine(t *testing.T) {
 	}
 }
 
+// TestBriefRendersAStoredForgedIDOnOneLine: every entry's line in both briefs leads with
+// an id, and reads do not validate one.
+func TestBriefRendersAStoredForgedIDOnOneLine(t *testing.T) {
+	hub := t.TempDir()
+	forged := func(n string) string { return n + " " + forgedTag }
+	storeRaw(t, hub, "widget",
+		event.Event{ID: forged("1"), SchemaVersion: event.SchemaV2, Type: event.KindHandoff, Workstream: "w", Body: "position"},
+		event.Event{ID: forged("2"), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusOpen, Risk: event.RiskEscalate, Workstream: "w", Body: "your call"},
+		event.Event{ID: forged("3"), SchemaVersion: event.SchemaV2, Type: event.KindOpenItem, Status: event.StatusOpen, Workstream: "w", Body: "item"},
+		event.Event{ID: forged("4"), SchemaVersion: event.SchemaV2, Type: event.KindDecision, Workstream: "w", Body: "decision"},
+	)
+	one, err := BriefProject(hub, "widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := BriefFleet(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoForgedLine(t, one)
+	assertNoForgedLine(t, all)
+	for _, want := range []string{"1 " + flatTag + " [w] position", "2 " + flatTag + " [risk:escalate] your call", "3 " + flatTag + " item", "4 " + flatTag + " decision"} {
+		if !strings.Contains(one, "\n- "+want+"\n") {
+			t.Errorf("brief missing the line %q:\n%s", want, one)
+		}
+	}
+}
+
 // TestOpenItemListingsRenderAStoredForgedWorkstreamOnOneLine: the listing of every
 // open item and the close-out view, whose related section names former
 // workstreams, print a stored workstream on one line.

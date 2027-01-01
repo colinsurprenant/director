@@ -107,13 +107,16 @@ func runRender(args []string) int {
 	return 0
 }
 
-// runBrief prints the human re-orientation view (§16). With --project it renders
-// that project; without it, every project. Deterministic — --synthesize (model
-// prose) is deferred (§11).
+// runBrief prints the human re-orientation view (§16) of one project: this
+// checkout's, or the one --project names. --all-projects prints a short board of every
+// project instead, and like --project needs no repository. Deterministic —
+// --synthesize (model prose) is deferred (§11).
 func runBrief(args []string) int {
 	fs := flag.NewFlagSet("brief", flag.ContinueOnError)
 	var project string
-	fs.StringVar(&project, "project", "", "repo-key to brief (default: every project)")
+	var all bool
+	fs.StringVar(&project, "project", "", "repo-key to brief (default: this checkout's project)")
+	fs.BoolVar(&all, "all-projects", false, "a short view of every project: goal, resume points, what needs you, and counts")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -126,30 +129,34 @@ func runBrief(args []string) int {
 		return 2
 	}
 	// Go's flag package stops at the first positional, so `brief my-repo-key` or
-	// `brief x --project k` would print the whole-hub brief and exit 0.
+	// `brief x --project k` would print this checkout's brief and exit 0.
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: director brief [--project <repo-key>]")
+		fmt.Fprintln(os.Stderr, "usage: director brief [--project <repo-key> | --all-projects]")
+		return 2
+	}
+	if project != "" && flagPassed(fs, "all-projects") { // given at all, as in open-items
+		fmt.Fprintln(os.Stderr, "brief: --project and --all-projects cannot be combined")
 		return 2
 	}
 
-	// Not projectTarget for both: without --project, brief covers the whole hub and
-	// needs no repo.
-	var hub, out string
-	var err error
-	if project != "" {
-		hub, project, err = projectTarget(project)
-	} else {
-		hub, err = hubRoot()
+	hub, err := hubRoot()
+	if err == nil && !all {
+		named := project != ""
+		_, project, err = projectTarget(project)
+		if err != nil && !named { // no repository here, or one identity refuses
+			err = fmt.Errorf("%w\n--project <repo-key> names a project, --all-projects prints a short view of every one", err)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
 		return 1
 	}
 
-	if project != "" {
-		out, err = render.BriefProject(hub, project)
-	} else {
+	var out string
+	if all {
 		out, err = render.BriefFleet(hub)
+	} else {
+		out, err = render.BriefProject(hub, project)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "brief: %s\n", render.NoControl(err.Error()))
@@ -280,7 +287,7 @@ func projectTarget(project string) (hub, repoKey string, err error) {
 
 // checkProjectFlag validates --project when it was given. An empty value (an unset
 // shell variable) is refused rather than read as no flag at all: that would answer
-// for this checkout, or for every project, as if it were the one asked about.
+// for this checkout as if it were the one asked about.
 func checkProjectFlag(fs *flag.FlagSet, project string) error {
 	if !flagPassed(fs, "project") {
 		return nil
