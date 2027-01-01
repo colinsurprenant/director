@@ -1132,3 +1132,133 @@ func TestInstallCopilotAcceptsItsOwnRoot(t *testing.T) {
 		t.Errorf("uninstall left the file behind (err=%v)", err)
 	}
 }
+
+// A user's edit around Director's command still runs the shim, but Director
+// cannot replace or remove that whole command without losing the edit.
+func TestCopilotWrappedCommandIsLiveButNotOwned(t *testing.T) {
+	cases := map[string]func(string) string{
+		"trailing command":      func(command string) string { return command + " && notify" },
+		"leading command":       func(command string) string { return "notify && " + command },
+		"additional assignment": func(command string) string { return "CUSTOM=1 " + command },
+		"untagged trailing command": func(command string) string {
+			return strings.TrimPrefix(command, copilotAgentMarker+" ") + " && notify"
+		},
+		"chain with shim basename": func(command string) string {
+			return command + "; /elsewhere/stop.sh"
+		},
+		"one shell word is not guaranteed by the basename": func(command string) string {
+			return command + ";/elsewhere/stop.sh"
+		},
+	}
+	for name, wrap := range cases {
+		t.Run(name, func(t *testing.T) {
+			hooksPath, hooksDir, skillsDir := setupCopilot(t, "")
+			if err := InstallCopilot(hooksPath); err != nil {
+				t.Fatal(err)
+			}
+			file := loadCopilotFile(t, hooksPath)
+			stop := file.Hooks["Stop"][0]
+			stop.Bash = wrap(stop.Bash)
+			// No other hook can make the presence probe succeed.
+			file.Hooks = map[string][]copilotHookEntry{"Stop": {stop}}
+			edited, err := json.MarshalIndent(file, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hooksPath, edited, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if !CopilotHooksFilePresent(hooksPath) {
+				t.Error("wrapped Director command must still read as live")
+			}
+			if got := CopilotForeignEvents(hooksPath); len(got) != 1 || got[0] != "Stop" {
+				t.Errorf("foreign events = %v, want [Stop]", got)
+			}
+			wantUntagged := name == "untagged trailing command"
+			gotUntagged := len(CopilotUntaggedEvents(hooksPath)) == 1
+			if gotUntagged != wantUntagged {
+				t.Errorf("untagged events = %v, want Stop present = %v", CopilotUntaggedEvents(hooksPath), wantUntagged)
+			}
+			for _, event := range CopilotMissingEvents(hooksPath) {
+				if event == "Stop" {
+					t.Error("live wrapped command was reported missing")
+				}
+			}
+			for _, op := range []struct {
+				name string
+				run  func(string) error
+			}{{"install", InstallCopilot}, {"uninstall", UninstallCopilot}} {
+				if err := op.run(hooksPath); err == nil {
+					t.Errorf("%s accepted a user's wrapped command", op.name)
+				}
+				after, err := os.ReadFile(hooksPath)
+				if err != nil || string(after) != string(edited) {
+					t.Errorf("%s changed the edited file: %v", op.name, err)
+					// Restore the fixture so the next operation still tests the edit.
+					if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(hooksPath, edited, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			codexHooks := os.Getenv(codexHooksPathEnv)
+			if err := InstallCodex(codexHooks); err != nil {
+				t.Fatal(err)
+			}
+			if err := UninstallCodex(codexHooks); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{
+				filepath.Join(hooksDir, "stop.sh"),
+				filepath.Join(skillsDir, "director-complete", "SKILL.md"),
+			} {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("uninstall reclaimed live shared artifact %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCopilotReinstallRecognizesPreviousHooksDir(t *testing.T) {
+	hooksPath, _, _ := setupCopilot(t, "")
+	if err := InstallCopilot(hooksPath); err != nil {
+		t.Fatal(err)
+	}
+	newHooksDir := filepath.Join(t.TempDir(), "new-hooks")
+	t.Setenv(hooksDirEnv, newHooksDir)
+	if err := InstallCopilot(hooksPath); err != nil {
+		t.Fatalf("reinstall after moving shims: %v", err)
+	}
+	if got := loadCopilotFile(t, hooksPath).Hooks["Stop"][0].Bash; got != copilotCommandFor(newHooksDir, "stop.sh") {
+		t.Errorf("reinstall left old path: %q", got)
+	}
+}
+
+func TestCopilotWholeCommandOwnership(t *testing.T) {
+	old := filepath.Join(t.TempDir(), "old", "stop.sh")
+	current := filepath.Join(t.TempDir(), "new", "stop.sh")
+	commands := []string{current}
+	for _, command := range []string{
+		current,
+		copilotAgentMarker + " " + current,
+		copilotAgentMarker + " " + old,
+	} {
+		if !copilotOwnedCommand(command, commands) {
+			t.Errorf("a command Director writes was refused: %q", command)
+		}
+	}
+	for _, command := range []string{
+		copilotAgentMarker + " " + filepath.Join(filepath.Dir(old), "notify.sh"),
+		copilotAgentMarker + " value=" + old,
+		copilotAgentMarker + " " + old + "&&" + current,
+		"echo " + current,
+		copilotAgentMarker + " " + old + " " + current,
+	} {
+		if copilotOwnedCommand(command, commands) {
+			t.Errorf("a command Director does not write was accepted: %q", command)
+		}
+	}
+}
