@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -31,12 +32,12 @@ var owned = ownedByUser
 // Only the name .git counts. git itself takes any folder that looks like a git
 // directory for a repository, so a repository can commit one as plain files and have
 // git read the config in it. What a repository cannot ship is a .git: git tracks no
-// path with that name in it. The environment plays no part either, so an exported
-// GIT_DIR cannot point a lookup elsewhere.
+// path with that name in it. An exported GIT_DIR plays no part either, so it cannot point a
+// lookup elsewhere.
 //
 // A .git that is neither a file nor a folder with a HEAD is passed over, as git does. Like
-// git, the walk ends where the filesystem does, and a folder inside a git dir is in no
-// checkout.
+// git, the walk ends where the filesystem does and below a ceiling the user has set, and a
+// folder inside a git dir is in no checkout.
 func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -74,11 +75,39 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 		}
 		parent := filepath.Dir(at)
 		up, err := os.Stat(parent)
-		if parent == at || err != nil || !sameFilesystem(here, up) {
+		if parent == at || err != nil || !sameFilesystem(here, up) || slices.Contains(ceilings(), parent) {
 			return "", nil, fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 		}
 		at, here, below = parent, up, here
 	}
+}
+
+// ceilings returns the folders a walk may not go up into: git's own setting, for people
+// whose home folder is a repository, or who have network drives above their projects. It
+// says nothing about the folder a walk starts in. As git reads it, a link counts as the
+// folder it leads to, except after an empty entry, which says that there are none to
+// resolve.
+func ceilings() []string {
+	var dirs []string
+	resolve := true
+	for _, dir := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
+		if dir == "" {
+			resolve = false
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if resolve {
+			real, err := realPath(dir)
+			if err != nil {
+				continue
+			}
+			dir = real
+		}
+		dirs = append(dirs, filepath.Clean(dir))
+	}
+	return dirs
 }
 
 // sameFilesystem is a variable because a test cannot mount one.

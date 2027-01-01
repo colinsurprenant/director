@@ -59,7 +59,7 @@ The files keep their format and limits: one line, 4 KiB at most, a regular file 
 
 Resolve the links in `dir`, which has to exist, from the root down, and walk up from there. A walk over the path as it was typed is wrong: after a link, `..` leads elsewhere than the text says, and two links that a repository ships can lead it to a neighbour. (`filepath.EvalSymlinks` does this, and fails below a Windows junction, so there Director resolves the path itself.) Every folder below is a real path for the same reason: git writes `../.git/modules/sub` and `../..` into its files.
 
-The walk ends at the edge of the filesystem, as git's does, and a folder inside a git dir is in no checkout. At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
+The walk ends at the edge of the filesystem, as git's does, and a folder inside a git dir is in no checkout. It does not go up into a folder listed in `GIT_CEILING_DIRECTORIES`, git's own setting for a home folder that is a repository or for slow drives, with git's rules for links and empty entries (the maintainer allowed this one variable on 2027-01-01). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
 
 - a folder that holds a `HEAD` is the git dir;
 - a regular file of at most 4 KiB is a pointer: `gitdir: ` and a path, relative to the file's folder unless absolute. Any other content is an error;
@@ -250,7 +250,7 @@ Reading the address from `.git/config` directly was tried: a prototype agreed wi
 - **A planted `.director/`** that git does not show as tracked, there before Director has saved an identity: left by `git apply` or an archive without `.git`, or under a name only the filesystem takes for `.director`. Its key makes the checkout stop, or join the project whose key v1.28.1 gave for the checkout's own address. So it takes a planted file and an address made for it together: `acme-foo/bar` with a planted key joins `acme/foo-bar`, with a notice. Its id can put events under a wrong name, in the right project.
 - **A pull request that ships `.director/repo-key`,** checked out before the new version first sees the checkout. git replaces the user's ignored file with the shipped one and removes it on the way back (R), so an old path key is lost, as today. The first notice then tells the user that the hub holds a project under it.
 - **A `.git` that another account can write to.** git trusts the config in it, so that account can already have git run a command as the user.
-- **`GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`.** git lets the user say where a search for a repository ends. Director does not read them, by its own rule for git's variables (`internal/testenv`), so a folder below such a limit belongs to the checkout around it, and a checkout that spans filesystems is not found from the inner one.
+- **`GIT_DISCOVERY_ACROSS_FILESYSTEM`.** With it git goes on past the edge of a filesystem, and Director does not. Director reads none of git's variables (`internal/testenv`), with one exception, §4.1.
 
 Closed compared with v1.28.1, for checkouts first seen by the new version and without a planted `.director/`: `acme-foo/bar` against any project of `acme/foo-bar`; malformed addresses. And for all of them: a planted key of a project the address has nothing to do with; an exported `GIT_DIR` or `GIT_WORK_TREE`.
 

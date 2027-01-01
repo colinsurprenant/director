@@ -44,6 +44,8 @@ var notCleared = map[string]string{
 	"HOME":         "os.UserHomeDir reads it on Unix, and every default path under it (~/.claude, ~/.agents, ~/.config/opencode, ~/.director) is resolved from it; a TestMain calls Isolate, which points it at a temporary directory, and the tests that reach a default set it themselves (isolateDoctorHome) or the path override; git, which the tests run, reads its global configuration from it, so a test that commits sets a local identity",
 	"USERPROFILE":  "os.UserHomeDir reads it on Windows, where Isolate sets it beside HOME and the tests that reach a default path set it beside HOME (isolateDoctorHome); the same reasons as HOME",
 
+	"GIT_CEILING_DIRECTORIES": "the walk to the checkout ends where the user told git to end its own (internal/identity/checkout.go); Isolate removes it with the other GIT_ variables, and the test that needs it sets it",
+
 	// Names that exec.LookPath and os.Getwd read implicitly (the scan counts both).
 	"PWD":                                "os.Getwd (resolveContext in cmd/director/context.go, doctorInputsFromEnv in doctorcmd.go) returns it on Unix only when it is an absolute name of the current directory, so a stale or hostile value changes at most how the directory is spelled, never which directory; the tests that change directory use t.Chdir, which sets it to match",
 	"PATHEXT":                            "exec.LookPath reads it on Windows to decide which extensions make a bare command name executable (doctor's binary lookups); it is the machine's own setting, an empty value means Go's built-in list, and no code or test of ours branches on its value",
@@ -131,9 +133,11 @@ func TestEveryVariableTheCodeReadsIsAccountedFor(t *testing.T) {
 	}
 	// The variables git reads are not in the list above and not in the table below:
 	// Isolate removes every GIT_ variable (gitenv.go), which is only right while
-	// Director's own code reads none of them.
+	// Director's own code reads none of them. The one exception has its reason in
+	// notCleared, and is read only to end a search, so a test that lost it would
+	// search further and not elsewhere.
 	for name, where := range read {
-		if isGitVar(name) {
+		if isGitVar(name) && name != "GIT_CEILING_DIRECTORIES" {
 			t.Errorf("%s (read in %s) is in the GIT_ namespace, which testenv.Isolate removes from every test: read it under another name, or narrow ClearGit", name, where)
 		}
 	}

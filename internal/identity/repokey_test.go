@@ -161,13 +161,25 @@ func TestRepoKeyDeriveOnce(t *testing.T) {
 }
 
 // TestRepoKeyGitFailureSurfaces exercises the injectable seam: a git failure
-// must propagate as an error, never a silent empty key.
+// must propagate as an error, never a silent empty key. It fails the first call of a
+// lookup, and then each one the key is derived from.
 func TestRepoKeyGitFailureSurfaces(t *testing.T) {
-	fail := func(dir string, args ...string) (string, error) {
-		return "", fmt.Errorf("boom")
-	}
-	if _, err := repoKey(t.TempDir(), fail); err == nil {
-		t.Fatal("expected error when git fails, got nil")
+	for _, failing := range []string{"rev-parse", "remote", "config"} {
+		asked := false
+		git := func(dir string, args ...string) (string, error) {
+			if args[0] == failing {
+				asked = true
+				return "", fmt.Errorf("boom")
+			}
+			return runGit(dir, args...)
+		}
+		key, err := repoKey(newRepo(t), git)
+		if !asked {
+			t.Errorf("git %s was never called, so this tests nothing", failing)
+		}
+		if err == nil || !strings.Contains(err.Error(), "boom") || key != "" {
+			t.Errorf("git %s failed: key %q, error %v; want that error and no key", failing, key, err)
+		}
 	}
 }
 

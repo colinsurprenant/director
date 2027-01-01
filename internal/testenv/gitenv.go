@@ -21,8 +21,8 @@ import (
 //
 // These are variables git reads, not variables Director's code reads, so they are
 // not in the list Clear unsets and the drift guard in testenv_test.go does not
-// scan for them (it fails if Director's code ever starts to read one, because
-// ClearGit would then remove it). The rule is the prefix rather than a list that
+// scan for them (it fails if Director's code starts to read one, because
+// ClearGit would then remove it; GIT_CEILING_DIRECTORIES is the one exception). The rule is the prefix rather than a list that
 // would drift behind git's own: hack/canary/lib.sh's canary_without_git_env
 // removes every GIT_ variable for the same reason.
 const gitPrefix = "GIT_"

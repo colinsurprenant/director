@@ -1040,3 +1040,54 @@ func TestAnotherCaseIsAnotherFile(t *testing.T) {
 		t.Errorf("%+v, %v; want the user's own key %s", ws, err, key)
 	}
 }
+
+// TestCeilingsAsGitReadsThem compares the walk with git for each way to write the setting.
+func TestCeilingsAsGitReadsThem(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	gitInit(t, home, map[string]string{"origin": "https://github.com/acme/dotfiles.git"})
+	deep := filepath.Join(home, "scratch", "x")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.ListSeparator)
+	cases := map[string][2]string{ // where a session starts, the setting
+		"unset":                              {deep, ""},
+		"the repository":                     {deep, home},
+		"the repository, with a slash":       {deep, home + string(filepath.Separator)},
+		"a folder in between":                {deep, filepath.Join(home, "scratch")},
+		"a folder above the repository":      {deep, root},
+		"the folder itself":                  {home, home},
+		"the folder itself, one below":       {filepath.Join(home, "scratch"), filepath.Join(home, "scratch")},
+		"the second of two":                  {deep, filepath.Join(root, "nowhere") + sep + home},
+		"a real path after an empty entry":   {deep, sep + home},
+		"a slash and an empty entry":         {deep, sep + home + string(filepath.Separator)},
+		"a relative one":                     {deep, filepath.Join("..", "..")},
+		"a folder whose name starts as such": {deep, home + "x"},
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(home, link); err == nil {
+		cases["a link to the repository"] = [2]string{deep, link}
+		cases["a link after an empty entry"] = [2]string{deep, sep + link}
+		cases["the repository, reached through a link"] = [2]string{filepath.Join(link, "scratch", "x"), home}
+	}
+	ended := 0
+	for name, c := range cases {
+		t.Setenv("GIT_CEILING_DIRECTORIES", c[1])
+		t.Chdir(c[0]) // where a relative entry would count from
+		_, gitErr := runGit(c[0], "rev-parse", "--show-toplevel")
+		_, _, err := findRoot(c[0])
+		if (gitErr == nil) != (err == nil) || err != nil && !errors.Is(err, ErrNotGitRepo) {
+			t.Errorf("%s: Director says %v, git says %v", name, err, gitErr)
+		}
+		if err != nil {
+			ended++
+		}
+	}
+	if ended < 4 || ended == len(cases) {
+		t.Errorf("%d of %d searches ended at a ceiling, so this tests little", ended, len(cases))
+	}
+}
