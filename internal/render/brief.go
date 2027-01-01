@@ -220,15 +220,9 @@ func listProjects(hub string) ([]projectEntry, error) {
 	dir := filepath.Join(hub, "projects")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		// Not-exist on the ReadDir error is only a precondition, and the Lstat
-		// re-check is what decides: on Windows, ReadDir on a path that exists as
-		// a regular file also classifies as not-exist, which would silently read
-		// a broken hub as an empty one — and Lstat (not Stat) keeps a dangling
-		// symlink classified as broken. Same rationale as fleet.dirTrulyAbsent.
-		if os.IsNotExist(err) {
-			if _, statErr := os.Lstat(dir); os.IsNotExist(statErr) {
-				return nil, nil
-			}
+		// By the store's own rule, so a broken hub never reads as an empty one.
+		if event.PathTrulyAbsent(dir, err) {
+			return nil, nil
 		}
 		return nil, fmt.Errorf("read projects dir: %w", err)
 	}

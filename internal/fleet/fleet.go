@@ -218,24 +218,6 @@ func readRow(path string) (Row, error) {
 	return row, nil
 }
 
-// dirTrulyAbsent reports whether a failed ReadDir(dir) means dir does not
-// exist at all — the only case a caller may treat the failure as an empty
-// result. Classifying readErr with os.IsNotExist alone is not portable: on
-// Windows, ReadDir on a path that exists as a regular FILE also classifies as
-// not-exist (ERROR_PATH_NOT_FOUND), which would silently read a broken surface
-// as an empty one (§9: silence reads as healthy); unix returns ENOTDIR there
-// and fails loud. So a not-exist readErr is only a precondition (anything else
-// is a real failure regardless of what a re-check would say), and the Lstat
-// re-check makes both platforms agree — Lstat, not Stat, so a dangling symlink
-// at dir counts as a broken surface, not an absent one.
-func dirTrulyAbsent(dir string, readErr error) bool {
-	if !os.IsNotExist(readErr) {
-		return false
-	}
-	_, err := os.Lstat(dir)
-	return os.IsNotExist(err)
-}
-
 // slug collapses s into one filesystem-safe path segment, keeping [A-Za-z0-9._]
 // and replacing every other run (including '-', so the "--" row separator stays
 // unambiguous) with a single '_'.

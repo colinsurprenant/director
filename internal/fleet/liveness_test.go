@@ -97,3 +97,17 @@ func TestLiveSessionsFleetPathAsFileErrors(t *testing.T) {
 		t.Fatal("LiveSessions on a fleet path that is a regular file must error, not read as empty")
 	}
 }
+
+// TestLiveSessionsBrokenAncestorErrors: a broken component above fleet/ is a broken
+// surface too. A dangling hub link makes every path below it read as not-exist, on
+// every platform.
+func TestLiveSessionsBrokenAncestorErrors(t *testing.T) {
+	root := t.TempDir()
+	hub := filepath.Join(root, "hub")
+	if err := os.Symlink(filepath.Join(root, "gone"), hub); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := LiveSessions(hub, "any", fixedTime, idleTTL); err == nil {
+		t.Fatal("LiveSessions under a dangling hub link must error, not read as empty")
+	}
+}

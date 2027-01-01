@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/colinsurprenant/director/internal/event"
 )
 
 // IdleAfter is how long a session counts as live after its last heartbeat. The
@@ -29,7 +31,7 @@ func LiveSessions(hub, workstream string, now time.Time, within time.Duration) (
 	dir := filepath.Join(hub, fleetDir)
 	files, err := os.ReadDir(dir)
 	if err != nil {
-		if dirTrulyAbsent(dir, err) {
+		if event.PathTrulyAbsent(dir, err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("fleet: read fleet dir: %w", err)
