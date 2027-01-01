@@ -19,12 +19,12 @@ import (
 // to the list over time. GIT_CONFIG_PARAMETERS, which `git -c` exports to the
 // commands and hooks it starts, is not on that list and is in the namespace too.
 //
-// These are variables git reads, not variables Director's code reads, so they are
-// not in the list Clear unsets and the drift guard in testenv_test.go does not
-// scan for them (it fails if Director's code starts to read one, because
-// ClearGit would then remove it; GIT_CEILING_DIRECTORIES is the one exception). The rule is the prefix rather than a list that
-// would drift behind git's own: hack/canary/lib.sh's canary_without_git_env
-// removes every GIT_ variable for the same reason.
+// Director's own code reads one of them, GIT_CEILING_DIRECTORIES, and git the rest.
+// So they are not in the list Clear unsets, and the drift guard in testenv_test.go
+// fails if Director's code starts to read another, because ClearGit would then
+// remove it. The rule is the prefix rather than a list that would drift behind git's
+// own: hack/canary/lib.sh's canary_without_git_env removes every GIT_ variable for
+// the same reason.
 const gitPrefix = "GIT_"
 
 // isGitVar reports whether name is one of git's own environment variables. The

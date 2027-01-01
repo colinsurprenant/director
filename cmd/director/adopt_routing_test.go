@@ -97,6 +97,21 @@ func TestRunAdoptRegistersOnly(t *testing.T) {
 		t.Fatalf("adopt <dir> extra exit = %d, want 2", code)
 	}
 
+	// .. after a link leads out of the folder the link leads to, not out of the link's.
+	outer := filepath.Join(t.TempDir(), "outer")
+	gitInitRepo(t, outer)
+	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "sub"), filepath.Join(outer, "link")); err == nil {
+		if code := runAdopt([]string{outer + "/link/.."}); code != 0 {
+			t.Fatalf("adopt link/.. exit = %d, want 0", code)
+		}
+		if projects, err := os.ReadDir(filepath.Join(hub, "projects")); err != nil || len(projects) != 1 {
+			t.Fatalf("adopt link/.. registered another project: %v, %v", projects, err)
+		}
+	}
+
 	// Non-git dir: the remedy branch exits 1 (and registers nothing new).
 	if code := runAdopt([]string{t.TempDir()}); code != 1 {
 		t.Fatalf("adopt on non-git dir exit = %d, want 1", code)

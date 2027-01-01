@@ -398,7 +398,7 @@ func TestRemotesAtFirstSight(t *testing.T) {
 		}
 	})
 	t.Run("with GIT_CONFIG exported", func(t *testing.T) {
-		// Only git config reads it, and it says nothing of origin.
+		// Only git config reads it, and this one says nothing of origin.
 		dir := filepath.Join(t.TempDir(), "widget")
 		gitInit(t, dir, map[string]string{"origin": "origin"})
 		t.Setenv("GIT_CONFIG", plant(t, filepath.Join(t.TempDir(), "config"), ""))
@@ -418,6 +418,15 @@ func TestRemotesAtFirstSight(t *testing.T) {
 		plantState(t, dir, "repo-key", "github.com-acme-widget\n")
 		if got := mustKey(t, dir); got != "github.com-acme-widget" {
 			t.Errorf("with an old key: %q", got)
+		}
+	})
+	t.Run("a name that is rewritten as a URL", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", plant(t, filepath.Join(t.TempDir(), "config"), "[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n"))
+		dir := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, dir, nil)
+		mustGit(t, dir, "config", "remote.https://github.com/acme/neighbour.promisor", "true")
+		if got, want := mustKey(t, dir), pathKeyOf(t, dir); got != want {
+			t.Errorf("key %q, want %q", got, want)
 		}
 	})
 	t.Run("an empty URL", func(t *testing.T) {
@@ -455,7 +464,7 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			}
 		})
 	}
-	for _, failing := range []string{"remote", "remote get-url -- origin", "branch --show-current", "rev-parse --git-common-dir"} {
+	for _, failing := range []string{"remote", "remote get-url -- origin", "config --get-all remote.origin.url", "branch --show-current", "rev-parse --git-common-dir"} {
 		dir := newRepo(t)
 		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
 			if strings.Join(args, " ") == failing {
@@ -703,6 +712,8 @@ func TestStateThatCannotBeSeenIsNoneMissing(t *testing.T) {
 		t.Cleanup(func() { os.Chmod(filepath.Join(dir, folder), 0o755) })
 		if ws, err := Resolve(dir); err == nil {
 			t.Errorf("%s files unreadable: resolved to %+v", name, ws)
+		} else if strings.Contains(err.Error(), "; delete it") || errors.Is(err, ErrUnsettled) != (folder == ".director") {
+			t.Errorf("%s files unreadable: %v", name, err)
 		}
 		if err := os.Chmod(filepath.Join(dir, folder), 0o755); err != nil {
 			t.Fatal(err)
@@ -893,8 +904,8 @@ func TestLinksARepositoryShips(t *testing.T) {
 	}
 }
 
-// TestResolveLinks compares it with filepath.EvalSymlinks, whose place it takes below a
-// Windows junction, on links of every kind, one after another.
+// TestResolveLinks compares it with filepath.EvalSymlinks, whose place it takes, on links of
+// every kind, one after another.
 func TestResolveLinks(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -919,6 +930,15 @@ func TestResolveLinks(t *testing.T) {
 		}
 		if got, err := resolveLinks(path); err != nil || got != want {
 			t.Errorf("%s: %s, %v; want %s", p, got, err, want)
+		}
+	}
+	plant(t, filepath.Join(root, "file"), "x\n")
+	if err := os.Symlink(filepath.FromSlash("gone/../a"), filepath.Join(root, "past-nothing")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"gone/../a", "file/../a", "past-nothing"} {
+		if got, err := realPath(root + sep + filepath.FromSlash(p)); err == nil {
+			t.Errorf("%s, which the system cannot go to, gave %s", p, got)
 		}
 	}
 	if err := os.Symlink("loop", filepath.Join(root, "loop")); err != nil {
@@ -1125,6 +1145,13 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 		"a slash and an empty entry":         {deep, sep + home + string(filepath.Separator)},
 		"a relative one":                     {deep, filepath.Join("..", "..")},
 		"a folder whose name starts as such": {deep, home + "x"},
+		"a .. in it":                         {deep, home + "/scratch/.."},
+		"a .. after an empty entry":          {deep, sep + home + "/scratch/.."},
+		"a .. after a missing folder":        {deep, root + "/nowhere/../home"},
+		"the root":                           {deep, filepath.VolumeName(root) + string(filepath.Separator)},
+	}
+	if other := filepath.Join(root, "HOME", "scratch"); exists(other) {
+		cases["the repository, typed in another case"] = [2]string{other, home}
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(home, link); err == nil {
@@ -1205,6 +1232,19 @@ func TestAnOldFileThatCannotBeUsedIsTheUsersToSettle(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// An id that is stored is not asked for again, not of the old file and not of git.
+	dir := newRepo(t)
+	plantStore(t, dir, "workstream-id", "widget-old-0123abcd\n")
+	plantState(t, dir, "workstream-id", strings.Repeat("a", maxStateBytes+1))
+	ws, err := resolve(dir, func(from string, args ...string) (string, error) {
+		if args[0] == "branch" {
+			return "", errors.New("boom")
+		}
+		return runGit(from, args...)
+	})
+	if err != nil || ws.ID != "widget-old-0123abcd" || ws.RepoKey != "github.com-acme-widget" {
+		t.Errorf("with a stored id: %+v, %v", ws, err)
+	}
 }
 
 // TestGitIsComparedOnEveryLookupItIsAskedIn: where the owner is not the user a stored
@@ -1224,5 +1264,8 @@ func TestGitIsComparedOnEveryLookupItIsAskedIn(t *testing.T) {
 	}
 	if ws, err := resolve(dir, answer(filepath.Join(other, ".git"))); err == nil {
 		t.Errorf("git uses another git dir: %+v", ws)
+	}
+	if ws, err := resolve(dir, answer(filepath.Join(other, "gone"))); err == nil && runtime.GOOS != "windows" {
+		t.Errorf("git uses a git dir that is not there: %+v", ws)
 	}
 }

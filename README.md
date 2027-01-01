@@ -232,14 +232,21 @@ A new worktree now always belongs to the project of its repository. Before, one 
 
 **Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has saved an identity of its own for every checkout of a repository (a `director/workstream-id` in the git dir of each), they have no use but the way back. Where it says that the identity is not saved, or that it needs you, it still reads the old ones. `~/.director` is not one of them: it is your hub.
 
-**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It does nothing where there is a key already, or where `.director` is a link:
+**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It leaves a file alone that is there already:
 
 ```bash
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-[ -L .director ] || [ -L .director/repo-key ] || [ -e .director/repo-key ] || [ -L .director/workstream-id ] || { mkdir -p .director &&
-  cp "$(git rev-parse --git-common-dir)/director/repo-key" .director/ &&
-  cp "$(git rev-parse --git-dir)/director/workstream-id" .director/; }
+if [ -L .director ] || [ -L .director/repo-key ] || [ -L .director/workstream-id ]; then
+  echo "nothing copied: .director, or a file in it, is a link"
+else
+  shared="$(git rev-parse --git-common-dir)" && own="$(git rev-parse --git-dir)" && mkdir -p .director &&
+    { [ -s .director/repo-key ] || cp "$shared/director/repo-key" .director/; } &&
+    { [ -s .director/workstream-id ] || cp "$own/director/workstream-id" .director/; } &&
+    echo "ready for v1.28.1" || echo "not ready: this checkout could get another identity in v1.28.1"
+fi
 ```
+
+Where it finds a link, look at it first: v1.28.1 uses a `.director` that is a link, and refuses a file in it that is one.
 
 v1.28.1 does nothing in a checkout whose repository ships a `.director/`, whatever is in it.
 
@@ -595,9 +602,7 @@ Up to v1.28.1 both files were in `.director/` at the top of the checkout. Direct
 
 Director does nothing in a checkout where it cannot tell which project it belongs to, or whether it is yours. The commands exit with a message. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
 
-**The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too.
-
-Before you delete something in a `.director`, here or in the steps further down, look whether that `.director` is a link (`ls -ld .director`). If it is, delete the link and nothing behind it: those files belong to another checkout. The choice is yours:
+**The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too. The choice is yours. Where a step here or further down deletes a file in a `.director`, look first whether that `.director` is a link (`ls -ld .director`). What is behind a link belongs to another checkout, so delete the link in place of the file.
 
 - **You do not know the file, or someone else wrote the code:** delete `.director/repo-key` and `.director/workstream-id`, both, or the link. Director then uses the repository's own key and a name of its own.
 - **The key in the file is the one you want:** look for it in `projects/` in your hub to be sure, then run this at the top of the checkout the message names, which can be the repository's main one. Every worktree of the repository follows it from then on.
@@ -609,15 +614,20 @@ Before you delete something in a `.director`, here or in the steps further down,
 
 - **Two worktrees disagree:** run the same in the one whose key you want to keep, and delete `.director/repo-key`, or the link, in the other.
 
+**The message names a file in `.director/` that Director cannot use:** a link, a file over 4 KiB, or one that cannot be read. If it is good and only cannot be read, make it readable. Otherwise:
+
+- **`workstream-id`:** delete that file and keep the `repo-key` beside it. The checkout stays in its project, under a new name.
+- **`repo-key`:** if you know the key, write it into `director/repo-key` in the shared git dir (`git rev-parse --git-common-dir`). Then delete the old file. Without a key there, Director works one out.
+
 **The message says that git does not take a folder for the root of a checkout.** `core.worktree` or `core.bare` in its config says otherwise, or its `.git` is damaged. Director works again when git does there.
 
 **The message is git's own, about dubious ownership.** The repository belongs to another user. If you trust it, git's `safe.directory` setting covers Director too.
 
-**The message names a file in the git dir.** It is empty, a link, or holds something that is no key. Delete it and Director writes it again. If you had set the key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
+**The message names a file in the git dir.** If it cannot be read, make it readable and do not delete it. If it is empty, a link, too large, or holds something that is no key, delete it and Director writes it again. That can be another key than before, when the repository got its first remote since: the project then looks empty, and its log is still in the hub, in the folder of `projects/` that has the old key for its name. If you had set the key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
 
 The key is in the shared git dir (`git rev-parse --git-common-dir`), so changing it moves every worktree of the repository:
 
-- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing, and delete `.director/repo-key`, or the link, in the clone if it has one.
+- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing, and delete `.director/repo-key`, or the link, in every checkout of the clone that still has one.
 - **To make a repository leave a project,** write a key of its own into that file (letters, digits, `.`, `_` and `-`), and delete `.director/repo-key`, or the link, in every checkout of it that still has one.
 
 **What a repository can ship.** git tracks nothing inside `.git`, so what someone else commits cannot name a project. A `.director/` that git tracks is ignored. These cases stay open:

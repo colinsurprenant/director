@@ -70,7 +70,7 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 	if err := c.compare(); err != nil {
 		return Workstream{}, err
 	}
-	old, err := readOld(c.top, git, true)
+	old, err := readOld(c.top, git, ws.ID == "")
 	if err != nil {
 		return Workstream{}, err
 	}

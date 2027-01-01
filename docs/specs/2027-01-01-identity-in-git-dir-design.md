@@ -59,7 +59,7 @@ The files keep their format and limits: one line, 4 KiB at most, a regular file 
 
 Resolve the links in `dir`, which has to exist, from the root down, and walk up from there. A walk over the path as it was typed is wrong: after a link, `..` leads elsewhere than the text says, and two links that a repository ships can lead it to a neighbour. For the same reason the path is not cleaned first. (`filepath.EvalSymlinks` is not enough: it does not take a Windows junction for a link, fails below one, and returns one at the end of a path as it is. Director resolves the path itself, in the same way on every system.) Every folder below is a real path for the same reason: git writes `../.git/modules/sub` and `../..` into its files.
 
-The walk ends at the edge of the filesystem, as git's does, and a folder inside a `.git` folder is in no checkout. One inside a git dir of another name is in the checkout around it, by the rule for folders that look like a git dir below. It does not go up into a folder listed in `GIT_CEILING_DIRECTORIES`, git's own setting for a home folder that is a repository or for slow drives, with git's rules for links and empty entries (the maintainer allowed this one variable on 2027-01-01). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
+The walk ends at the edge of the filesystem, as git's does, and a folder inside a `.git` folder is in no checkout. One inside a git dir of another name is in the checkout around it, by the rule for folders that look like a git dir below. It does not go up into a folder listed in `GIT_CEILING_DIRECTORIES`, git's own setting for a home folder that is a repository or for slow drives, with git's rules for links and empty entries, except that a folder typed in another case is still the folder (the maintainer allowed this one variable on 2027-01-01). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
 
 - a folder that holds a `HEAD` is the git dir;
 - a regular file of at most 4 KiB is a pointer: `gitdir: ` and a path, relative to the file's folder unless absolute. Any other content is an error;
@@ -85,7 +85,7 @@ Read the two files. This is the path of every tool call: no git process.
 
 | Found | Then |
 |---|---|
-| a link, an empty file, one that is over the limit or cannot be read, or a bad key | error, naming the path and none of its content, as today |
+| a link, an empty file, one that is over the limit or cannot be read, or a bad key | error, naming the path and none of its content, as today. Only for one that cannot be read, it does not say to delete it: the key derived then can be another |
 | both files | that is the answer |
 | no key, or no id | first sight, §4.4. What is there is kept, and only what is missing is made |
 
@@ -108,7 +108,7 @@ An id that is not a valid name is returned as it is, as today (workstream.go:52-
 | a `.git` file that names nothing | exit 128 | refused |
 | another user's repository | exit 128 | refused |
 
-These answers compare no path, so a git that prints `/c/...` on Windows is no longer a question. The git dir of the third one is then compared, as a file, with the one §4.1 found. They have to be the same, unless the path git prints means nothing to this system.
+These answers compare no path, so a git that prints `/c/...` on Windows is no longer a question. The git dir of the third one is then compared, as a file, with the one §4.1 found. They have to be the same, unless a git on Windows prints a path that means nothing to the system.
 
 Every git call runs in that root, without the variables that move a repository: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_PREFIX` and `GIT_IMPLICIT_WORK_TREE`, and without `GIT_CONFIG`, which only `git config` reads, so that it would answer from another file than `git remote`. Those that carry configuration stay, since a container can set `safe.directory` through them. `--git-dir=<path>` is never passed: with it, git skips the ownership check (R).
 
@@ -120,7 +120,7 @@ Every git call runs in that root, without the variables that move a repository: 
 
 The calls made here read no index and run no configured command: with 16 hostile settings planted, `rev-parse`, `remote`, `remote get-url` and `branch --show-current` ran none, and `git status` in the same repository ran one (R).
 
-A git call that fails is an error, and nothing is saved: whatever can fail is asked first. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. A remote can have settings and no address, for example from a `remote.origin.*` line in the user's own config. `git remote get-url` then fails, with an exit code that depends on the version, or gives the remote's name (R), which can be an address too. The same goes for an address in the user's own config, which git lists and does not use. In these two cases, and only then, `git config --get-all remote.<name>.url` says whether the repository gives the remote one.
+A git call that fails is an error, and nothing is saved: whatever can fail is asked first. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. A remote can have settings and no address, for example from a `remote.origin.*` line in the user's own config. `git remote get-url` then fails, with an exit code that depends on the version, or takes the remote's name for an address (R), and rewrites it as the user's `url.<base>.insteadOf` says. An address in the user's own config, which git lists and does not use, makes it fail too. So `git config --get-all remote.<name>.url` says each time whether the remote has one, and where `get-url` failed, whether the repository gives it.
 
 ### 4.5 Errors, stops, notices, and nowhere to save
 
@@ -212,7 +212,7 @@ The first row that fits decides:
 
 - To give up an old key, delete that checkout's `.director/repo-key`. The checkout then follows the repository's key, or a new one. In a main checkout that was seen before, the key is in the git dir by now, so the other one has to be copied over it.
 - To keep it, copy it to `<shared git dir>/director/repo-key`, over what is there. This moves every worktree of the repository.
-- To make a clone join a project, copy that file from one of the project's checkouts.
+- To make a clone join a project, copy that file from one of the project's checkouts, and delete the old `.director/repo-key` in every checkout of the clone.
 - To make a checkout leave a project, write a key of your own in that file, and delete the checkout's old `.director/repo-key`. Deleting both is not enough: the address can give the same key again, and a worktree also looks at the main checkout's old one.
 
 ## 6. Without git

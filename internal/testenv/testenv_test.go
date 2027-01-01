@@ -62,7 +62,7 @@ var notCleared = map[string]string{
 // (os.Environ, os.ExpandEnv): the guard cannot say which variables such a use
 // reads.
 var wholeEnvUses = map[string]string{
-	"internal/identity/git.go": "passes the inherited environment on to the git it runs, without the variables that point git at another repository; the variables git reads (GIT_DIR and the like) are not in Clear's list, because Director does not read them: testenv.Isolate removes every GIT_ variable from the test process instead (gitenv.go)",
+	"internal/identity/git.go": "passes the inherited environment on to the git it runs, without the variables that point git at another repository; the variables git reads (GIT_DIR and the like) are not in Clear's list, because Director itself reads none but GIT_CEILING_DIRECTORIES: testenv.Isolate removes every GIT_ variable from the test process instead (gitenv.go)",
 }
 
 func TestClearUnsetsExactlyThePinnedList(t *testing.T) {
@@ -131,11 +131,10 @@ func TestEveryVariableTheCodeReadsIsAccountedFor(t *testing.T) {
 	if len(read) == 0 {
 		t.Fatal("the guard found no environment reads at all: it is scanning the wrong place")
 	}
-	// The variables git reads are not in the list above and not in the table below:
 	// Isolate removes every GIT_ variable (gitenv.go), which is only right while
-	// Director's own code reads none of them. The one exception has its reason in
-	// notCleared, and is read only to end a search, so a test that lost it would
-	// search further and not elsewhere.
+	// Director's own code reads one of them, GIT_CEILING_DIRECTORIES. That has its
+	// reason in notCleared, and is read only to end a search, so a test that lost it
+	// would search further and not elsewhere.
 	for name, where := range read {
 		if isGitVar(name) && name != "GIT_CEILING_DIRECTORIES" {
 			t.Errorf("%s (read in %s) is in the GIT_ namespace, which testenv.Isolate removes from every test: read it under another name, or narrow ClearGit", name, where)

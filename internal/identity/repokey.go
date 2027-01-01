@@ -139,23 +139,19 @@ func remoteURLs(dir string, git gitRunner, max int) ([]string, error) {
 		url, err := git(dir, "remote", "get-url", "--", name)
 		// git lists a remote that has any setting, also one without a URL, and one whose
 		// URL is in the user's own config, which it does not use. Asked for the URL of
-		// such a remote it fails, or gives the remote's name, which can also be a URL.
-		// So in these two cases the config has to say whether there is one.
+		// such a remote it fails, or takes the remote's name for one, and rewrites that as
+		// url.<base>.insteadOf says. So the config has to say whether there is a URL.
+		var scope []string
 		if err != nil {
-			has, cerr := hasURL(git, dir, name, "--local", "--includes")
-			if cerr != nil || has {
-				return nil, err
-			}
-			continue
+			scope = []string{"--local", "--includes"}
 		}
-		if url == name {
-			if has, err := hasURL(git, dir, name); err != nil {
-				return nil, err
-			} else if !has {
-				continue
-			}
-		}
-		if url != "" {
+		has, cerr := hasURL(git, dir, name, scope...)
+		switch {
+		case err != nil && (has || cerr != nil):
+			return nil, err
+		case cerr != nil:
+			return nil, cerr
+		case has && url != "":
 			urls = append(urls, url)
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/colinsurprenant/director/internal/adopt"
@@ -52,22 +51,19 @@ func runAdopt(args []string) int {
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "adopt: %v\n", err)
-		return 1
-	}
-
 	hub, err := hubRoot()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "adopt: %v\n", err)
 		return 1
 	}
 
-	res, err := adopt.Adopt(hub, absDir)
+	res, err := adopt.Adopt(hub, dir) // as typed: filepath.Abs would clean .. after a link by its text
 	if err != nil {
 		if errors.Is(err, identity.ErrNotGitRepo) {
-			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", render.NoControl(absDir))
+			if dir == "." {
+				dir = "the current directory"
+			}
+			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", render.NoControl(dir))
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "adopt: %s\n", render.NoControl(err.Error()))

@@ -58,9 +58,13 @@ func storedKey(path string) (string, error) {
 }
 
 // rewritten adds the remedy for a file in the git dir. It is not one for an old file, which
-// nothing writes again: with it the checkout's key would go.
+// nothing writes again, nor for one that only cannot be read: with it the checkout's key
+// would go, and the one derived then can be another.
 func rewritten(err error) error {
-	return fmt.Errorf("%w; delete it and it is written again", err)
+	if errors.As(err, new(misfit)) {
+		return fmt.Errorf("%w; delete it and it is written again", err)
+	}
+	return fmt.Errorf("%w; do not delete it: it can hold what Director cannot work out again, so it has to be made readable", err)
 }
 
 func emptyState(path string) error {
@@ -199,13 +203,10 @@ func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 			continue
 		}
 		there, err := oldFile(f.path)
+		if err == nil && there {
+			*f.into, _, err = readState(f.path)
+		}
 		if err != nil {
-			return oldState{}, err
-		}
-		if !there {
-			continue
-		}
-		if *f.into, _, err = readState(f.path); err != nil {
 			return oldState{}, fmt.Errorf("%w: %w; the choices are under \"When Director refuses a checkout\" in its README: ask the user before you change anything", err, ErrUnsettled)
 		}
 	}

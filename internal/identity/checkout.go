@@ -57,6 +57,7 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 	if !here.IsDir() {
 		return "", nil, fmt.Errorf("%s is not a directory", dir)
 	}
+	ceiling := ceilings(at)
 	var below os.FileInfo // the folder the walk came up from
 	for {
 		own := filepath.Join(at, ".git")
@@ -79,43 +80,64 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 			}
 		}
 		parent := filepath.Dir(at)
+		if parent == at || ceiling(parent, nil) { // not looked at: it can be a slow drive
+			return "", nil, fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
+		}
 		up, err := os.Stat(parent)
 		if err != nil {
 			return "", nil, err // a sandbox can hide it, and then there may be a checkout
 		}
-		if parent == at || !sameFilesystem(here, up) || slices.Contains(ceilings(), parent) {
+		if !sameFilesystem(here, up) || ceiling(parent, up) {
 			return "", nil, fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 		}
 		at, here, below = parent, up, here
 	}
 }
 
-// ceilings returns the folders a walk may not go up into: git's own setting, for people
-// whose home folder is a repository, or who have network drives above their projects. It
-// says nothing about the folder a walk starts in. As git reads it, a link counts as the
-// folder it leads to, except after an empty entry, which says that there are none to
-// resolve.
-func ceilings() []string {
-	var dirs []string
+// ceilings returns the function that says whether a walk from at may not go up into a
+// folder, by its path alone or by what it is too. This is git's own setting, for people whose
+// home folder is a repository, or who have network drives above their projects. It says
+// nothing about the folder a walk starts in. As git reads it, a link counts as the folder it
+// leads to, except after an empty entry: what follows one is not looked at, and has to be
+// the real path to the letter.
+func ceilings(at string) func(path string, fi os.FileInfo) bool {
+	type entry struct {
+		path string
+		fi   os.FileInfo
+	}
+	var entries []entry
 	resolve := true
 	for _, dir := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
 		if dir == "" {
 			resolve = false
 			continue
 		}
-		if !filepath.IsAbs(dir) {
+		if !filepath.IsAbs(dir) && !os.IsPathSeparator(dir[0]) {
 			continue
 		}
+		e := entry{path: within(at, dir)}
 		if resolve {
-			real, err := realPath(dir)
-			if err != nil {
+			var err error
+			if e.path, err = realPath(e.path); err != nil {
 				continue
 			}
-			dir = real
+			if e.fi, err = os.Stat(e.path); err != nil {
+				continue
+			}
 		}
-		dirs = append(dirs, filepath.Clean(dir))
+		entries = append(entries, e)
 	}
-	return dirs
+	plain := func(path string) string {
+		return strings.TrimRight(filepath.FromSlash(path), string(filepath.Separator))
+	}
+	return func(path string, fi os.FileInfo) bool {
+		return slices.ContainsFunc(entries, func(e entry) bool {
+			a, b := plain(e.path), plain(path)
+			// The folder can have been typed in another case than the setting.
+			return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b) ||
+				e.fi != nil && fi != nil && os.SameFile(e.fi, fi)
+		})
+	}
 }
 
 // sameFilesystem is a variable because a test cannot mount one.
@@ -133,8 +155,24 @@ func absolute(dir string) (string, error) {
 	if filepath.IsAbs(dir) {
 		return dir, nil
 	}
+	if volume := filepath.VolumeName(dir); volume != "" { // on Windows, C:x is in the current folder of C:
+		wd, err := filepath.Abs(volume + ".")
+		return wd + string(filepath.Separator) + dir[len(volume):], err
+	}
 	wd, err := os.Getwd()
-	return wd + string(filepath.Separator) + dir, err
+	return within(wd, dir), err
+}
+
+// within returns path as seen from the folder from, which is absolute. It is not
+// filepath.Join, which would clean .. by its text.
+func within(from, path string) string {
+	switch {
+	case filepath.IsAbs(path):
+		return path
+	case path != "" && os.IsPathSeparator(path[0]): // on Windows, from the root of this volume
+		return filepath.VolumeName(from) + path
+	}
+	return from + string(filepath.Separator) + path
 }
 
 // realPath returns an absolute path, which has to lead somewhere, without links. It may
@@ -178,6 +216,13 @@ func resolveLinks(path string) (string, error) {
 			continue
 		}
 		if part == ".." {
+			// The system goes into a folder before it comes out of it again.
+			inside := at + string(filepath.Separator) + "."
+			if fi, err := os.Stat(inside); err != nil {
+				return "", err
+			} else if !fi.IsDir() {
+				return "", fmt.Errorf("%s is not a directory", at)
+			}
 			at = filepath.Dir(at)
 			continue
 		}
@@ -275,14 +320,7 @@ func locate(dir string, git gitRunner) (checkout, error) {
 // follow returns the real path of the git dir that target names, seen from the real folder
 // from.
 func (c *checkout) follow(git gitRunner, from, target string) (string, error) {
-	switch {
-	case filepath.IsAbs(target):
-	case target != "" && os.IsPathSeparator(target[0]): // on Windows, from the root of this volume
-		target = filepath.VolumeName(from) + target
-	default:
-		target = from + string(filepath.Separator) + target // not Join: it would clean .. by its text
-	}
-	dir, err := realPath(target)
+	dir, err := realPath(within(from, target))
 	if err != nil {
 		return "", fmt.Errorf("the git directory of %s is not where its files say: %w", c.top, err)
 	}
@@ -336,16 +374,16 @@ func (c *checkout) ask(git gitRunner) error {
 	return nil
 }
 
-// compare checks that the git dir the files led to is the one git uses. Where git spells
-// its path in a way this system does not know there is nothing to compare.
+// compare checks that the git dir the files led to is the one git uses. A git on Windows
+// can spell its path in a way the system does not know, and then there is nothing to
+// compare.
 func (c *checkout) compare() error {
-	named := c.gitNamed
-	if !filepath.IsAbs(named) {
-		named = filepath.Join(c.top, named)
-	}
-	gits, err := os.Stat(named)
-	if err != nil {
+	gits, err := os.Stat(within(c.top, c.gitNamed))
+	if err != nil && runtime.GOOS == "windows" && absent(err) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if own, err := os.Stat(c.gitDir); err != nil || !os.SameFile(own, gits) {
 		return c.disagree()
@@ -381,14 +419,17 @@ func (c checkout) headBranch() string {
 // key and a workstream name both have to fit in a file name.
 const maxStateBytes = 4096
 
+// misfit is the error for a file that can be seen and cannot be one Director wrote.
+type misfit struct{ error }
+
 // readSmall reads a file whose type and size fi gives. They are checked first, since a
 // pipe would block and this runs on every tool call.
 func readSmall(path string, fi os.FileInfo) (string, error) {
 	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it", path)
+		return "", misfit{fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it", path)}
 	}
 	if fi.Size() > maxStateBytes {
-		return "", fmt.Errorf("%s is larger than anything it should hold (%d bytes), so Director does not read it", path, fi.Size())
+		return "", misfit{fmt.Errorf("%s is larger than anything it should hold (%d bytes), so Director does not read it", path, fi.Size())}
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
