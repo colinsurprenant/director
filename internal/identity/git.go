@@ -22,10 +22,15 @@ import (
 // instead of a raw rev-parse failure.
 var ErrNotGitRepo = errors.New("not inside a git work tree")
 
+// ErrUnreadableGitRepo reports that a .git marker exists but git could not
+// discover its repository. A linked worktree may have its target hidden by a sandbox.
+var ErrUnreadableGitRepo = errors.New("cannot read the repository")
+
 // EnsureGitRepo verifies dir is inside a git work tree. Both failure shapes map
 // to ErrNotGitRepo (wrapped with dir): a non-repo dir fails the probe, and a
 // bare repo or a path inside .git answers it with "false" — the probe's exit
 // code alone cannot distinguish those from success, so stdout must be checked.
+// A failed discovery with a .git marker maps to ErrUnreadableGitRepo instead.
 // Any other failure (git missing from PATH, permission errors) surfaces as-is
 // rather than being mislabeled. The probe pins LC_ALL=C so the stderr match is
 // not defeated by a localized git.
@@ -37,7 +42,12 @@ func EnsureGitRepo(dir string) error {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		if strings.Contains(stderr.String(), "not a git repository") {
+		msg := stderr.String()
+		if (strings.Contains(msg, "not a git repository") ||
+			strings.Contains(msg, "gitfile does not point to a valid repository")) && hasGitMarker(dir) {
+			return fmt.Errorf("%s: %w", dir, ErrUnreadableGitRepo)
+		}
+		if strings.Contains(msg, "not a git repository") {
 			return fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 		}
 		// Append stderr only when git produced any — a missing git binary fails
@@ -51,6 +61,33 @@ func EnsureGitRepo(dir string) error {
 		return fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 	}
 	return nil
+}
+
+// hasGitMarker checks for a .git file (including a linked worktree whose
+// target is missing), or a .git directory with a HEAD entry. An empty .git
+// directory alone is not evidence of a repository. It does not read the
+// target or treat a marker as proof that a repository is valid.
+func hasGitMarker(dir string) bool {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for {
+		marker := filepath.Join(dir, ".git")
+		if fi, err := os.Lstat(marker); err == nil {
+			if !fi.IsDir() {
+				return true
+			}
+			if _, err := os.Lstat(filepath.Join(marker, "HEAD")); err == nil || errors.Is(err, os.ErrPermission) {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // gitRunner runs git in dir and returns stdout without its last line ending, and
