@@ -57,7 +57,7 @@ The files keep their format and limits: one line, 4 KiB at most, a regular file 
 
 ### 4.1 Find the checkout, from files
 
-Walk up from the real path of `dir`. At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
+Walk up from `dir`, which has to exist, leaving each folder that is a link for its target, so that the parents are the real ones (`filepath.EvalSymlinks` fails below a Windows junction). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
 
 - a folder that holds a `HEAD` is the git dir;
 - a regular file of at most 4 KiB is a pointer: `gitdir: ` and a path, relative to the file's folder unless absolute. Any other content is an error;
@@ -73,7 +73,7 @@ No `.git` up to the filesystem root is `ErrNotGitRepo`. `EnsureGitRepo` (git.go:
 
 git refuses a repository owned by somebody else (`safe.directory`). A reader of files has to do the same, or anyone who can create `/tmp/.git` chooses the project of every session under `/tmp`. So the owner is checked before a file is read.
 
-- **macOS and Linux:** the root, its `.git`, the git dir and the shared git dir all belong to the effective user, who is not root: go on.
+- **macOS and Linux:** the root, its `.git` (and the link, when it is one), the git dir and the shared git dir all belong to the effective user, who is not root: go on.
 - **Anything else, and always on Windows:** ask git, on every lookup, with the question of §4.4. git applies its own rule, `safe.directory` exceptions included. On Windows `C:\.git` is the classic case, and reading an owner there takes code Director does not have.
 
 ### 4.3 Read the identity
@@ -184,7 +184,7 @@ What the common forms give (R):
 
 An older version left `repo-key` and `workstream-id` in `<root>/.director/`. They are looked at only at first sight.
 
-An old file counts as absent when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
+An old file counts as absent when it is a folder, which Director never made, when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
 
 In a linked worktree the main checkout's `repo-key` is always looked at as well, by the same rules, and never its id. The main checkout is the folder that holds the shared git dir, when that is named `.git`. In other layouts it is not looked for, and row 1 below catches a difference later.
 
@@ -207,7 +207,7 @@ The first row that fits decides:
 
 **What a user does about a stop,** for the README:
 
-- To give up an old key, delete that checkout's `.director/repo-key`. The checkout then follows the repository's key, or a new one.
+- To give up an old key, delete that checkout's `.director/repo-key`. The checkout then follows the repository's key, or a new one. In a main checkout that was seen before, the key is in the git dir by now, so the other one has to be copied over it.
 - To keep it, copy it to `<shared git dir>/director/repo-key`, over what is there. This moves every worktree of the repository.
 - To make a clone join a project, copy that file from one of the project's checkouts.
 - To make a checkout leave a project, write a key of your own in that file, and delete the checkout's old `.director/repo-key`. Deleting both is not enough: the address can give the same key again, and a worktree also looks at the main checkout's old one.

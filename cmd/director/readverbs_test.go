@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,33 @@ func TestARepoKeyCannotOverwriteAFile(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(filepath.Dir(settings)); err != nil || len(entries) != 1 {
 		t.Errorf("something was written beside it: %v (%v)", entries, err)
+	}
+}
+
+// TestAnUnsavedIdentityIsSaid: where the git dir cannot be written the commands work, and
+// say on stderr that the identity is not saved.
+func TestAnUnsavedIdentityIsSaid(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	r := newRORepo(t)
+	gitDir := filepath.Join(r.repo, ".git")
+	for _, args := range [][]string{{"render"}, {"adopt"}} {
+		if _, stderr, code := runCLI(t, args...); code != 0 || strings.Contains(stderr, "not saved") {
+			t.Errorf("%v with a saved identity: exit %d, stderr %q", args, code, stderr)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(gitDir, "director")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(gitDir, 0o755) })
+	for _, args := range [][]string{{"render"}, {"adopt"}} {
+		if _, stderr, code := runCLI(t, args...); code != 0 || strings.Count(stderr, "not saved") != 1 {
+			t.Errorf("%v: exit %d, stderr %q; want it said once", args, code, stderr)
+		}
 	}
 }
 

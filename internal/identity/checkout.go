@@ -20,8 +20,12 @@ type checkout struct {
 // cannot give a file to somebody else.
 var owned = ownedByUser
 
-// findRoot walks up from dir to the folder that holds a .git, and returns that
-// entry's type and owner. Nothing is opened yet.
+// findRoot walks up from dir to the folder that holds a .git, and returns what that
+// entry leads to. Nothing is opened yet.
+//
+// A folder that is a link is left for its target before the walk goes on to the parent, so
+// the parents are the real ones. filepath.EvalSymlinks would do that at once, but it
+// fails below a Windows junction.
 //
 // Only the name .git counts. git itself takes any folder that looks like a git
 // directory for a repository, so a repository can commit one as plain files and have
@@ -35,10 +39,13 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	at, err := filepath.EvalSymlinks(abs)
-	if err != nil {
+	// Without this a deleted folder would belong to the checkout around it.
+	if fi, err := os.Stat(abs); err != nil {
 		return "", nil, err
+	} else if !fi.IsDir() {
+		return "", nil, fmt.Errorf("%s is not a directory", shown(dir))
 	}
+	at, links := abs, 0
 	for {
 		own := filepath.Join(at, ".git")
 		if fi, err := os.Stat(own); err == nil {
@@ -51,12 +58,37 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 				}
 			}
 		}
+		if target, ok := linkTarget(at); ok && links < maxLinks {
+			at = target
+			links++
+			continue
+		}
 		parent := filepath.Dir(at)
 		if parent == at {
 			return "", nil, fmt.Errorf("%s: %w", shown(dir), ErrNotGitRepo)
 		}
 		at = parent
 	}
+}
+
+// maxLinks ends a walk through links that lead to each other.
+const maxLinks = 255
+
+// linkTarget returns where path leads when it is a link. Go calls a Windows junction
+// irregular and not a symlink, and reads its target all the same.
+func linkTarget(path string) (string, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || fi.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		return "", false
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return filepath.Clean(target), true
 }
 
 // locate finds the checkout dir is in, from files. It starts git only where the files
@@ -71,7 +103,13 @@ func locate(dir string, git gitRunner) (checkout, error) {
 	if err != nil {
 		return checkout{}, err
 	}
-	if err := c.vouch(git, root, entry); err != nil {
+	// Of a .git that is a link, the link counts too: whoever can write to a folder of the
+	// user's could point one at another checkout of theirs.
+	link, err := os.Lstat(c.gitDir)
+	if err != nil {
+		return checkout{}, err
+	}
+	if err := c.vouch(git, root, link, entry); err != nil {
 		return checkout{}, err
 	}
 	if !entry.IsDir() {

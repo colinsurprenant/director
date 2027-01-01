@@ -961,6 +961,31 @@ func TestPreInvocationOutsideGitThenInside(t *testing.T) {
 	}
 }
 
+// TestPreInvocationSaysOnceThatTheUserHasToChoose: where the stored repo key cannot be
+// explained, the session is told so as it would get the block: at its start, and again
+// after a compaction, but not on every turn.
+func TestPreInvocationSaysOnceThatTheUserHasToChoose(t *testing.T) {
+	f := newAgyFixture(t)
+	unsettle(t, f.repo)
+	f.record("USER_INPUT", "USER_EXPLICIT", "go")
+	got := f.callN(0)
+	if !strings.HasPrefix(got, markerLead) || !strings.HasSuffix(got, "\n"+unsettledText) {
+		t.Fatalf("the first call sent %q", got)
+	}
+	f.block(got)
+	f.record("PLANNER_RESPONSE", "MODEL", "done")
+	for n := range 3 {
+		if got := f.callN(n); got != "" {
+			t.Errorf("a later turn, call %d, sent %q", n, got)
+		}
+	}
+	f.slashCompact(false)
+	f.record("USER_INPUT", "USER_EXPLICIT", "go on")
+	if got := f.callN(0); !strings.HasSuffix(got, unsettledText) {
+		t.Errorf("after a compaction the call sent %q", got)
+	}
+}
+
 // TestPreInvocationSubagent: a subagent gets no block and leaves nothing but one
 // mute line per turn.
 func TestPreInvocationSubagent(t *testing.T) {

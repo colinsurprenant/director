@@ -3423,6 +3423,17 @@ func unsettle(t *testing.T, repo string) {
 	}
 }
 
+// TestSessionStartIsSilentOutsideARepository: only a checkout the user has to settle gets
+// a word. A folder that is no checkout has nothing to settle.
+func TestSessionStartIsSilentOutsideARepository(t *testing.T) {
+	hub := t.TempDir()
+	in := `{"session_id":"s-real","cwd":` + jsonString(t.TempDir()) + `,"hook_event_name":"SessionStart","source":"startup"}`
+	var out bytes.Buffer
+	if code := Dispatch(EventSessionStart, strings.NewReader(in), &out, hub); code != 0 || out.Len() != 0 {
+		t.Errorf("exit %d, output %q; want nothing", code, out.String())
+	}
+}
+
 // TestStopGuardIsQuietWhereIdentityIsRefused: the guard asks for a director emit,
 // which cannot work in such a checkout.
 func TestStopGuardIsQuietWhereIdentityIsRefused(t *testing.T) {

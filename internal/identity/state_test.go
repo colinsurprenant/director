@@ -3,7 +3,9 @@ package identity
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -555,6 +557,216 @@ func TestAnExportedGitDirHasNoSay(t *testing.T) {
 		}
 		if exists(filepath.Join(other, ".git", "director")) {
 			t.Errorf("GIT_DIR=%s: something was saved in the other repository", v[0])
+		}
+	}
+}
+
+// TestOnlyTheRepositorysVariablesAreDropped: each one can make git answer about another
+// repository or index. The ones that carry configuration can hold safe.directory.
+func TestOnlyTheRepositorysVariablesAreDropped(t *testing.T) {
+	keep := []string{"PATH=/bin", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_DIRECTORY=x"}
+	environ := slices.Clone(keep)
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE"} {
+		environ = append(environ, name+"=x")
+	}
+	if got := withoutMoves(environ); !slices.Equal(got, keep) {
+		t.Errorf("left %q, want %q", got, keep)
+	}
+}
+
+// TestAShippedFolderInPlaceOfAFileIsNoFile: git names the files in it, and not the folder.
+// Taken for the user's own file it would stop every lookup.
+func TestAShippedFolderInPlaceOfAFileIsNoFile(t *testing.T) {
+	for _, name := range []string{"repo-key", "workstream-id"} {
+		dir := newRepo(t)
+		wt := filepath.Join(t.TempDir(), "wt")
+		mustGit(t, dir, "worktree", "add", "-q", "-b", "other", wt)
+		plantState(t, dir, filepath.Join(name, "x"), "x\n")
+		mustGit(t, dir, "add", "-f", ".director")
+		for _, at := range []string{wt, dir} {
+			if ws, err := Resolve(at); err != nil || ws.RepoKey != "github.com-acme-widget" {
+				t.Errorf("%s as a folder, seen from %s: %+v, %v", name, filepath.Base(at), ws, err)
+			}
+		}
+	}
+	dir := newRepo(t)
+	plant(t, filepath.Join(dir, ".director"), "a file\n")
+	if ws, err := Resolve(dir); err != nil || ws.RepoKey != "github.com-acme-widget" {
+		t.Errorf(".director as a file: %+v, %v", ws, err)
+	}
+}
+
+// TestTheMainCheckoutsIDIsItsOwn: a worktree asks the main checkout for its key only, so
+// nothing in the place of its id can stop the worktree.
+func TestTheMainCheckoutsIDIsItsOwn(t *testing.T) {
+	dir := newRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, dir, "worktree", "add", "-q", "-b", "other", wt)
+	plantState(t, dir, "workstream-id", strings.Repeat("a", maxStateBytes+1))
+	if ws, err := Resolve(wt); err != nil || !strings.HasPrefix(ws.ID, "widget-other-") {
+		t.Errorf("%+v, %v", ws, err)
+	}
+}
+
+// TestStateThatCannotBeSeenIsNoneMissing: derived again, the key could be another one.
+func TestStateThatCannotBeSeenIsNoneMissing(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	for name, folder := range map[string]string{"the git dir's": filepath.Join(".git", "director"), "the old": ".director"} {
+		dir := newRepo(t)
+		plant(t, filepath.Join(dir, folder, "repo-key"), pathKeyOf(t, dir)+"\n")
+		plant(t, filepath.Join(dir, folder, "workstream-id"), "widget-old-0123abcd\n")
+		if err := os.Chmod(filepath.Join(dir, folder), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(filepath.Join(dir, folder), 0o755) })
+		if ws, err := Resolve(dir); err == nil {
+			t.Errorf("%s files unreadable: resolved to %+v", name, ws)
+		}
+		if err := os.Chmod(filepath.Join(dir, folder), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if ws, err := Resolve(dir); err != nil || ws.RepoKey != pathKeyOf(t, dir) {
+			t.Errorf("%s files readable again: %+v, %v", name, ws, err)
+		}
+	}
+}
+
+// TestEveryPieceHasToBeTheUsers: one piece in another user's hands is enough to ask git.
+func TestEveryPieceHasToBeTheUsers(t *testing.T) {
+	dir := newRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, dir, "worktree", "add", "-q", "-b", "other", wt)
+	pieces := map[string][2]string{
+		"the root":                {dir, dir},
+		"the .git folder":         {dir, filepath.Join(dir, ".git")},
+		"a worktree's root":       {wt, wt},
+		"a worktree's .git file":  {wt, filepath.Join(wt, ".git")},
+		"a worktree's git dir":    {wt, mustGit(t, wt, "rev-parse", "--absolute-git-dir")},
+		"the shared git dir":      {wt, filepath.Join(dir, ".git")},
+		"nothing":                 {dir, t.TempDir()},
+		"nothing, for a worktree": {wt, t.TempDir()},
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Mkdir(linked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, ".git"), filepath.Join(linked, ".git")); err == nil {
+		pieces["a .git that is a link"] = [2]string{linked, filepath.Join(linked, ".git")}
+		pieces["what such a link leads to"] = [2]string{linked, filepath.Join(dir, ".git")}
+	}
+	defer func(f func(os.FileInfo) bool) { owned = f }(owned)
+	for name, p := range pieces {
+		foreign, err := os.Lstat(p[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		owned = func(fi os.FileInfo) bool { return !os.SameFile(fi, foreign) }
+		asked := 0
+		if _, err := locate(p[0], func(from string, args ...string) (string, error) { asked++; return runGit(from, args...) }); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		want := 1
+		if strings.HasPrefix(name, "nothing") {
+			want = 0
+		}
+		if asked != want {
+			t.Errorf("%s is somebody else's: git was asked %d times, want %d", name, asked, want)
+		}
+	}
+}
+
+// TestOwnedByUser: a file this test made is the user's, and one of root's is not. Root
+// itself and Windows leave the question to git.
+func TestOwnedByUser(t *testing.T) {
+	mine, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ownedByUser(mine), runtime.GOOS != "windows" && os.Geteuid() != 0; got != want {
+		t.Errorf("the user's own file: %v, want %v", got, want)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	root, err := os.Stat("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ownedByUser(root) {
+		t.Error("the root folder counts as the user's")
+	}
+}
+
+// TestAFilesystemWithoutHardLinks: the key is saved all the same, and never over another.
+func TestAFilesystemWithoutHardLinks(t *testing.T) {
+	defer func(f func(string, string) error) { link = f }(link)
+	link = func(string, string) error { return errors.New("operation not supported") }
+	dir := newRepo(t)
+	if ws, err := Resolve(dir); err != nil || ws.Unsaved || stored(t, filepath.Join(dir, ".git"), "repo-key") != ws.RepoKey {
+		t.Errorf("%+v, %v; want a saved identity", ws, err)
+	}
+	path := filepath.Join(dir, ".git", "director", "repo-key")
+	if err := createState(path, "another"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("a second key: %v, want ErrExist", err)
+	}
+	if got := stored(t, filepath.Join(dir, ".git"), "repo-key"); got != "github.com-acme-widget" {
+		t.Errorf("the key was replaced by %q", got)
+	}
+}
+
+// TestReftableStorage: HEAD names no branch there, so the id needs git and the row has none.
+func TestReftableStorage(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "widget")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(dir, "init", "-q", "--ref-format=reftable", "-b", "trunk"); err != nil {
+		t.Skipf("this git has no reftable storage: %v", err)
+	}
+	if ws, err := Resolve(dir); err != nil || !strings.HasPrefix(ws.ID, "widget-trunk-") || ws.Branch != "" {
+		t.Errorf("%+v, %v; want an id that names trunk and no branch", ws, err)
+	}
+}
+
+// TestTheWalkUp: a deleted folder is no part of the checkout around it, and the parents of
+// a linked folder are those of its target.
+func TestTheWalkUp(t *testing.T) {
+	dir := newRepo(t)
+	if ws, err := Resolve(filepath.Join(dir, "gone")); err == nil {
+		t.Errorf("a folder that is not there: %+v", ws)
+	}
+	if ws, err := Resolve(plant(t, filepath.Join(dir, "file"), "x")); err == nil {
+		t.Errorf("a file: %+v", ws)
+	}
+	deep := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outer := filepath.Join(t.TempDir(), "outer")
+	gitInit(t, outer, map[string]string{"origin": "https://github.com/acme/outer.git"})
+	link := func(target, at string) bool {
+		if runtime.GOOS == "windows" {
+			// A junction, which needs no privilege and is what a user has there.
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", at, target).CombinedOutput(); err != nil {
+				t.Fatalf("mklink /J: %v: %s", err, out)
+			}
+			return true
+		}
+		return os.Symlink(target, at) == nil
+	}
+	if !link(filepath.Dir(dir), filepath.Join(outer, "above")) || !link(filepath.Join(dir, "a"), filepath.Join(outer, "inside")) {
+		t.Skip("links unavailable")
+	}
+	for name, at := range map[string]string{
+		"a link above the checkout":               filepath.Join(outer, "above", filepath.Base(dir)),
+		"a folder below such a link":              filepath.Join(outer, "above", filepath.Base(dir), "a", "b"),
+		"a link into the checkout":                filepath.Join(outer, "inside"),
+		"a folder below a link into the checkout": filepath.Join(outer, "inside", "b"),
+	} {
+		if ws, err := Resolve(at); err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("%s: %+v, %v; want the checkout it leads to", name, ws, err)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/colinsurprenant/director/internal/event"
 )
@@ -53,10 +54,15 @@ func storedKey(path string) (string, error) {
 
 // readState returns the trimmed content of an identity file, and whether there is one. A
 // link is refused, and so is a file over the limit: what it holds is copied into the hub.
+// Only a file that is not there is none. One that cannot be seen or read is an error, or
+// the checkout would get another identity without a word.
 func readState(path string) (val string, found bool, err error) {
 	fi, err := os.Lstat(path)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
 	}
 	s, err := readSmall(path, fi)
 	if err != nil {
@@ -64,6 +70,9 @@ func readState(path string) (val string, found bool, err error) {
 	}
 	return strings.TrimSpace(s), true, nil
 }
+
+// link is a variable because a test cannot take hard links from a filesystem.
+var link = os.Link
 
 // createState saves val at path, and fails with fs.ErrExist when there is a file already:
 // of two worktrees first seen at the same moment, one gives the repository its key.
@@ -73,7 +82,7 @@ func createState(path, val string) error {
 		return err
 	}
 	defer os.Remove(tmp)
-	if err := os.Link(tmp, path); err == nil || errors.Is(err, fs.ErrExist) {
+	if err := link(tmp, path); err == nil || errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	// This filesystem has no hard links.
@@ -117,25 +126,45 @@ type oldState struct {
 	keyPath string
 }
 
-// readOld returns the old files of the checkout at top that are the user's own.
-func readOld(top string, git gitRunner) (oldState, error) {
+// oldFile reports whether an older version can have left a file at path. Director never
+// made a folder there, so one came with the repository, and so did a .director that is a
+// file.
+func oldFile(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	return err == nil && !fi.IsDir(), err
+}
+
+// readOld returns the old files of the checkout at top that are the user's own: both, or
+// the key only, for a checkout whose id is none of the caller's business.
+func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 	old := oldState{keyPath: filepath.Join(top, oldDir, keyFile)}
 	idPath := filepath.Join(top, oldDir, idFile)
-	_, kerr := os.Lstat(old.keyPath)
-	_, ierr := os.Lstat(idPath)
-	if kerr != nil && ierr != nil {
+	hasKey, err := oldFile(old.keyPath)
+	if err != nil {
+		return oldState{}, err
+	}
+	hasID := false
+	if withID {
+		if hasID, err = oldFile(idPath); err != nil {
+			return oldState{}, err
+		}
+	}
+	if !hasKey && !hasID {
 		return old, nil
 	}
 	shippedKey, shippedID, err := shipped(top, git)
 	if err != nil {
 		return oldState{}, err
 	}
-	if !shippedKey {
+	if hasKey && !shippedKey {
 		if old.key, _, err = readState(old.keyPath); err != nil {
 			return oldState{}, err
 		}
 	}
-	if !shippedID {
+	if hasID && !shippedID {
 		if old.id, _, err = readState(idPath); err != nil {
 			return oldState{}, err
 		}
@@ -207,7 +236,7 @@ func leftBySubmodule(dir string) bool {
 // the repository got its remote would take the remote's key for all of them.
 func (c checkout) chooseKey(old oldState, git gitRunner) (string, error) {
 	if c.gitDir != c.common && filepath.Base(c.common) == ".git" {
-		main, err := readOld(filepath.Dir(c.common), git)
+		main, err := readOld(filepath.Dir(c.common), git, false)
 		if err != nil {
 			return "", err
 		}

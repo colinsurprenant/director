@@ -110,9 +110,9 @@ const emitProtocol = "## Director protocol\n" +
 // `bash -lc` script that no `director` prefix rule can match, and the hub sits
 // outside workspace-write's writable roots: every emit escalates to an approval
 // prompt. The one write an emit needs outside the checkout is to the project's
-// log dir (inside it, a checkout with no persisted identity also gets a
-// .director/, writable under workspace-write anyway), so that is the directory to
-// grant (`codex --add-dir`). When an emit has something to report it may also
+// log dir, so that is the directory to grant (`codex --add-dir`). The identity in .git
+// is read-only there, but the session's first hook, which runs outside the sandbox, has
+// saved it, and an identity that cannot be saved still gives an answer. When an emit has something to report it may also
 // append a line to <hub>/health/hook.log (hook.LogHealthQuietly), which that grant
 // does not cover. The line is optional and emit ignores a failure to write it; how
 // Codex's sandbox treats that write has not been observed. An execpolicy allow
