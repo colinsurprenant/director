@@ -197,9 +197,8 @@ func injectGroundTruth(in Input, out io.Writer, hub, event string, ws identity.W
 // (or resumed/compacted) session counts as live for its siblings. Register is
 // create-or-refresh, so calling it on every start — first run or resume — keeps
 // one row current rather than spawning duplicates. The caller resolves uuid via
-// sessionUUID so every surface keys the same row. cwd (the session's working dir)
-// is stamped alongside the branch so liveness can check the branch still exists
-// and self-clean a merged-away worktree (§5.5).
+// sessionUUID so every surface keys the same row. The branch and cwd (the session's
+// working dir) say whose row it is; no code reads them back.
 func refreshFleet(hub string, ws identity.Workstream, uuid, cwd string) error {
 	now := time.Now()
 	row := fleet.Row{
@@ -318,7 +317,7 @@ func buildGroundTruth(in Input, hub, hookEvent string, ws identity.Workstream, f
 		// narrow. Fail open: a fleet read problem costs the hint, never the Ground
 		// Truth.
 		siblings := 0
-		if uuids, err := fleet.LiveSessions(hub, workstreamID, time.Now().UTC(), render.IdleAfter); err != nil {
+		if uuids, err := fleet.LiveSessions(hub, workstreamID, time.Now().UTC(), fleet.IdleAfter); err != nil {
 			logFailure(hub, hookEvent, in.SessionID, fmt.Sprintf("concurrent-session check: %v", err))
 		} else {
 			own := sessionUUID(in)

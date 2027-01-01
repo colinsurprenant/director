@@ -541,11 +541,9 @@ func TestSessionStartThrowawayDoesNotRegister(t *testing.T) {
 	}
 }
 
-// TestSessionStartRegistersBranchForGone locks the branch-liveness cleanup:
-// a real SessionStart stamps the row's branch + dir, so once that branch is gone
-// (its worktree merged away and was deleted) the fleet derives the workstream
-// gone even though its heartbeat is still fresh.
-func TestSessionStartRegistersBranchForGone(t *testing.T) {
+// TestSessionStartRowSaysWhoseItIs: the row a SessionStart registers names the
+// project, the branch and the working dir, for a person who opens the file.
+func TestSessionStartRowSaysWhoseItIs(t *testing.T) {
 	hub := t.TempDir()
 	repo := gitRepo(t, "widget", "feature")
 	ws := mustResolve(t, repo)
@@ -554,33 +552,20 @@ func TestSessionStartRegistersBranchForGone(t *testing.T) {
 	if code := Dispatch(EventSessionStart, strings.NewReader(in), &bytes.Buffer{}, hub); code != 0 {
 		t.Fatalf("session start exit = %d", code)
 	}
-
-	stateOf := func() fleet.State {
-		t.Helper()
-		live, _, err := fleet.List(hub, time.Now(), render.IdleAfter, render.DormantAfter, fleet.BranchAlive)
-		if err != nil {
-			t.Fatalf("fleet.List: %v", err)
-		}
-		for _, l := range live {
-			if l.Workstream == ws.ID {
-				return l.State
-			}
-		}
-		t.Fatalf("no fleet entry for %s in %+v", ws.ID, live)
-		return ""
+	rows, err := os.ReadDir(filepath.Join(hub, "fleet"))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("fleet rows = %v (%v), want one", rows, err)
 	}
-
-	if got := stateOf(); got != fleet.StateActive {
-		t.Fatalf("fresh session on an existing branch → %q, want active", got)
+	data, err := os.ReadFile(filepath.Join(hub, "fleet", rows[0].Name()))
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// The branch merges away and is deleted (check out elsewhere first — git won't
-	// delete the checked-out branch).
-	gitIn(t, repo, "checkout", "-q", "-B", "scratch")
-	gitIn(t, repo, "branch", "-D", "feature")
-
-	if got := stateOf(); got != fleet.StateGone {
-		t.Errorf("branch deleted → %q, want gone (the row's branch/dir must drive the check)", got)
+	var row fleet.Row
+	if err := json.Unmarshal(data, &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.Workstream != ws.ID || row.RepoKey != ws.RepoKey || row.Branch != "feature" || row.Dir != repo {
+		t.Errorf("row = %+v, want workstream %s, repo key %s, branch feature, dir %s", row, ws.ID, ws.RepoKey, repo)
 	}
 }
 
@@ -1448,7 +1433,7 @@ func TestPostToolUseDisabledByDefault(t *testing.T) {
 		t.Fatalf("nudge should be disabled by default, got %q", out.String())
 	}
 	// H3: liveness is heartbeat-derived, so PostToolUse must refresh the row even
-	// with the nudge off — otherwise a long active session ages to idle/dormant.
+	// with the nudge off — otherwise a long session stops counting as live.
 	if !fleetRowExists(t, hub, ws.ID) {
 		t.Errorf("expected a heartbeat fleet row for %s even with the nudge disabled", ws.ID)
 	}

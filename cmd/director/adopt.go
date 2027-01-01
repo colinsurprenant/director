@@ -67,7 +67,7 @@ func runAdopt(args []string) int {
 	res, err := adopt.Adopt(hub, absDir)
 	if err != nil {
 		if errors.Is(err, identity.ErrNotGitRepo) {
-			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity and liveness from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", render.NoControl(absDir))
+			fmt.Fprintf(os.Stderr, "adopt: %s is not inside a git work tree\nDirector derives workstream identity from git — run 'git init' there first (an empty init is enough; a bare repo or a .git path will not do), then re-run adopt.\n", render.NoControl(absDir))
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "adopt: %s\n", render.NoControl(err.Error()))

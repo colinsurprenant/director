@@ -49,12 +49,10 @@ func TestRowFileDistinctForSluggingCollision(t *testing.T) {
 			t.Fatalf("Register(%s): %v", ws, err)
 		}
 	}
-	got, _, err := List(hub, fixedTime, idleTTL, dormantTTL, alive)
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("slug-colliding workstreams clobbered on disk: got %d entries, want 2: %+v", len(got), got)
+	for _, ws := range []string{"a-b", "a_b"} {
+		if got := readRowOrFail(t, rowPath(hub, ws, "u")); got.Workstream != ws {
+			t.Errorf("slug-colliding workstreams clobbered on disk: the row of %s holds %s", ws, got.Workstream)
+		}
 	}
 }
 
@@ -186,115 +184,6 @@ func TestLifecycleTimestampsNormalizedToUTC(t *testing.T) {
 	archived := filepath.Join(hub, fleetDir, archiveDir, "2026-06-09", rowFile(ws, uuid))
 	if _, err := os.Stat(archived); err != nil {
 		t.Errorf("archive bucket should use the UTC date (2026-06-09): %v", err)
-	}
-}
-
-// TestLifecycleDoneWorkstreamArchivesAllRows: the cross-workstream close-out
-// archives EVERY live row of the target (a dead sibling's session uuids are
-// unknowable, and a partial archive leaves the ghost alive) while another
-// workstream's rows survive untouched.
-func TestLifecycleDoneWorkstreamArchivesAllRows(t *testing.T) {
-	hub := t.TempDir()
-	ws := "widget-feature-abc123"
-	for _, uuid := range []string{"uuid-A", "uuid-B"} {
-		if err := Register(hub, Row{Workstream: ws, UUID: uuid}, fixedTime); err != nil {
-			t.Fatalf("Register %s: %v", uuid, err)
-		}
-	}
-	if err := Register(hub, Row{Workstream: "other-main-def456", UUID: "uuid-C"}, fixedTime); err != nil {
-		t.Fatalf("Register other: %v", err)
-	}
-
-	n, err := DoneWorkstream(hub, ws, fixedTime)
-	if err != nil {
-		t.Fatalf("DoneWorkstream: %v", err)
-	}
-	if n != 2 {
-		t.Errorf("archived %d rows, want 2", n)
-	}
-	for _, uuid := range []string{"uuid-A", "uuid-B"} {
-		if _, err := os.Stat(rowPath(hub, ws, uuid)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("live row %s still present after DoneWorkstream (err=%v)", uuid, err)
-		}
-		archived := filepath.Join(hub, fleetDir, archiveDir, fixedTime.Format(archiveDateLayout), rowFile(ws, uuid))
-		if got := readRowOrFail(t, archived); got.Status != StatusDone {
-			t.Errorf("archived row %s status = %q, want %q", uuid, got.Status, StatusDone)
-		}
-	}
-	if _, err := os.Stat(rowPath(hub, "other-main-def456", "uuid-C")); err != nil {
-		t.Errorf("unrelated workstream's row must survive a targeted done: %v", err)
-	}
-}
-
-// TestLifecycleDoneWorkstreamSkipsCorruptAndArchivesDriftedName: a corrupt row
-// file must not abort the sweep (its workstream can't be read — same leniency
-// as List), and a row whose FILENAME drifted from its identity hash (hand-copied
-// or renamed) still archives, because archiveRow moves the path it actually
-// scanned rather than recomputing it from the body — otherwise the drifted row
-// would be a permanent ghost every targeted done trips over.
-func TestLifecycleDoneWorkstreamSkipsCorruptAndArchivesDriftedName(t *testing.T) {
-	hub := t.TempDir()
-	ws := "widget-feature-abc123"
-	if err := Register(hub, Row{Workstream: ws, UUID: "uuid-A"}, fixedTime); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	// A matching row living under a filename its identity does not hash to.
-	drifted := filepath.Join(hub, fleetDir, "hand-copied"+rowExt)
-	if err := writeRow(drifted, Row{Workstream: ws, UUID: "uuid-B", Heartbeat: fixedTime.Format(heartbeatLayout)}); err != nil {
-		t.Fatalf("write drifted row: %v", err)
-	}
-	// A corrupt row file in the same dir.
-	if err := os.WriteFile(filepath.Join(hub, fleetDir, "corrupt"+rowExt), []byte("{not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	n, err := DoneWorkstream(hub, ws, fixedTime)
-	if err != nil {
-		t.Fatalf("DoneWorkstream: %v", err)
-	}
-	if n != 2 {
-		t.Errorf("archived %d rows, want 2 (registered + drifted-name)", n)
-	}
-	if _, err := os.Stat(drifted); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("drifted-name live row still present after DoneWorkstream (err=%v)", err)
-	}
-	archived := filepath.Join(hub, fleetDir, archiveDir, fixedTime.Format(archiveDateLayout), rowFile(ws, "uuid-B"))
-	if got := readRowOrFail(t, archived); got.Status != StatusDone {
-		t.Errorf("drifted-name row not archived terminal: %+v", got)
-	}
-}
-
-// TestLifecycleDoneWorkstreamNoRows: zero matches fails loud (a typo'd id must
-// never report success), on both an empty hub and one with only other rows.
-func TestLifecycleDoneWorkstreamNoRows(t *testing.T) {
-	hub := t.TempDir()
-	if _, err := DoneWorkstream(hub, "nope", fixedTime); !errors.Is(err, ErrRowNotFound) {
-		t.Errorf("DoneWorkstream on empty hub: got %v, want ErrRowNotFound", err)
-	}
-	if err := Register(hub, Row{Workstream: "present", UUID: "u"}, fixedTime); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DoneWorkstream(hub, "nope", fixedTime); !errors.Is(err, ErrRowNotFound) {
-		t.Errorf("DoneWorkstream with no matching rows: got %v, want ErrRowNotFound", err)
-	}
-}
-
-// TestDoneWorkstreamFleetPathAsFileErrors: the DoneWorkstream twin of
-// TestListFleetPathAsFileErrors — a <hub>/fleet that exists as a regular FILE
-// must surface as a real error, not ErrRowNotFound, so a broken surface is
-// never mistaken for "nothing to archive" (portable classification via
-// dirTrulyAbsent; unix ENOTDIR vs Windows ERROR_PATH_NOT_FOUND).
-func TestDoneWorkstreamFleetPathAsFileErrors(t *testing.T) {
-	hub := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hub, fleetDir), []byte("not a dir"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := DoneWorkstream(hub, "any", fixedTime)
-	if err == nil {
-		t.Fatal("DoneWorkstream on a fleet path that is a regular file must error")
-	}
-	if errors.Is(err, ErrRowNotFound) {
-		t.Fatalf("broken fleet surface misclassified as ErrRowNotFound: %v", err)
 	}
 }
 

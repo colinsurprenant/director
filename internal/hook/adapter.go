@@ -533,7 +533,7 @@ func inClaudePrintEnv() bool {
 //
 // Known and accepted: identity.Resolve writes .director/ into the subagent's
 // checkout, as an attended call does; and a row counts as live for
-// render.IdleAfter (4 hours) after its last heartbeat, so a subagent's last call
+// fleet.IdleAfter (4 hours) after its last heartbeat, so a subagent's last call
 // can keep the parent counted that long unless the parent's next Stop or
 // SessionEnd archives it.
 func subagentRefreshesRow(in Input) bool {

@@ -9,9 +9,8 @@ import (
 )
 
 // TestMain starts the suite from a clean environment and moves the hub and the
-// home directory under a temporary root: branchalive_test.go runs git, which reads its global configuration from
-// the home directory, so a test must not depend on the developer's: one that
-// commits sets a local identity.
+// home directory under a temporary root, so that a test which forgets to name its
+// own hub cannot reach the developer's (isolation_test.go checks it).
 func TestMain(m *testing.M) {
 	testenv.Clear()
 	remove, err := testenv.Isolate()

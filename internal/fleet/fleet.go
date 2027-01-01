@@ -4,8 +4,8 @@
 // single writer (its own session), so a whole-file rewrite per refresh is safe.
 //
 // A row carries only a heartbeat plus terminal markers — no liveness state is
-// ever self-declared (§5.5). Liveness (active/idle/dormant/gone) is DERIVED at read
-// time from heartbeat age plus branch existence, never stored (see liveness.go).
+// ever self-declared (§5.5). Whether a session is live is DERIVED at read time
+// from heartbeat age, never stored (see liveness.go).
 // Terminal `done` archives the row to <hub>/fleet/archive/<date>/ and never
 // deletes it.
 package fleet
@@ -40,14 +40,16 @@ var ErrRowNotFound = errors.New("fleet: row not found")
 
 // Row is one session's liveness record. The JSON tags are the on-disk shape.
 // Heartbeat is the only freshness signal (§5.5); Status carries a terminal
-// marker once the row is archived (empty while the row is live).
+// marker once the row is archived (empty while the row is live). Nothing reads
+// RepoKey, Handle, Branch or Dir back: they say whose row it is to a person who
+// opens the file.
 type Row struct {
 	Workstream string `json:"workstream"`
 	UUID       string `json:"uuid"`
-	RepoKey    string `json:"repo_key,omitempty"` // canonical repo-key; locates this workstream's LOG for status' blocked-on (§5.3)
+	RepoKey    string `json:"repo_key,omitempty"` // canonical repo-key (§5.3)
 	Handle     string `json:"handle,omitempty"`
-	Branch     string `json:"branch,omitempty"` // the workstream's branch; with Dir, lets liveness check the branch still exists (§5.5)
-	Dir        string `json:"dir,omitempty"`    // a working dir in the repo to run the branch check from — a deleted worktree makes git fail → gone
+	Branch     string `json:"branch,omitempty"` // the checkout's branch when the session registered
+	Dir        string `json:"dir,omitempty"`    // the session's working dir when it registered
 	Heartbeat  string `json:"heartbeat"`        // RFC3339Nano, set from the injected now
 	Status     string `json:"status,omitempty"` // terminal marker only; "" while live
 }
@@ -73,8 +75,7 @@ const (
 )
 
 // IsSessionUUID reports whether a row with this uuid stands for a running
-// session. The adopt and manual rows are not sessions, so concurrency counting (LiveSessions and the active
-// count in List) skips them while grouping and state derivation keep them.
+// session. The adopt and manual rows are not sessions, so LiveSessions skips them.
 func IsSessionUUID(uuid string) bool {
 	return uuid != AdoptUUID && uuid != ManualUUID
 }
@@ -135,9 +136,7 @@ func Done(hub, workstream, uuid string, now time.Time) error {
 	return archiveRow(hub, src, row, now)
 }
 
-// archiveRow marks row done and moves it from src (the path it actually lives
-// at — never recomputed from the body, so a row whose filename drifted from its
-// identity hash still archives cleanly) to the dated archive dir.
+// archiveRow marks row done and moves it from src to the dated archive dir.
 func archiveRow(hub, src string, row Row, now time.Time) error {
 	row.Status = StatusDone
 
@@ -156,56 +155,6 @@ func archiveRow(hub, src string, row Row, now time.Time) error {
 		return fmt.Errorf("fleet: remove live row after archive: %w", err)
 	}
 	return nil
-}
-
-// DoneWorkstream archives EVERY live row belonging to workstream — the
-// cross-workstream close-out (`done --workstream`, driven by /director:complete
-// targeting a dead sibling) uses it because a sibling's session uuids are
-// unknowable from outside, and archiving only some rows would leave the ghost
-// alive. Each matching row goes through the same terminal transition as Done.
-// Zero matches returns ErrRowNotFound so a typo'd workstream id fails loud
-// instead of reporting success. A corrupt row is skipped (its workstream can't
-// be read), consistent with List's leniency for ephemeral rows; a matching row
-// that vanishes mid-scan (a concurrent archive won the race) is skipped too —
-// its absence is the goal state, and aborting there would misreport a partial
-// success as "no live rows".
-//
-// Deliberately no branch-alive guard: archiving a still-active workstream by
-// mistake self-heals — Heartbeat is create-or-update, so the live session's
-// next hook fire re-materializes its row (liveness only; RepoKey/Branch/Dir
-// return on its next SessionStart register, so
-// Status's blocked-on and branch checks are degraded until then).
-func DoneWorkstream(hub, workstream string, now time.Time) (int, error) {
-	if workstream == "" {
-		return 0, fmt.Errorf("fleet: done requires a workstream")
-	}
-	dir := filepath.Join(hub, fleetDir)
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		if dirTrulyAbsent(dir, err) {
-			return 0, ErrRowNotFound
-		}
-		return 0, fmt.Errorf("fleet: read fleet dir: %w", err)
-	}
-	archived := 0
-	for _, e := range files {
-		if e.IsDir() || filepath.Ext(e.Name()) != rowExt {
-			continue
-		}
-		src := filepath.Join(dir, e.Name())
-		row, err := readRow(src)
-		if err != nil || row.Workstream != workstream {
-			continue
-		}
-		if err := archiveRow(hub, src, row, now); err != nil {
-			return archived, err
-		}
-		archived++
-	}
-	if archived == 0 {
-		return 0, ErrRowNotFound
-	}
-	return archived, nil
 }
 
 // rowFile is the per-row filename: <workstream>--<uuid>-<hash>.json. The slugged
