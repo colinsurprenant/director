@@ -932,6 +932,11 @@ func TestResolveLinks(t *testing.T) {
 			t.Errorf("%s: %s, %v; want %s", p, got, err, want)
 		}
 	}
+	if volume := filepath.VolumeName(root); len(volume) == 2 { // C:
+		if got, err := realPath(`\\?\` + root + `\a\b\..`); err != nil {
+			t.Errorf("a path that Windows takes to the letter: %s, %v", got, err)
+		}
+	}
 	plant(t, filepath.Join(root, "file"), "x\n")
 	if err := os.Symlink(filepath.FromSlash("gone/../a"), filepath.Join(root, "past-nothing")); err != nil {
 		t.Fatal(err)
@@ -1148,6 +1153,7 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 		"a .. in it":                         {deep, home + "/scratch/.."},
 		"a .. after an empty entry":          {deep, sep + home + "/scratch/.."},
 		"a .. after a missing folder":        {deep, root + "/nowhere/../home"},
+		"in quotes":                          {deep, `"` + home + `"`},
 		"the root":                           {deep, filepath.VolumeName(root) + string(filepath.Separator)},
 	}
 	if other := filepath.Join(root, "HOME", "scratch"); exists(other) {

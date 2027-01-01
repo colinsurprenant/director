@@ -174,9 +174,6 @@ func TestRepoKeyGitFailureSurfaces(t *testing.T) {
 			return runGit(dir, args...)
 		}
 		dir := newRepo(t)
-		if failing == "config" { // asked only where the URL can be the remote's name
-			mustGit(t, dir, "remote", "set-url", "origin", "origin")
-		}
 		key, err := repoKey(dir, git)
 		if !asked {
 			t.Errorf("git %s was never called, so this tests nothing", failing)
@@ -315,6 +312,9 @@ func TestIdentityFilesThatAreLinksAreRefused(t *testing.T) {
 				if strings.Contains(err.Error(), "MARKER") {
 					t.Errorf("the message repeats the linked file: %v", err)
 				}
+				if !strings.Contains(err.Error(), "; delete it") {
+					t.Errorf("no remedy for a link in the git dir: %v", err)
+				}
 				b, err := os.ReadFile(outside)
 				if target == "missing" {
 					if !os.IsNotExist(err) {
@@ -347,8 +347,8 @@ func TestOversizedIdentityFilesAreRefused(t *testing.T) {
 		dir := newRepo(t)
 		plantStore(t, dir, name, strings.Repeat("a", maxStateBytes+1))
 		named := filepath.Join(filepath.Base(dir), ".git", "director", name)
-		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), named) {
-			t.Errorf("%s over the limit: error %v, want a refusal that names the file", name, err)
+		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), named) || !strings.Contains(err.Error(), "; delete it") {
+			t.Errorf("%s over the limit: error %v, want a refusal that names the file and the remedy", name, err)
 		}
 		plantStore(t, dir, name, strings.Repeat("a", maxStateBytes))
 		if _, err := Resolve(dir); err != nil {

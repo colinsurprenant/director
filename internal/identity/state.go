@@ -23,7 +23,8 @@ const (
 // ErrUnsettled reports a checkout whose stored repo key Director cannot explain: it is
 // neither the key of the checkout's folder nor of one of its remotes, or two worktrees of
 // one repository hold different ones. Taking it could join another project, and dropping
-// it could hide the checkout's own, so the user decides.
+// it could hide the checkout's own, so the user decides. The same goes for a file of an
+// older version that cannot be used, since nobody knows what it held.
 var ErrUnsettled = errors.New("only the user can say which project this checkout belongs to")
 
 // unsettled names the file and not its key, and gives no command: agents act on what they
@@ -64,7 +65,7 @@ func rewritten(err error) error {
 	if errors.As(err, new(misfit)) {
 		return fmt.Errorf("%w; delete it and it is written again", err)
 	}
-	return fmt.Errorf("%w; do not delete it: it can hold what Director cannot work out again, so it has to be made readable", err)
+	return fmt.Errorf("%w; do not delete it: it can hold what Director cannot work out again, and Director has to be able to read it", err)
 }
 
 func emptyState(path string) error {

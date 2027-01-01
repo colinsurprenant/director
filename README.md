@@ -238,17 +238,18 @@ A new worktree now always belongs to the project of its repository. Before, one 
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 if [ -L .director ] || [ -L .director/repo-key ] || [ -L .director/workstream-id ]; then
   echo "nothing copied: .director, or a file in it, is a link"
+elif [ -n "$(git --icase-pathspecs ls-files -- .director)" ]; then
+  echo "nothing copied: the repository ships a .director, so v1.28.1 does nothing here"
 else
   shared="$(git rev-parse --git-common-dir)" && own="$(git rev-parse --git-dir)" && mkdir -p .director &&
     { [ -s .director/repo-key ] || cp "$shared/director/repo-key" .director/; } &&
     { [ -s .director/workstream-id ] || cp "$own/director/workstream-id" .director/; } &&
+    cmp "$shared/director/repo-key" .director/repo-key && cmp "$own/director/workstream-id" .director/workstream-id &&
     echo "ready for v1.28.1" || echo "not ready: this checkout could get another identity in v1.28.1"
 fi
 ```
 
-Where it finds a link, look at it first: v1.28.1 uses a `.director` that is a link, and refuses a file in it that is one.
-
-v1.28.1 does nothing in a checkout whose repository ships a `.director/`, whatever is in it.
+Where it finds a link, look at it first: v1.28.1 uses a `.director` that is a link, and refuses a file in it that is one. Where it says that two files differ, v1.28.1 would use the one in `.director/`: copy the other one over it if that is the one you want.
 
 **Coming from an older release,** read [Upgrading to v1.28.1](#upgrading-to-v1281) and what it points to as well.
 
@@ -600,7 +601,7 @@ Up to v1.28.1 both files were in `.director/` at the top of the checkout. Direct
 
 ### When Director refuses a checkout
 
-Director does nothing in a checkout where it cannot tell which project it belongs to, or whether it is yours. The commands exit with a message. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
+Director does nothing in a checkout where it cannot tell which project it belongs to, or whether it is yours. The commands exit with a message. A session starts without the state of the project, and the reason is in `health/hook.log`.
 
 **The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too. The choice is yours. Where a step here or further down deletes a file in a `.director`, look first whether that `.director` is a link (`ls -ld .director`). What is behind a link belongs to another checkout, so delete the link in place of the file.
 
@@ -616,14 +617,14 @@ Director does nothing in a checkout where it cannot tell which project it belong
 
 **The message names a file in `.director/` that Director cannot use:** a link, a file over 4 KiB, or one that cannot be read. If it is good and only cannot be read, make it readable. Otherwise:
 
-- **`workstream-id`:** delete that file and keep the `repo-key` beside it. The checkout stays in its project, under a new name.
-- **`repo-key`:** if you know the key, write it into `director/repo-key` in the shared git dir (`git rev-parse --git-common-dir`). Then delete the old file. Without a key there, Director works one out.
+- **`workstream-id`:** delete that file and keep the `repo-key` beside it. The checkout stays in its project, under a new name. Where `.director` is a link, save the key first: run the commands above that copy `repo-key` into the git dir, and only then delete the link.
+- **`repo-key`:** if you know the key, write it into `director/repo-key` in the shared git dir (`git rev-parse --git-common-dir`), and create the `director` folder there if it is missing. Then delete the old file. Without a key there, Director works one out.
 
 **The message says that git does not take a folder for the root of a checkout.** `core.worktree` or `core.bare` in its config says otherwise, or its `.git` is damaged. Director works again when git does there.
 
 **The message is git's own, about dubious ownership.** The repository belongs to another user. If you trust it, git's `safe.directory` setting covers Director too.
 
-**The message names a file in the git dir.** If it cannot be read, make it readable and do not delete it. If it is empty, a link, too large, or holds something that is no key, delete it and Director writes it again. That can be another key than before, when the repository got its first remote since: the project then looks empty, and its log is still in the hub, in the folder of `projects/` that has the old key for its name. If you had set the key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
+**The message names `director/repo-key` or `director/workstream-id` in the git dir.** If it cannot be read, make it readable and do not delete it. If it is empty, a link, too large, or holds something that is no key, delete it and Director writes it again. That can be another key than before, when the repository got its first remote since: the project then looks empty, and its log is still in the hub, in the folder of `projects/` that has the old key for its name. If you had set the key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
 
 The key is in the shared git dir (`git rev-parse --git-common-dir`), so changing it moves every worktree of the repository:
 
@@ -637,6 +638,7 @@ The key is in the shared git dir (`git rev-parse --git-common-dir`), so changing
 - **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
 - **A remote address made to pass for another,** such as `ssh://[other.example]@github.com/you/project` or `https://[::1]/github.com/you/project`: git asks the first host, and the key is the one of your project on the second. Look at `git remote -v` if someone gave you the address or a submodule brought it.
 - **An archive that brings its own `.git`.** It can hold any address and any key. It can also make git run a command, so do not use one you do not trust. The same goes for a `.git` that another account can write to.
+- **A git whose own protection is off.** With `core.protectNTFS` off on Windows, or `core.protectHFS` off on a Mac, a clone can write into `.git` itself: the key there, and settings that make git run a command.
 - **A submodule whose name is used again.** A pull request can keep the name and change the address. git keeps the submodule's git dir, and the key in it.
 - **A folder used again.** A repository without a remote is known by its folder, so another one made in the same place later gets its project.
 

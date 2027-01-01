@@ -29,6 +29,6 @@ The [design](../specs/2027-01-01-identity-in-git-dir-design.md) has the details,
 
 - A hook that runs on every tool call takes about 3 ms where it took about 30 (macOS, git 2.53, 50 runs).
 - `git clean` and `git add -A` no longer touch Director's files, and a worktree can be removed without `--force`.
-- Where the git dir cannot be written, every lookup starts over and asks git again, and the identity follows the remote and the branch. In a checkout that waits for the user's choice git is asked again each time too.
+- Where the git dir cannot be written, every lookup asks git again for what is missing there: an unsaved key follows the remote, and an unsaved id the branch. In a checkout that waits for the user's choice git is asked again each time too.
 - Director depends on git more than before: a folder that is no git checkout has no place for an identity that its content cannot reach.
 - An old key that Director cannot explain stops it until the user has chosen, where earlier versions used it.

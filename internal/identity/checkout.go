@@ -57,8 +57,8 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 	if !here.IsDir() {
 		return "", nil, fmt.Errorf("%s is not a directory", dir)
 	}
-	ceiling := ceilings(at)
-	var below os.FileInfo // the folder the walk came up from
+	var ceiling func(string, os.FileInfo) bool // made on the first step up, since it can look at slow drives
+	var below os.FileInfo                      // the folder the walk came up from
 	for {
 		own := filepath.Join(at, ".git")
 		fi, err := os.Stat(own)
@@ -80,7 +80,10 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 			}
 		}
 		parent := filepath.Dir(at)
-		if parent == at || ceiling(parent, nil) { // not looked at: it can be a slow drive
+		if ceiling == nil {
+			ceiling = ceilings(at)
+		}
+		if parent == at || ceiling(parent, nil) { // before it is looked at
 			return "", nil, fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 		}
 		up, err := os.Stat(parent)
@@ -107,7 +110,8 @@ func ceilings(at string) func(path string, fi os.FileInfo) bool {
 	}
 	var entries []entry
 	resolve := true
-	for _, dir := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
+	// Not filepath.SplitList, which takes quotes off on Windows. git does not.
+	for _, dir := range strings.Split(os.Getenv("GIT_CEILING_DIRECTORIES"), string(filepath.ListSeparator)) {
 		if dir == "" {
 			resolve = false
 			continue
@@ -216,8 +220,12 @@ func resolveLinks(path string) (string, error) {
 			continue
 		}
 		if part == ".." {
-			// The system goes into a folder before it comes out of it again.
-			inside := at + string(filepath.Separator) + "."
+			// The system goes into a folder before it comes out of it again. On Unix that
+			// takes the right to enter it. On Windows . can be a name, in a path after \\?\.
+			inside := at
+			if runtime.GOOS != "windows" {
+				inside += "/."
+			}
 			if fi, err := os.Stat(inside); err != nil {
 				return "", err
 			} else if !fi.IsDir() {

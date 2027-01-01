@@ -20,8 +20,8 @@ type Workstream struct {
 	ID      string
 	RepoKey string
 	Branch  string // as HEAD names it now, for people to read; empty where it does not say
-	// Unsaved is set when the git dir could not be written. Every lookup then derives
-	// again, so the key follows the remote and the ID follows the branch.
+	// Unsaved is set when the git dir could not be written. Every lookup then derives again
+	// what is missing there: a key follows the remote, and an ID the branch.
 	Unsaved bool
 }
 

@@ -126,7 +126,7 @@ A git call that fails is an error, and nothing is saved: whatever can fail is as
 
 **An error** is as today: a command exits with the message, and a hook writes it to `health/hook.log`.
 
-**A stop** is the error of §5.4 that only the user can settle: a stored key Director cannot explain.
+**A stop** is the error of §5.4 that only the user can settle: a stored key Director cannot explain, or an old file it cannot use.
 
 **A notice** comes with an answer the user may not expect. There are two, each given once, at first sight:
 
@@ -135,7 +135,7 @@ A git call that fails is an error, and nothing is saved: whatever can fail is as
 
 Stops and notices also reach the session, which v1.28.1 does not do: SessionStart puts one fixed sentence in the block, asking the agent to tell the user that Director needs them in this checkout, and that the README section says why. The message of the command names the old file. None of these texts contains a stored key, an address, or a command that settles the matter, because agents act on what they read (repokey.go:93-95).
 
-**When something cannot be saved,** answer with what was found. The id is never saved without the key. The next lookup does it all again, the old files included, so there a file planted later still counts (§8). In a new checkout that means the key follows the remote, and the id follows the branch, until something can save them. Commands say on stderr that the identity is not saved here.
+**When something cannot be saved,** answer with what was found. The id is never saved without the key. The next lookup makes again what is still missing, from the old files too, so there a file planted later still counts (§8). In a new checkout that means an unsaved key follows the remote, and an unsaved id the branch, until something can save them. Commands say on stderr that the identity is not saved here.
 
 This happens in Codex: in its `workspace-write` sandbox `.git` is read-only. It ends with the first hook, because Codex runs hooks outside its sandbox: the hooks of the canary run of 2026-07-22 (0.144.6) wrote their log outside the workspace, and the source of 0.179.0 starts them with a plain process spawn (R, `codex-rs/hooks/src/engine/command_runner.rs`).
 
@@ -205,6 +205,8 @@ The first row that fits decides:
 | 4 | an old key the checkout has a right to | the old one |
 | 5 | any other old key | stop |
 | 6 | no old key | the key of §5.2 |
+
+An old file that is a link, too large or not readable stops the checkout as well, the id included: nobody knows what it held.
 
 **A checkout has a right to** the path key of its shared git dir and to the key of any of its remotes, each by §5.2 or by the rule of v1.28.1. That covers a repository that got its remote after its first session, a fork whose `upstream` was added later, and every project whose key would get a hash now. On the maintainer's machine, of 37 checkouts 23 hold the key of their remote and 14 their path key. None holds anything else, and none is tracked (R, read-only scan).
 

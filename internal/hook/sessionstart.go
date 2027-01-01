@@ -148,8 +148,8 @@ const unsettledText = "Director does nothing in this checkout until the user has
 // handleSessionStart derives identity, refreshes the fleet row, and writes the
 // Ground-Truth injection. It degrades gracefully at every step: a fleet write
 // failure still injects context; an identity failure means there is nothing to
-// ground, so it logs and injects nothing (the session still starts — never
-// blocked). A muted session (a subagent, a Claude Code print-mode run) never
+// ground, so it logs and injects nothing, or unsettledText where the user has to
+// choose (the session still starts — never blocked). A muted session (a subagent, a Claude Code print-mode run) never
 // reaches it: Dispatch decides that first (muteReason). A session with no id is
 // filtered here so it doesn't pollute fleet/.
 func handleSessionStart(in Input, out io.Writer, hub string) error {
@@ -160,8 +160,8 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 	ws, err := identity.Resolve(in.CWD)
 	if err != nil {
 		// No identity means no project to ground against (cwd isn't a git repo,
-		// or git is unavailable). Log and inject nothing: the session starts
-		// without Director state rather than failing (§5.4 graceful degrade).
+		// or git is unavailable). Log it: the session starts without Director state
+		// rather than failing (§5.4 graceful degrade).
 		logFailure(hub, EventSessionStart, in.SessionID, fmt.Sprintf("resolve workstream from %q: %v", in.CWD, err))
 		if errors.Is(err, identity.ErrUnsettled) {
 			return writeSessionStartContext(out, unsettledText, agentFlavor(in))
