@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // copilotHooksPathEnv lets a caller (and the tests) redirect the Copilot target,
@@ -39,10 +40,10 @@ const copilotHooksPathEnv = "DIRECTOR_COPILOT_HOOKS_PATH"
 // copilotAgentMarker prefixes every command string this install writes. It is
 // load-bearing twice over: it is the FLAVOR signal internal/hook reads
 // (agentFlavor's env channel — Copilot payloads are otherwise indistinguishable
-// from Claude Code's), and it is the ownership tag the recognizer accepts, the
-// direct analog of the settings merge's `_managedBy` tag. Being carried in the
-// command string rather than a sibling JSON field is deliberate: it is the one
-// part of the file that also has to survive into the hook process.
+// from Claude Code's), and part of the whole-command shape ownership recognizes.
+// Being carried in the command string rather than a sibling JSON field is
+// deliberate: it is the one part of the file that also has to survive into the
+// hook process.
 const copilotAgentMarker = "DIRECTOR_HOOK_AGENT=copilot"
 
 // copilotHooksVersion is the schema version Copilot expects at the file's root
@@ -114,14 +115,15 @@ var copilotWrittenRootFields = map[string]bool{"version": true, "hooks": true}
 type copilotHooksMap map[string][]map[string]json.RawMessage
 
 // copilotEventState is what one event key in a hooks file holds, from the
-// recognizer's point of view. The three facts are separate on purpose: OWNERSHIP
+// recognizer's point of view. The facts are separate on purpose: OWNERSHIP
 // (may Director rewrite or delete this file) and LIVENESS (do Director commands
 // in it still need the shared shims) are different questions, and conflating
 // them is how a file with one user-added command gets its shims reclaimed out
 // from under Director's still-live entries.
 type copilotEventState struct {
-	owned   bool // holds a Director command
-	tagged  bool // every Director command here carries the agent tag
+	owned   bool // holds a command Director may rewrite
+	live    bool // holds a command that may invoke Director's shims
+	tagged  bool // every live Director command here carries the agent tag
 	foreign bool // holds a command Director does not own
 }
 
@@ -311,7 +313,7 @@ func CopilotHooksFilePresent(path string) bool {
 		return false
 	}
 	for _, s := range facts.events {
-		if s.owned {
+		if s.live {
 			return true
 		}
 	}
@@ -331,7 +333,7 @@ func CopilotMissingEvents(path string) []string {
 	}
 	var missing []string
 	for _, e := range copilotEntries {
-		if facts.events[e.event].owned || containsName(missing, e.event) {
+		if facts.events[e.event].live || containsName(missing, e.event) {
 			continue
 		}
 		missing = append(missing, e.event)
@@ -356,7 +358,7 @@ func CopilotUntaggedEvents(path string) []string {
 	var untagged []string
 	for _, e := range copilotEntries {
 		s := facts.events[e.event]
-		if !s.owned || s.tagged || containsName(untagged, e.event) {
+		if !s.live || s.tagged || containsName(untagged, e.event) {
 			continue
 		}
 		untagged = append(untagged, e.event)
@@ -450,16 +452,16 @@ func copilotRefusalReason(data []byte) string {
 	if !facts.rootRecognized() {
 		return fmt.Sprintf("it carries top-level field(s) Director never writes (%s) — this verb rewrites the file whole, and rewriting it would silently drop data Director does not even model (upgrade Director if Copilot's format has moved on, or keep that content in another *.json in the same directory, which Copilot loads too)", strings.Join(facts.foreignRoot, ", "))
 	}
-	var owned, foreign []string
+	var live, foreign []string
 	for event, s := range facts.events {
-		if s.owned {
-			owned = append(owned, event)
+		if s.live {
+			live = append(live, event)
 		}
 		if s.foreign {
 			foreign = append(foreign, event)
 		}
 	}
-	if len(owned) > 0 {
+	if len(live) > 0 {
 		sort.Strings(foreign)
 		return fmt.Sprintf("it carries commands Director does not own (under %s) and this verb rewrites the file whole; move those to another *.json in the same directory, which Copilot loads too", strings.Join(foreign, ", "))
 	}
@@ -553,13 +555,17 @@ func copilotScan(data []byte) (copilotFileFacts, bool) {
 	for event, entries := range hooks {
 		s := copilotEventState{tagged: true} // vacuous until a Director command says otherwise
 		for _, e := range entries {
-			if !copilotOwnedEntry(e, commands) {
-				s.foreign = true
-				continue
+			bash := copilotStringField(e, "bash")
+			if copilotStringField(e, "type") == "command" && copilotLiveCommand(bash, commands) {
+				s.live = true
+				if !copilotTaggedCommand(bash) {
+					s.tagged = false
+				}
 			}
-			s.owned = true
-			if !copilotTaggedCommand(copilotStringField(e, "bash")) {
-				s.tagged = false
+			if copilotOwnedEntry(e, commands) {
+				s.owned = true
+			} else {
+				s.foreign = true
 			}
 		}
 		facts.events[event] = s
@@ -598,10 +604,37 @@ func copilotStringField(e map[string]json.RawMessage, key string) string {
 	return s
 }
 
-// copilotOwnedCommand reports whether one command string is Director's: it
-// carries our agent tag, or it invokes one of our shim paths. Two proofs, the
-// same pair (and the same reasoning) as directorOwned's tag-or-path test.
+// copilotOwnedCommand recognizes only whole commands Director writes. It
+// accepts the exact current shim paths (with or without the agent tag), and a
+// tagged, single path to a known shim from an earlier install at another
+// location. A shell expression containing one of those paths is not ours to
+// overwrite or remove.
 func copilotOwnedCommand(bash string, commands []string) bool {
+	path, tagged := strings.CutPrefix(bash, copilotAgentMarker+" ")
+	for _, command := range commands {
+		if path == command {
+			return true
+		}
+	}
+	// Older installs may point elsewhere. Their unquoted path must be a
+	// single literal shell word; anything ambiguous is refused, not lost.
+	if !tagged || path == "" || strings.IndexFunc(path, unicode.IsSpace) >= 0 ||
+		strings.ContainsAny(path, "`$'\";&|()<>#*?[]{}~!=") ||
+		(filepath.Separator != '\\' && strings.ContainsRune(path, '\\')) {
+		return false
+	}
+	for _, shim := range ExpectedShims() {
+		if filepath.Base(path) == shim && filepath.Clean(path) == path {
+			return true
+		}
+	}
+	return false
+}
+
+// copilotLiveCommand asks whether a command might still run one of our shims.
+// A user-added wrapper is not ours to rewrite, but sibling uninstalls must
+// still spare the shared files it refers to.
+func copilotLiveCommand(bash string, commands []string) bool {
 	if copilotTaggedCommand(bash) {
 		return true
 	}
