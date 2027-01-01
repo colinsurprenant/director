@@ -40,8 +40,8 @@ const flushNudgeText = "Director: context is accumulating. If you've made a deci
 // debounced flush nudge. It is best-effort throughout: any bookkeeping failure
 // logs and degrades, never an error to CC.
 func handlePostToolUse(in Input, out io.Writer, hub string) error {
-	// Identity is resolved ONCE for the whole hot path — it shells out to git,
-	// and both the heartbeat and the handoff nudge need the same workstream.
+	// Identity is resolved ONCE for the whole hot path — it can start git
+	// (at first sight, and where .git is not the user's), and both the heartbeat and the handoff nudge need the same workstream.
 	// A session with no session_id (throwaway) skips both: it must not
 	// materialize a liveness row (H3). A muted subagent never gets here: Dispatch
 	// returns before this handler, so its calls reach neither the nudges nor the

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/colinsurprenant/director/internal/event"
 )
@@ -30,7 +29,7 @@ var ErrUnsettled = errors.New("only the user can say which project this checkout
 // unsettled names the file and not its key, and gives no command: agents act on what they
 // read here, and the choice is the user's.
 func unsettled(path string) error {
-	return fmt.Errorf("the repo key in %s is not one this checkout explains, so Director does nothing here: %w; the choices are under \"When Director refuses a checkout\" in its README: ask the user before you change anything", shown(path), ErrUnsettled)
+	return fmt.Errorf("the repo key in %s is not one this checkout explains, so Director does nothing here: %w; the choices are under \"When Director refuses a checkout\" in its README: ask the user before you change anything", path, ErrUnsettled)
 }
 
 // keyPath is in the shared git dir, so that all worktrees of a repository have one key.
@@ -46,10 +45,17 @@ func storedKey(path string) (string, error) {
 	if err != nil || !found {
 		return "", err
 	}
+	if key == "" {
+		return "", emptyState(path)
+	}
 	if !event.ValidRepoKey(key) {
-		return "", fmt.Errorf("the repo key stored in %s cannot name a project folder (letters, digits, '.', '_' and '-', and on Windows no name it reserves), so Director does not use it; if nobody set it by hand, delete that file and the key is derived again, and if someone did, read \"When Director refuses a checkout\" in Director's README first, or the project's log stays under the old name", shown(path))
+		return "", fmt.Errorf("the repo key stored in %s cannot name a project folder (letters, digits, '.', '_' and '-', and on Windows no name it reserves), so Director does not use it; if nobody set it by hand, delete that file and the key is derived again, and if someone did, read \"When Director refuses a checkout\" in Director's README first, or the project's log stays under the old name", path)
 	}
 	return key, nil
+}
+
+func emptyState(path string) error {
+	return fmt.Errorf("%s is empty; if that is still so when you try again, delete it and it is written again", path)
 }
 
 // readState returns the trimmed content of an identity file, and whether there is one. A
@@ -85,11 +91,19 @@ func createState(path, val string) error {
 	if err := link(tmp, path); err == nil || errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	// This filesystem has no hard links.
-	if _, err := os.Lstat(path); err == nil {
-		return fs.ErrExist
+	// This filesystem has no hard links. The file is created for this process alone, and
+	// is empty until the next line has run. Who reads it then gets an error and no key, where
+	// a rename could give two worktrees a key each.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
 	}
-	return os.Rename(tmp, path)
+	_, werr := f.WriteString(val + "\n")
+	if err := errors.Join(werr, f.Close()); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 // replaceState saves val at path, over what is there.
@@ -127,11 +141,10 @@ type oldState struct {
 }
 
 // oldFile reports whether an older version can have left a file at path. Director never
-// made a folder there, so one came with the repository, and so did a .director that is a
-// file.
+// made a folder there.
 func oldFile(path string) (bool, error) {
 	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+	if err != nil && absent(err) {
 		return false, nil
 	}
 	return err == nil && !fi.IsDir(), err
@@ -139,33 +152,43 @@ func oldFile(path string) (bool, error) {
 
 // readOld returns the old files of the checkout at top that are the user's own: both, or
 // the key only, for a checkout whose id is none of the caller's business.
+//
+// git is asked before anything looks into .director, which can be a link the repository
+// ships, to a place that cannot be read or that leads back to itself.
 func readOld(top string, git gitRunner, withID bool) (oldState, error) {
-	old := oldState{keyPath: filepath.Join(top, oldDir, keyFile)}
-	idPath := filepath.Join(top, oldDir, idFile)
-	hasKey, err := oldFile(old.keyPath)
-	if err != nil {
-		return oldState{}, err
-	}
-	hasID := false
-	if withID {
-		if hasID, err = oldFile(idPath); err != nil {
-			return oldState{}, err
+	dir := filepath.Join(top, oldDir)
+	old := oldState{keyPath: filepath.Join(dir, keyFile)}
+	if fi, err := os.Lstat(dir); err != nil {
+		if absent(err) {
+			return old, nil
 		}
-	}
-	if !hasKey && !hasID {
+		return oldState{}, err
+	} else if fi.Mode().IsRegular() {
 		return old, nil
 	}
 	shippedKey, shippedID, err := shipped(top, git)
 	if err != nil {
 		return oldState{}, err
 	}
-	if hasKey && !shippedKey {
-		if old.key, _, err = readState(old.keyPath); err != nil {
+	for _, f := range []struct {
+		path string
+		skip bool
+		into *string
+	}{
+		{old.keyPath, shippedKey, &old.key},
+		{filepath.Join(dir, idFile), shippedID || !withID, &old.id},
+	} {
+		if f.skip {
+			continue
+		}
+		there, err := oldFile(f.path)
+		if err != nil {
 			return oldState{}, err
 		}
-	}
-	if hasID && !shippedID {
-		if old.id, _, err = readState(idPath); err != nil {
+		if !there {
+			continue
+		}
+		if *f.into, _, err = readState(f.path); err != nil {
 			return oldState{}, err
 		}
 	}
@@ -179,7 +202,7 @@ func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 // user's own files beside the ones a pull request ships.
 //
 // The match ignores case, because .Director opens as .director on the usual macOS
-// and Windows filesystems. It is a global option and not pathspec magic, so an
+// and Windows filesystems. Where it is another file it does not count. It is a global option and not pathspec magic, so an
 // environment that turns pathspec matching off makes git fail, and that is an error and
 // no permission.
 //
@@ -197,18 +220,26 @@ func shipped(top string, git gitRunner) (key, id bool, err error) {
 		out, err = git(top, "-c", "core.fsmonitor=", "--icase-pathspecs", "ls-files", "-z", "--", oldDir)
 	}
 	if err != nil {
-		return false, false, fmt.Errorf("cannot tell whether git tracks %s: %w", shown(filepath.Join(top, oldDir)), err)
+		return false, false, fmt.Errorf("cannot tell whether git tracks %s: %w", filepath.Join(top, oldDir), err)
 	}
 	if leftBySubmodule(filepath.Join(top, oldDir)) {
 		return true, true, nil
 	}
+	is := func(tracked, own string) bool {
+		if tracked == own || !strings.EqualFold(tracked, own) {
+			return tracked == own
+		}
+		a, aerr := os.Lstat(filepath.Join(top, tracked))
+		b, berr := os.Lstat(filepath.Join(top, own))
+		return aerr != nil || berr != nil || os.SameFile(a, b)
+	}
 	for path := range strings.SplitSeq(out, "\x00") {
 		switch {
-		case strings.EqualFold(strings.TrimSuffix(path, "/"), oldDir): // with a slash: a folder in a sparse index
+		case is(strings.TrimSuffix(path, "/"), oldDir): // with a slash: a folder in a sparse index
 			return true, true, nil
-		case strings.EqualFold(path, oldDir+"/"+keyFile):
+		case is(path, oldDir+"/"+keyFile):
 			key = true
-		case strings.EqualFold(path, oldDir+"/"+idFile):
+		case is(path, oldDir+"/"+idFile):
 			id = true
 		}
 	}

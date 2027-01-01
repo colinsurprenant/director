@@ -1,19 +1,24 @@
 package identity
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
-// checkout is a git checkout as its files describe it.
+// checkout is a git checkout as its files describe it. The folders are real paths: git
+// leaves relative paths in its files, and .. after a link leads elsewhere than its text says.
 type checkout struct {
-	top    string // the root of the work tree
-	gitDir string // its own git dir
-	common string // the git dir all worktrees of the repository share
-	agreed bool   // git was asked about top, and takes it for the root of a checkout
+	top      string // the root of the work tree
+	gitDir   string // its own git dir
+	common   string // the git dir all worktrees of the repository share
+	agreed   bool   // git was asked about top, and takes it for the root of a checkout
+	gitNamed string // the git dir git gave then
 }
 
 // owned reports whether a file is the user's own. It is a variable because a test
@@ -23,72 +28,134 @@ var owned = ownedByUser
 // findRoot walks up from dir to the folder that holds a .git, and returns what that
 // entry leads to. Nothing is opened yet.
 //
-// A folder that is a link is left for its target before the walk goes on to the parent, so
-// the parents are the real ones. filepath.EvalSymlinks would do that at once, but it
-// fails below a Windows junction.
-//
 // Only the name .git counts. git itself takes any folder that looks like a git
 // directory for a repository, so a repository can commit one as plain files and have
 // git read the config in it. What a repository cannot ship is a .git: git tracks no
 // path with that name in it. The environment plays no part either, so an exported
 // GIT_DIR cannot point a lookup elsewhere.
 //
-// A .git that is neither a file nor a folder with a HEAD is passed over, as git does.
+// A .git that is neither a file nor a folder with a HEAD is passed over, as git does. Like
+// git, the walk ends where the filesystem does, and a folder inside a git dir is in no
+// checkout.
 func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", nil, err
 	}
-	// Without this a deleted folder would belong to the checkout around it.
-	if fi, err := os.Stat(abs); err != nil {
+	// Before the walk, so that every parent is the real one: a link a repository ships
+	// must not lead the walk to a neighbour.
+	at, err := realPath(abs)
+	if err != nil {
 		return "", nil, err
-	} else if !fi.IsDir() {
-		return "", nil, fmt.Errorf("%s is not a directory", shown(dir))
 	}
-	at, links := abs, 0
+	here, err := os.Stat(at)
+	if err != nil {
+		return "", nil, err
+	}
+	if !here.IsDir() {
+		return "", nil, fmt.Errorf("%s is not a directory", dir)
+	}
+	var below os.FileInfo // the folder the walk came up from
 	for {
 		own := filepath.Join(at, ".git")
-		if fi, err := os.Stat(own); err == nil {
-			if fi.Mode().IsRegular() {
+		fi, err := os.Stat(own)
+		switch {
+		case err != nil && !absent(err):
+			return "", nil, err // not "no .git here", or the checkout around it would be taken
+		case err == nil && fi.Mode().IsRegular():
+			return at, fi, nil
+		case err == nil && fi.IsDir():
+			if below != nil && os.SameFile(fi, below) {
+				return "", nil, fmt.Errorf("%s is inside a git directory: %w", dir, ErrNotGitRepo)
+			}
+			if _, err := os.Lstat(filepath.Join(own, "HEAD")); err == nil {
 				return at, fi, nil
 			}
-			if fi.IsDir() {
-				if _, err := os.Lstat(filepath.Join(own, "HEAD")); err == nil {
-					return at, fi, nil
-				}
-			}
-		}
-		if target, ok := linkTarget(at); ok && links < maxLinks {
-			at = target
-			links++
-			continue
 		}
 		parent := filepath.Dir(at)
-		if parent == at {
-			return "", nil, fmt.Errorf("%s: %w", shown(dir), ErrNotGitRepo)
+		up, err := os.Stat(parent)
+		if parent == at || err != nil || !sameFilesystem(here, up) {
+			return "", nil, fmt.Errorf("%s: %w", dir, ErrNotGitRepo)
 		}
-		at = parent
+		at, here, below = parent, up, here
 	}
 }
 
-// maxLinks ends a walk through links that lead to each other.
+// sameFilesystem is a variable because a test cannot mount one.
+var sameFilesystem = onOneFilesystem
+
+// absent reports whether err says that there is no such file, and not that it could not be
+// looked at.
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// realPath returns path, which has to exist, without links. It may hold .. after a link,
+// and then leads where the system would.
+func realPath(path string) (string, error) {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real, nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return "", err
+	}
+	// It is there, and EvalSymlinks fails all the same: below a Windows junction, which Go
+	// does not take for a link.
+	return resolveLinks(path)
+}
+
+// maxLinks ends a path through links that lead to each other.
 const maxLinks = 255
 
-// linkTarget returns where path leads when it is a link. Go calls a Windows junction
-// irregular and not a symlink, and reads its target all the same.
+// resolveLinks resolves an absolute path from its root down, so that the target of each
+// link is read from the real folder the link is in.
+func resolveLinks(path string) (string, error) {
+	split := func(p string) []string {
+		return strings.FieldsFunc(p, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
+	}
+	rootOf := func(p string) string { return filepath.VolumeName(p) + string(filepath.Separator) }
+	at := rootOf(path)
+	rest := split(path[len(filepath.VolumeName(path)):])
+	for links := 0; len(rest) > 0; {
+		part := rest[0]
+		rest = rest[1:]
+		if part == "." {
+			continue
+		}
+		if part == ".." {
+			at = filepath.Dir(at)
+			continue
+		}
+		next := filepath.Join(at, part)
+		target, ok := linkTarget(next)
+		if !ok {
+			at = next
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", fmt.Errorf("%s leads through too many links", path)
+		}
+		switch {
+		case filepath.IsAbs(target):
+			at = rootOf(target)
+			target = target[len(filepath.VolumeName(target)):]
+		case target != "" && os.IsPathSeparator(target[0]): // on Windows, from the root of this volume
+			at = rootOf(at)
+		}
+		rest = append(split(target), rest...)
+	}
+	return at, nil
+}
+
+// linkTarget returns what a link holds. Go calls a Windows junction irregular and not a
+// symlink, and reads its target all the same.
 func linkTarget(path string) (string, bool) {
 	fi, err := os.Lstat(path)
 	if err != nil || fi.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
 		return "", false
 	}
 	target, err := os.Readlink(path)
-	if err != nil {
-		return "", false
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
-	}
-	return filepath.Clean(target), true
+	return target, err == nil
 }
 
 // locate finds the checkout dir is in, from files. It starts git only where the files
@@ -112,7 +179,11 @@ func locate(dir string, git gitRunner) (checkout, error) {
 	if err := c.vouch(git, root, link, entry); err != nil {
 		return checkout{}, err
 	}
-	if !entry.IsDir() {
+	if entry.IsDir() {
+		if c.gitDir, err = realPath(c.gitDir); err != nil {
+			return checkout{}, err
+		}
+	} else {
 		// A linked worktree, a submodule, or a git dir kept elsewhere. As git reads it:
 		// all but the line ending is the path.
 		target, err := readSmall(c.gitDir, entry)
@@ -121,7 +192,7 @@ func locate(dir string, git gitRunner) (checkout, error) {
 		}
 		target, ok := strings.CutPrefix(strings.TrimRight(target, "\r\n"), "gitdir: ")
 		if !ok || target == "" {
-			return checkout{}, fmt.Errorf("%s names no git directory", shown(c.gitDir))
+			return checkout{}, fmt.Errorf("%s names no git directory", c.gitDir)
 		}
 		if c.gitDir, err = c.follow(git, top, target); err != nil {
 			return checkout{}, err
@@ -137,21 +208,33 @@ func locate(dir string, git gitRunner) (checkout, error) {
 		if c.common, err = c.follow(git, c.gitDir, strings.TrimRight(target, "\r\n")); err != nil {
 			return checkout{}, err
 		}
+	} else if !absent(err) {
+		return checkout{}, err // a worktree would pass for a repository of its own
+	}
+	if c.agreed {
+		return c, c.compare()
 	}
 	return c, nil
 }
 
-// follow returns the git dir that target names, seen from the folder from.
+// follow returns the real path of the git dir that target names, seen from the real folder
+// from.
 func (c *checkout) follow(git gitRunner, from, target string) (string, error) {
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(from, target)
+		target = from + string(filepath.Separator) + target // not Join: it would clean .. by its text
 	}
-	target = filepath.Clean(target)
-	fi, err := os.Stat(target)
-	if err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("the git directory of %s is not at %s", shown(c.top), shown(target))
+	dir, err := realPath(target)
+	if err != nil {
+		return "", fmt.Errorf("the git directory of %s is not where its files say: %w", c.top, err)
 	}
-	return target, c.vouch(git, fi)
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("the git directory of %s is no directory: %s", c.top, dir)
+	}
+	return dir, c.vouch(git, fi)
 }
 
 // vouch makes sure the files are the user's before they are read. Otherwise whoever
@@ -173,7 +256,7 @@ func (c *checkout) vouch(git gitRunner, files ...os.FileInfo) error {
 // take the root itself for the git dir ("."), which reads a config the repository
 // shipped.
 //
-// It compares no path, since git on Windows may spell one in a way Go does not.
+// What it accepts compares no path, since git on Windows may spell one in a way Go does not.
 func (c *checkout) ask(git gitRunner) error {
 	if c.agreed {
 		return nil
@@ -187,10 +270,32 @@ func (c *checkout) ask(git gitRunner) error {
 	}
 	answer := strings.SplitN(out, "\n", 3)
 	if len(answer) != 3 || answer[0] != "true" || answer[1] != "" || answer[2] == "" || answer[2] == "." {
-		return fmt.Errorf("git does not take %s for the root of a checkout, or reads another repository there, so Director does nothing here; \"When Director refuses a checkout\" in its README says more", shown(c.top))
+		return c.disagree()
 	}
+	c.gitNamed = answer[2]
 	c.agreed = true
 	return nil
+}
+
+// compare checks that the git dir the files led to is the one git uses. Where git spells
+// its path in a way this system does not know there is nothing to compare.
+func (c *checkout) compare() error {
+	named := c.gitNamed
+	if !filepath.IsAbs(named) {
+		named = filepath.Join(c.top, named)
+	}
+	gits, err := os.Stat(named)
+	if err != nil {
+		return nil
+	}
+	if own, err := os.Stat(c.gitDir); err != nil || !os.SameFile(own, gits) {
+		return c.disagree()
+	}
+	return nil
+}
+
+func (c *checkout) disagree() error {
+	return fmt.Errorf("git does not take %s for the root of a checkout, or reads another repository there, so Director does nothing here; \"When Director refuses a checkout\" in its README says more", c.top)
 }
 
 // headBranch is the branch HEAD names, for people to read in a fleet row. It is empty
@@ -221,10 +326,10 @@ const maxStateBytes = 4096
 // pipe would block and this runs on every tool call.
 func readSmall(path string, fi os.FileInfo) (string, error) {
 	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it", shown(path))
+		return "", fmt.Errorf("%s is not a regular file, so Director neither reads nor writes it", path)
 	}
 	if fi.Size() > maxStateBytes {
-		return "", fmt.Errorf("%s is larger than anything it should hold (%d bytes), so Director does not read it", shown(path), fi.Size())
+		return "", fmt.Errorf("%s is larger than anything it should hold (%d bytes), so Director does not read it", path, fi.Size())
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

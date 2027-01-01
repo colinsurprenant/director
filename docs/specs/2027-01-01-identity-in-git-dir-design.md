@@ -1,6 +1,6 @@
 # Identity in the git dir: design
 
-Status: approved 2027-01-01, after three reviews. Nothing here is built. Line references are to `main` at `3a1d38a` (v1.28.1 plus docs).
+Status: approved 2027-01-01. Built: sections 3, 4, 5.3 and 5.4, with the keys of v1.28.1. Not built: sections 5.1 and 5.2 and the notices of 4.5. Line references are to `main` at `3a1d38a` (v1.28.1 plus docs), from before the change.
 
 Tags: **R** read or run (a file:line, or a probe of 2027-01-01 with git 2.53 on macOS, in throwaway repositories), **D** derived from those, **U** unverified, with the check that would settle it.
 
@@ -12,7 +12,7 @@ Today a checkout's identity is two files in its work tree, `.director/repo-key` 
 
 Success criteria:
 
-1. Once a checkout has been seen, nothing in its work tree is read. Before that, a file there can confirm a key the checkout has a right to, and never gives it another one.
+1. Once the identity of a checkout is saved, nothing in its work tree is read. Before that, a file there can confirm a key the checkout has a right to, and never gives it another one.
 2. A lookup in a checkout seen before starts no git process on macOS and Linux, and one on Windows or as root.
 3. Two addresses that name different repositories give different keys, within the limits of §8.
 4. An existing checkout keeps its key and its workstream id without a question when its stored key is one §5.4 can explain. Otherwise it stops and the user is told. No key changes silently.
@@ -49,7 +49,7 @@ Two things get better on the way:
 - **A new worktree always joins its repository's project.** Today each worktree derives its own key, so when the main checkout stored its key before the repository had a remote, a worktree made later gets another one, and the project is split in two.
 - **Nothing is left in the work tree.** `.director/.gitignore` is no longer needed (`ensureStateIgnored`, gitignore.go:41). Tools that refuse to remove a worktree with untracked files no longer trip over Director.
 
-The files keep their format and limits: one line, 4 KiB at most, a regular file and not a link (`readState`, repokey.go:299), and a key that `event.ValidRepoKey` accepts. They are written through a temp file. The id is renamed into place. The key is hard-linked into place, which fails when there is one already (R): then go through §5.4 again, so that two worktrees first seen at the same moment cannot give their repository two keys. Where the filesystem has no hard links, it is renamed too.
+The files keep their format and limits: one line, 4 KiB at most, a regular file and not a link (`readState`, repokey.go:299), and a key that `event.ValidRepoKey` accepts. They are written through a temp file. The id is renamed into place. The key is hard-linked into place, which fails when there is one already (R): then go through §5.4 again, so that two worktrees first seen at the same moment cannot give their repository two keys. Where the filesystem has no hard links, the key file is created exclusively and then written. A reader in between finds it empty, which is an error and no key.
 
 ## 4. A lookup
 
@@ -57,13 +57,16 @@ The files keep their format and limits: one line, 4 KiB at most, a regular file 
 
 ### 4.1 Find the checkout, from files
 
-Walk up from `dir`, which has to exist, leaving each folder that is a link for its target, so that the parents are the real ones (`filepath.EvalSymlinks` fails below a Windows junction). At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
+Resolve the links in `dir`, which has to exist, from the root down, and walk up from there. A walk over the path as it was typed is wrong: after a link, `..` leads elsewhere than the text says, and two links that a repository ships can lead it to a neighbour. (`filepath.EvalSymlinks` does this, and fails below a Windows junction, so there Director resolves the path itself.) Every folder below is a real path for the same reason: git writes `../.git/modules/sub` and `../..` into its files.
+
+The walk ends at the edge of the filesystem, as git's does, and a folder inside a git dir is in no checkout. At each folder, look at an entry named exactly `.git`. Its type is taken before anything is opened, and after following a link, as git does (R):
 
 - a folder that holds a `HEAD` is the git dir;
 - a regular file of at most 4 KiB is a pointer: `gitdir: ` and a path, relative to the file's folder unless absolute. Any other content is an error;
-- anything else, a folder without a `HEAD` or a pipe among them, is passed over, as git does (R).
+- anything else, a folder without a `HEAD` or a pipe among them, is passed over, as git does (R);
+- one that cannot be looked at is an error. Passed over, it would hand the folder to the checkout around it.
 
-The shared git dir is what `<git dir>/commondir` names, relative to the git dir unless absolute, or the git dir itself when there is no such file.
+The shared git dir is what `<git dir>/commondir` names, relative to the git dir unless absolute, or the git dir itself when there is no such file. Any other failure to look at it is an error, or a worktree would pass for a repository of its own.
 
 `GIT_DIR` and `GIT_WORK_TREE` play no part, so what the user exported can no longer point a lookup elsewhere. A folder that merely looks like a git dir is not named `.git`, so the walk goes past it and finds the real checkout. v1.28.1 refuses there.
 
@@ -105,7 +108,7 @@ An id that is not a valid name is returned as it is, as today (workstream.go:52-
 | a `.git` file that names nothing | exit 128 | refused |
 | another user's repository | exit 128 | refused |
 
-No path is compared, so a git that prints `/c/...` on Windows is no longer a question.
+These answers compare no path, so a git that prints `/c/...` on Windows is no longer a question. The git dir of the third one is then compared, as a file, with the one §4.1 found. They have to be the same, unless the path git prints means nothing to this system.
 
 Every git call runs in that root, without the variables that move a repository: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_PREFIX` and `GIT_IMPLICIT_WORK_TREE`. Those that carry configuration stay, since a container can set `safe.directory` through them. `--git-dir=<path>` is never passed: with it, git skips the ownership check (R).
 
@@ -117,7 +120,7 @@ Every git call runs in that root, without the variables that move a repository: 
 
 The calls made here read no index and run no configured command: with 16 hostile settings planted, `rev-parse`, `remote`, `remote get-url` and `branch --show-current` ran none, and `git status` in the same repository ran one (R).
 
-A git call that fails is an error, and nothing is saved. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. One failure is an answer: `git remote get-url` exits with 2 for a remote without an address, which a `remote.origin.*` setting in the user's own config is enough to cause. With such a setting in the repository's config it gives the remote's name instead (R), and v1.28.1 makes the key `origin` of that. In both cases try the next remote, and after the last one the repository has none.
+A git call that fails is an error, and nothing is saved: whatever can fail is asked first. Today a failing `git remote` counts as having no remote (repokey.go:178-181), which would now be saved for the whole repository. A remote can have settings and no address, for example from a `remote.origin.*` line in the user's own config. `git remote get-url` then fails, with an exit code that depends on the version, or gives the remote's name (R), which can be an address too. So `git config --get-all remote.<name>.url` says first whether there is one.
 
 ### 4.5 Errors, stops, notices, and nowhere to save
 
@@ -132,7 +135,7 @@ A git call that fails is an error, and nothing is saved. Today a failing `git re
 
 Stops and notices also reach the session, which v1.28.1 does not do: SessionStart puts one fixed sentence in the block, asking the agent to tell the user that Director needs them in this checkout, and that the README section says why. The message of the command names the old file. None of these texts contains a stored key, an address, or a command that settles the matter, because agents act on what they read (repokey.go:93-95).
 
-**When something cannot be saved,** answer with what was found. The id is never saved without the key. The next lookup does it all again. In a new checkout that means the key follows the remote, and the id follows the branch, until something can save them. Commands say on stderr that the identity is not saved here.
+**When something cannot be saved,** answer with what was found. The id is never saved without the key. The next lookup does it all again, the old files included, so there a file planted later still counts (§8). In a new checkout that means the key follows the remote, and the id follows the branch, until something can save them. Commands say on stderr that the identity is not saved here.
 
 This happens in Codex: in its `workspace-write` sandbox `.git` is read-only. It ends with the first hook, because Codex runs hooks outside its sandbox: the hooks of the canary run of 2026-07-22 (0.144.6) wrote their log outside the workspace, and the source of 0.179.0 starts them with a plain process spawn (R, `codex-rs/hooks/src/engine/command_runner.rs`).
 
@@ -184,7 +187,7 @@ What the common forms give (R):
 
 An older version left `repo-key` and `workstream-id` in `<root>/.director/`. They are looked at only at first sight.
 
-An old file counts as absent when it is a folder, which Director never made, when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
+git is asked before anything looks into `.director`, which can be a link the repository ships. An old file counts as absent when it is a folder, which Director never made, when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. A name git tracks in another case counts when it opens the same file. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
 
 In a linked worktree the main checkout's `repo-key` is always looked at as well, by the same rules, and never its id. The main checkout is the folder that holds the shared git dir, when that is named `.git`. In other layouts it is not looked for, and row 1 below catches a difference later.
 
@@ -244,9 +247,10 @@ Reading the address from `.git/config` directly was tried: a prototype agreed wi
 - **A submodule whose name is used again.** A pull request can keep the name and change the address. git keeps the git dir, and the identity with it.
 - **A path key names a place.** A repository made where another one without a remote used to be takes its project.
 - **Names that differ only in case** share a hub folder on macOS and Windows, as today, also where the server tells them apart.
-- **A planted `.director/`** that git does not show as tracked, there before Director first sees the checkout: left by `git apply` or an archive without `.git`, or under a name only the filesystem takes for `.director`. Its key makes the checkout stop, or join the project whose key v1.28.1 gave for the checkout's own address. So it takes a planted file and an address made for it together: `acme-foo/bar` with a planted key joins `acme/foo-bar`, with a notice. Its id can put events under a wrong name, in the right project.
+- **A planted `.director/`** that git does not show as tracked, there before Director has saved an identity: left by `git apply` or an archive without `.git`, or under a name only the filesystem takes for `.director`. Its key makes the checkout stop, or join the project whose key v1.28.1 gave for the checkout's own address. So it takes a planted file and an address made for it together: `acme-foo/bar` with a planted key joins `acme/foo-bar`, with a notice. Its id can put events under a wrong name, in the right project.
 - **A pull request that ships `.director/repo-key`,** checked out before the new version first sees the checkout. git replaces the user's ignored file with the shipped one and removes it on the way back (R), so an old path key is lost, as today. The first notice then tells the user that the hub holds a project under it.
-- **A mounted volume inside a checkout.** git stops at a filesystem boundary and the walk does not, so a folder there belongs to the checkout around it.
+- **A `.git` that another account can write to.** git trusts the config in it, so that account can already have git run a command as the user.
+- **`GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`.** git lets the user say where a search for a repository ends. Director does not read them, by its own rule for git's variables (`internal/testenv`), so a folder below such a limit belongs to the checkout around it, and a checkout that spans filesystems is not found from the inner one.
 
 Closed compared with v1.28.1, for checkouts first seen by the new version and without a planted `.director/`: `acme-foo/bar` against any project of `acme/foo-bar`; malformed addresses. And for all of them: a planted key of a project the address has nothing to do with; an exported `GIT_DIR` or `GIT_WORK_TREE`.
 

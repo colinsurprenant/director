@@ -57,11 +57,9 @@ type Result struct {
 // path was taken).
 func Adopt(hub, dir string) (Result, error) {
 	// Fail fast on non-git dirs with a typed error: adoption is structurally
-	// git-dependent (its identity comes from git — see the informed-adoption
-	// spec's "Non-git directories"), and the rev-parse failure buried in
-	// Resolve's chain carries no remedy for the human. Returned unwrapped: the
-	// ErrNotGitRepo path already names the dir, and the fallback (git missing,
-	// permissions) names the failing probe.
+	// git-dependent (its identity is kept in the git dir — see the informed-adoption
+	// spec's "Non-git directories"). Returned unwrapped: the error already names the
+	// dir, and the command adds the remedy.
 	if err := identity.EnsureGitRepo(dir); err != nil {
 		return Result{}, err
 	}

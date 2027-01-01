@@ -135,17 +135,21 @@ func remoteURLs(dir string, git gitRunner, max int) ([]string, error) {
 		if len(urls) == max {
 			break
 		}
-		url, err := git(dir, "remote", "get-url", name)
-		// git lists a remote that has any setting, without a URL too. Asked for it, git
-		// exits with 2 when the setting is in the user's own config, and gives the name
-		// of the remote when it is in the repository's.
-		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 2 {
+		// git lists a remote that has any setting, without a URL too, as one in the user's
+		// own config. Asked for the URL it then fails, or gives the name of the remote,
+		// which can also be a URL. So the config says first whether there is one.
+		_, err := git(dir, "config", "--get-all", "remote."+name+".url")
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if url != "" && url != name {
+		url, err := git(dir, "remote", "get-url", "--", name)
+		if err != nil {
+			return nil, err
+		}
+		if url != "" {
 			urls = append(urls, url)
 		}
 	}

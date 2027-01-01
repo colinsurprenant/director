@@ -11,9 +11,8 @@ import (
 
 // TestEnsureGitRepo: both failure shapes must map to the typed ErrNotGitRepo
 // (the CLI's fail-fast remedy hangs off errors.Is) — a plain non-git dir, and a
-// bare repo, where the probe exits 0 but answers "false" (checking the exit code
-// alone would let it through). A real work tree — even an empty `git init` with
-// no commits — must pass.
+// bare repo, which has no .git in it. A real work tree — even an empty `git init`
+// with no commits — must pass.
 func TestEnsureGitRepo(t *testing.T) {
 	nongit := t.TempDir()
 	if err := EnsureGitRepo(nongit); !errors.Is(err, ErrNotGitRepo) {

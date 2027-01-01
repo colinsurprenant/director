@@ -384,7 +384,7 @@ the same files and have not been run. Antigravity-specific notes:
 - **Where `agy` does not see the whole repository, that rule is not enough.** The sandbox shows the folder you open
   `agy` in. When a part of the repository is outside that folder, `git` fails there, and so does every `director`
   command that finds the project from the checkout. `director doctor` does not check for this.
-  - In a linked git worktree the error is `not a git repository`. Add `"read_file(/Users/you/repo/.git)"` to the
+  - In a linked git worktree the error says that the git directory is not where the checkout's files say. Add `"read_file(/Users/you/repo/.git)"` to the
     same list, for the main repository's `.git`. That is enough for `director`, but not for an agent to commit from
     the sandbox.
   - In a subfolder of a repository the error is `unable to get current working directory`. Open `agy` at the root of

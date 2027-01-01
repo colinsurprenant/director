@@ -974,11 +974,21 @@ func TestPreInvocationSaysOnceThatTheUserHasToChoose(t *testing.T) {
 	}
 	f.block(got)
 	f.record("PLANNER_RESPONSE", "MODEL", "done")
+	f.record("USER_INPUT", "USER_EXPLICIT", "and now")
 	for n := range 3 {
 		if got := f.callN(n); got != "" {
 			t.Errorf("a later turn, call %d, sent %q", n, got)
 		}
 	}
+	// Inside that turn too.
+	f.compaction()
+	f.record("PLANNER_RESPONSE", "MODEL", "")
+	if got := f.callN(3); !strings.HasSuffix(got, unsettledText) {
+		t.Errorf("after a compaction inside a turn the call sent %q", got)
+	} else {
+		f.block(got)
+	}
+	f.record("PLANNER_RESPONSE", "MODEL", "done")
 	f.slashCompact(false)
 	f.record("USER_INPUT", "USER_EXPLICIT", "go on")
 	if got := f.callN(0); !strings.HasSuffix(got, unsettledText) {

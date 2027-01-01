@@ -4,7 +4,7 @@ Accepted limitations and known weak points, each with the reason it is accepted.
 
 ## Concurrency: shared-write surfaces and known races
 
-Many short-lived processes write shared files at the same time: several `director` commands, and one hook process per tool call. This section records how each shared file is written and which races are known. Of these files the event log is the system of record. The fleet rows, the health log, the nudge files and the render manifest hold liveness and health data. The identity files, the CHARTER, `.director/.gitignore` and the installer files are durable configuration, and a bad write there is not telemetry loss: the persisted repo key and workstream id decide which log and workstream an event is routed to, and the CHARTER is injected into sessions.
+Many short-lived processes write shared files at the same time: several `director` commands, and one hook process per tool call. This section records how each shared file is written and which races are known. Of these files the event log is the system of record. The fleet rows, the health log, the nudge files and the render manifest hold liveness and health data. The identity files, the CHARTER and the installer files are durable configuration, and a bad write there is not telemetry loss: the persisted repo key and workstream id decide which log and workstream an event is routed to, and the CHARTER is injected into sessions.
 
 A concurrency audit on 2026-07-02, prompted by the marker race found in PR #6, examined the event log, the health log, the fleet rows and the two nudge files. It accepted some of the races it found as benign, and queued a fix for the tool counter, which has since landed. Later review found cases its reasoning did not cover; they are stated under [Known races](#known-races). The audit has not been redone, so its verdicts are provisional, and this section does not restate them as settled. Redoing it is open work.
 
@@ -20,7 +20,7 @@ A new shared-write surface needs its own row here.
 | Flush-nudge counter (opt-in, `DIRECTOR_FLUSH_NUDGE_EVERY`) | appends one byte; the count is the file size | `bumpToolCounter`, `internal/hook/posttooluse.go` |
 | Handoff-nudge marker (opt-in, `DIRECTOR_HANDOFF_NUDGE_TOKENS`) | created with `O_EXCL`, removed to re-arm | `internal/hook/handoffnudge.go` |
 | Render manifest | a temp file, renamed into place | `WriteManifest`, `internal/render/render.go` |
-| Identity files in the git dir | the workstream id: a temp file, renamed into place; the repo key: a temp file, hard-linked into place, which fails when there is one already, and renamed where the filesystem has no hard links | `createState` and `replaceState`, `internal/identity/state.go` |
+| Identity files in the git dir | the workstream id: a temp file, renamed into place; the repo key: a temp file, hard-linked into place, which fails when there is one already; where the filesystem has no hard links, an exclusive create and then a write, and a reader in between gets an error and no key | `createState` and `replaceState`, `internal/identity/state.go` |
 | CHARTER scaffold | an exclusive create, then a write | `internal/adopt/adopt.go` |
 | Files `director install` and `director uninstall` manage | written by a command the user runs, not by hooks | `internal/install/` |
 
@@ -78,7 +78,7 @@ Hooks run in the directory of the repository a session opened, so nothing they s
 
 **The Antigravity sandbox row looks at the hub's path and at one settings file.** So the row can be a ✓ while a `director` command fails in the sandbox:
 
-- in a linked git worktree or a subfolder of a repository, where the sandbox does not show the whole repository, `git rev-parse` fails, and with it every command that finds the project from the checkout (`internal/identity/workstream.go`);
+- in a linked git worktree or a subfolder of a repository, where the sandbox does not show the whole repository, the git dir cannot be found, and every command that finds the project from the checkout fails (`internal/identity/checkout.go`);
 - a project folder that is a symlink to a place outside the hub is not covered by the rule, which names the hub (`AntigravityHubAccess`, `internal/install/antigravity.go`);
 - a deny can come from somewhere else than that file: the Project and Shared scopes of Antigravity's `/permissions`, which are kept in a form Antigravity does not document, or the settings one session was given with `agy --settings`.
 

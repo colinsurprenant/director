@@ -453,6 +453,10 @@ func TestTrackedIdentityStateIsIgnored(t *testing.T) {
 		if _, err := runGit(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in"); err != nil {
 			t.Skipf("this git has no sparse index: %v", err)
 		}
+		// The checkout has no such folder now, and git lists it as one entry, also when
+		// there is a file in its place.
+		mustGit(t, dir, "config", "sparse.expectFilesOutsideOfPatterns", "true")
+		plantState(t, dir, "repo-key", "github.com-acme-neighbour\n")
 		if ws, err := Resolve(dir); err != nil || ws.RepoKey != "github.com-acme-widget" {
 			t.Errorf("%+v, %v although git tracks the folder", ws, err)
 		}
@@ -549,8 +553,10 @@ func TestTrackedIdentityStateIsIgnored(t *testing.T) {
 			}
 		}
 		mustGit(t, dir, "add", "-f", ".")
-		if got := mustKey(t, dir); got != "github.com-acme-widget" {
-			t.Errorf("key = %q", got)
+		key := pathKeyOf(t, dir)
+		plantState(t, dir, "repo-key", key+"\n")
+		if got := mustKey(t, dir); got != key {
+			t.Errorf("key = %q, want the user's own %q", got, key)
 		}
 	})
 

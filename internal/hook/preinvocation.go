@@ -99,6 +99,9 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 		// long turn.
 		var err error
 		if ws, err = identity.Resolve(in.CWD); err != nil {
+			if errors.Is(err, identity.ErrUnsettled) {
+				return writeUnsettled(out, hub)
+			}
 			return nil
 		}
 	} else if readErr != nil {
@@ -114,11 +117,14 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 // tellUnsettled delivers unsettledText as the block is delivered, once and again after a
 // compaction, under the marker of a checkout without names.
 func tellUnsettled(in Input, out io.Writer, hub string) error {
-	marker := groundTruthMarker(hub, identity.Workstream{})
-	if last, _ := lastDelivery(in.TranscriptPath, marker, true); last.due(true) == "" {
+	if last, _ := lastDelivery(in.TranscriptPath, groundTruthMarker(hub, identity.Workstream{}), true); last.due(true) == "" {
 		return nil
 	}
-	return writeSessionStartContext(out, marker+"\n"+unsettledText, flavorAntigravity)
+	return writeUnsettled(out, hub)
+}
+
+func writeUnsettled(out io.Writer, hub string) error {
+	return writeSessionStartContext(out, groundTruthMarker(hub, identity.Workstream{})+"\n"+unsettledText, flavorAntigravity)
 }
 
 // markerLead starts every marker, whatever the names after it.

@@ -24,7 +24,7 @@ Director's hooks run with your privileges when a coding agent starts a session, 
 
 **A repository you open is not trusted.** Which project it belongs to is kept in its git dir, where it cannot ship a file, and Director uses nothing that git tracks in a `.director/` folder, where older versions kept it. These are vulnerabilities, and reports about them are welcome:
 
-- a repository that makes Director read or write a file outside the hub and the repository's own git dir, apart from reading its `.director/` once
+- a repository that makes Director read or write a file outside the hub and the repository's own git dir, apart from reading its `.director/`, which it does until it has saved an identity
 - a repository that gets its own text into a session as Director state
 - text from a repository or an event that reaches your terminal as an escape sequence, except the body `director show` prints, which is the record exactly as stored (`show --json` escapes it)
 - a change to your agent's settings by `director install` or `uninstall` beyond Director's own entries

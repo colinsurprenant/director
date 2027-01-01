@@ -26,8 +26,22 @@ var ErrNotGitRepo = errors.New("not inside a git work tree")
 // EnsureGitRepo verifies dir is inside a git work tree, from files alone.
 func EnsureGitRepo(dir string) error {
 	_, _, err := findRoot(dir)
-	return err
+	return printable(err)
 }
+
+// printable makes the text of err fit for a terminal and for an agent to read. A path in
+// it can be a submodule's, which is the repository's text.
+func printable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return printableError{err}
+}
+
+type printableError struct{ error }
+
+func (e printableError) Error() string { return shown(e.error.Error()) }
+func (e printableError) Unwrap() error { return e.error }
 
 // gitRunner runs git in dir and returns stdout without its last line ending, and
 // otherwise as it is: a path may end in a space or a tab. It is the injectable

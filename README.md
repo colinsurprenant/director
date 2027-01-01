@@ -225,24 +225,29 @@ Director keeps the two small files that say which project a checkout belongs to 
 From v1.28.1, replacing the binary is the whole upgrade. Each checkout moves over by itself the next time Director runs in it. The log format and the installed files do not change, and running sessions can go on.
 
 1. **Upgrade every `director` binary** a hook or shell can reach. An older one still works beside it, but writes `.director/` again.
-2. **If a session says that Director needs you in a checkout,** run `director render` there. The key stored in it is not one Director can explain: the repository was renamed on its server, the folder was moved, the key was set by hand, or two worktrees hold different ones. The notes for v1.28.1 said to leave such keys alone, and the key still counts once you have confirmed it: [When Director refuses a checkout](#when-director-refuses-a-checkout) has the steps.
+2. **If a session says that Director needs you in a checkout,** run `director render` there. The key stored in it is not one Director can explain: the repository was renamed on its server, its folder was moved or is mounted at another path, as in a container, the key was set by hand or comes from an address an older release read in another way, or two worktrees hold different ones. The notes for v1.28.1 said to leave such keys alone, and the key still counts once you have confirmed it: [When Director refuses a checkout](#when-director-refuses-a-checkout) has the steps.
 3. **If you had committed `.director/`,** Director ignores the committed files. Where the key in them is not the one it finds itself, the project looks empty: its log is still in the hub, and the same section says how to choose the key.
 
 A new worktree now always belongs to the project of its repository. Before, one made after the repository got its first remote could start a project of its own.
 
 **Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has run in every checkout of a repository, they have no use but the way back. `~/.director` is not one of them: it is your hub.
 
-**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In checkouts first used since the upgrade it works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity there, run this first, at the top of each such checkout:
+**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade there is none, and it works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It does nothing where a `.director` exists:
 
 ```bash
-mkdir -p .director
-cp "$(git rev-parse --git-common-dir)/director/repo-key" .director/
-cp "$(git rev-parse --git-dir)/director/workstream-id" .director/
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+[ -e .director ] || [ -L .director ] || { mkdir .director &&
+  cp "$(git rev-parse --git-common-dir)/director/repo-key" .director/ &&
+  cp "$(git rev-parse --git-dir)/director/workstream-id" .director/; }
 ```
+
+v1.28.1 does nothing in a checkout whose repository ships a `.director/`, whatever is in it.
 
 **Coming from an older release,** read [Upgrading to v1.28.1](#upgrading-to-v1281) and what it points to as well.
 
 ## Upgrading to v1.28.1
+
+**Going straight to v1.29.0 or later?** Then skip step 2 and what this section says about stored keys and rare addresses: [Upgrading to v1.29.0](#upgrading-to-v1290) replaces them.
 
 **This is a security fix. Upgrade soon if you ever run an agent in a repository, or on a pull request, that someone else wrote.** Every earlier release trusts the `.director/` folder it finds in a checkout, and a repository can ship one. With it, a repository could:
 
@@ -582,22 +587,22 @@ $DIRECTOR_HUB/
 └── health/                 # hook health log + render manifests
 ```
 
-In each repository, inside its git dir: `director/repo-key`, which every worktree shares (`git rev-parse --git-common-dir` prints where), and `director/workstream-id`, one per worktree (`git rev-parse --git-dir`). Both are tiny and written once, when Director first sees the checkout. Nothing is written to the work tree, so `git status`, `git add -A` and `git clean` see nothing of Director's, and a clone does not copy them. Where `.git` cannot be written, as in some sandboxes, Director works the identity out again each time, and its commands say so.
+In each repository, inside its git dir: `director/repo-key`, which every worktree shares (`git rev-parse --git-common-dir` prints where), and `director/workstream-id`, one per worktree (`git rev-parse --git-dir`). Both are tiny and written once, when Director first sees the checkout. It finds the checkout as git does, from the folder up to the one that holds a `.git`, and no further than the filesystem goes. It does not read `GIT_DIR`, `GIT_WORK_TREE` or `GIT_CEILING_DIRECTORIES`. Nothing is written to the work tree, so `git status`, `git add -A` and `git clean` see nothing of Director's, and a clone does not copy them. Where the git dir cannot be written, as in some sandboxes, Director works the identity out again each time, and its commands say so.
 
-Up to v1.28.1 both files were in `.director/` at the top of the checkout. Director reads them there once, when it first sees the checkout, and never writes there again.
+Up to v1.28.1 both files were in `.director/` at the top of the checkout. Director reads them there when it first sees the checkout, and never again once it has saved its own. It never writes there.
 
 ### When Director refuses a checkout
 
 Director does nothing in a checkout where it cannot tell which project it belongs to, or whether it is yours. The commands exit with a message. A session starts without a Ground Truth block, and the reason is in `health/hook.log`.
 
-**The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved, and a key set by hand. The session says so too. The choice is yours:
+**The message names a `.director/repo-key`.** An older Director, or you, or someone whose files you have, stored a key there that this checkout does not explain: it is not the key of its folder, nor of one of its remotes, or another worktree of the same repository has a different one. Common reasons are a repository that was renamed on its server, a folder that was moved or that a container mounts at another path, and a key set by hand. The session says so too. The choice is yours:
 
-- **You do not know the file, or someone else wrote the code:** delete `.director/repo-key`. Director then uses the repository's own key.
-- **The key in the file is the one you want:** look for it in `projects/` in your hub to be sure, then run this at the top of the checkout. Every worktree of the repository follows it from then on.
+- **You do not know the file, or someone else wrote the code:** delete `.director/repo-key` and `.director/workstream-id`, both. Director then uses the repository's own key and a name of its own.
+- **The key in the file is the one you want:** look for it in `projects/` in your hub to be sure, then run this at the top of the checkout the message names, which can be the repository's main one. Every worktree of the repository follows it from then on.
 
   ```bash
-  d="$(git rev-parse --git-common-dir)/director"
-  mkdir -p "$d" && cp .director/repo-key "$d/repo-key"
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+  d="$(git rev-parse --git-common-dir)" && mkdir -p "$d/director" && cp .director/repo-key "$d/director/repo-key"
   ```
 
 - **Two worktrees disagree:** run the same in the one whose key you want to keep, and delete `.director/repo-key` in the other.
@@ -608,14 +613,18 @@ Director does nothing in a checkout where it cannot tell which project it belong
 
 **The message names a file in the git dir.** It is empty, a link, or holds something that is no key. Delete it and Director writes it again. If you had set the key by hand, rename the project's folder in the hub and the key together instead, or its log stays under the old name.
 
-To make a clone join a project, copy `director/repo-key` from the git dir of one of the project's checkouts to the clone's. To make a checkout leave a project, write a key of its own into that file (letters, digits, `.`, `_` and `-`), and delete its `.director/repo-key` if it has one.
+The key is in the shared git dir (`git rev-parse --git-common-dir`), so changing it moves every worktree of the repository:
+
+- **To make a clone join a project,** copy `director/repo-key` from the shared git dir of one of the project's checkouts to the clone's. Create the `director` folder there if it is missing.
+- **To make a repository leave a project,** write a key of its own into that file (letters, digits, `.`, `_` and `-`), and delete `.director/repo-key` in every checkout of it that still has one.
 
 **What a repository can ship.** git tracks nothing inside `.git`, so what someone else commits cannot name a project. A `.director/` that git tracks is ignored. These cases stay open:
 
-- **Files that git does not show as tracked,** there before Director first saw the checkout: after `git apply` of someone's pull request, or in a source archive you turned into a repository yourself. A `repo-key` among them makes Director stop, unless it is a key the checkout explains. A `workstream-id` can file events under a wrong name, in the right project.
+- **Files that git does not show as tracked,** there before Director first saw the checkout: after `git apply` of someone's pull request, or in a source archive you turned into a repository yourself. A `repo-key` among them makes Director stop, unless it is a key the checkout explains. A `workstream-id` can file events under a wrong name, in the right project. Where the git dir cannot be written, this goes for files that come later too. On an HFS+ volume (the Mac format before APFS), and on Windows with git's `core.protectNTFS` off, a plain clone is enough: a name that only the filesystem takes for `.director` is not one git shows.
+- **A pull request that ships `.director/repo-key`,** checked out before Director has moved your old one. git replaces your file, which it ignores, and removes it on the way back. If your key was the one of the folder, from before the repository had a remote, the project looks empty: its log is still in the hub, and copying the key back as above brings it back.
 - **A repository named to look like yours.** The key joins host, owner and name with `-`, so `acme-foo/bar` and `acme/foo-bar` share one.
 - **A remote address made to pass for another,** such as `ssh://[other.example]@github.com/you/project` or `https://[::1]/github.com/you/project`: git asks the first host, and the key is the one of your project on the second. Look at `git remote -v` if someone gave you the address or a submodule brought it.
-- **An archive that brings its own `.git`.** It can hold any address and any key. It can also make git run a command, so do not use one you do not trust.
+- **An archive that brings its own `.git`.** It can hold any address and any key. It can also make git run a command, so do not use one you do not trust. The same goes for a `.git` that another account can write to.
 - **A submodule whose name is used again.** A pull request can keep the name and change the address. git keeps the submodule's git dir, and the key in it.
 - **A folder used again.** A repository without a remote is known by its folder, so another one made in the same place later gets its project.
 

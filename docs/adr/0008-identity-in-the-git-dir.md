@@ -12,9 +12,9 @@ v1.28.1 asked git on every lookup whether it tracks anything in that folder, and
 ## Decision
 
 1. **The repo key is kept in the shared git dir and the workstream id in the worktree's own.** git tracks nothing there, so a repository cannot ship a file into it. All worktrees of a repository share one key.
-2. **The checkout is found from files,** by the exact name `.git`, and its owner is checked as git does. Where the owner is not the user, and on Windows, git is asked.
+2. **The checkout is found from files,** by the exact name `.git`, after every link in the path is resolved, and its owner is checked as git does. Where the owner is not the user, and on Windows, git is asked.
 3. **git is asked for the rest once,** when Director first sees a checkout. After that a lookup reads files.
-4. **Files of older versions are taken over once,** when the checkout explains their key: it is the key of its folder or of one of its remotes. Otherwise Director stops, and the session says that the user has to choose.
+4. **Files of older versions are taken over once,** when the checkout explains their key: it is the key of its folder or of one of its remotes, and no other checkout of the repository has a different one. Otherwise Director stops, and the session says that the user has to choose.
 
 The [design](../specs/2027-01-01-identity-in-git-dir-design.md) has the details, the tests and the gaps that stay open.
 
@@ -29,6 +29,6 @@ The [design](../specs/2027-01-01-identity-in-git-dir-design.md) has the details,
 
 - A hook that runs on every tool call takes about 3 ms where it took about 30 (macOS, git 2.53, 50 runs).
 - `git clean` and `git add -A` no longer touch Director's files, and a worktree can be removed without `--force`.
-- Where the git dir cannot be written, every lookup starts over, and the identity follows the remote and the branch.
+- Where the git dir cannot be written, every lookup starts over and asks git again, and the identity follows the remote and the branch. In a checkout that waits for the user's choice git is asked again each time too.
 - Director depends on git more than before: a folder that is no git checkout has no place for an identity that its content cannot reach.
 - An old key that Director cannot explain stops it until the user has chosen, where earlier versions used it.
