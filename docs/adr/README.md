@@ -20,3 +20,4 @@ One file per decision, numbered in the order they were written: `NNNN-short-titl
 | [0005](0005-workstream-identity-and-exact-retirement.md) | A line of work has a name chosen at write time, and retirement is exact | Accepted |
 | [0006](0006-a-decision-is-superseded-explicitly.md) | A decision is superseded only through an explicit `--supersedes` | Accepted |
 | [0007](0007-a-close-says-how-the-item-ended.md) | A close says how the item ended | Accepted |
+| [0008](0008-identity-in-the-git-dir.md) | Identity is kept in the git dir | Accepted |
