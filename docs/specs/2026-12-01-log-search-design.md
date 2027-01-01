@@ -205,7 +205,8 @@ prints that hit with the lifecycle `unknown`, so one odd line does not hide the 
 | No term and no filter, an unknown kind or flag, an empty filter value, a bad project key, a limit below 1 | 2 |
 
 Zero hits is not an error: the answer "nothing recorded" is a result. When the log itself
-holds no events (a wrong directory, a mistyped `--project`), stderr says so.
+holds no events (a wrong directory), stderr says so. A `--project` key that no project
+has, a mistyped one for example, is refused instead: the project cannot be resolved.
 
 ### Determinism and cost
 

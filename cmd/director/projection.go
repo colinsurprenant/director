@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/colinsurprenant/director/internal/event"
 	"github.com/colinsurprenant/director/internal/render"
@@ -131,13 +132,20 @@ func runBrief(args []string) int {
 		return 2
 	}
 
-	hub, err := hubRoot()
+	// Not projectTarget for both: without --project, brief covers the whole hub and
+	// needs no repo.
+	var hub, out string
+	var err error
+	if project != "" {
+		hub, project, err = projectTarget(project)
+	} else {
+		hub, err = hubRoot()
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "brief: %v\n", err)
 		return 1
 	}
 
-	var out string
 	if project != "" {
 		out, err = render.BriefProject(hub, project)
 	} else {
@@ -244,15 +252,22 @@ func runOpenItems(args []string) int {
 	return 0
 }
 
-// projectTarget resolves the (hub, repoKey) a render targets. An explicit
+// projectTarget resolves the (hub, repoKey) a read targets. An explicit
 // --project skips identity resolution (so render works from anywhere, e.g. a
-// hook outside a repo); otherwise it falls back to the current workstream's
-// repo-key (§5.3).
+// hook outside a repo) and has to name a project of the hub; otherwise it falls
+// back to the current workstream's repo-key (§5.3), whose project may not be there
+// yet.
 func projectTarget(project string) (hub, repoKey string, err error) {
 	if project != "" {
 		hub, err = hubRoot()
 		if err != nil {
 			return "", "", err
+		}
+		// Only when nothing is there: a folder that cannot be read is for the read
+		// that follows to report.
+		dir := filepath.Join(hub, "projects", project)
+		if _, err := os.Stat(dir); err != nil && event.PathTrulyAbsent(dir, err) {
+			return "", "", fmt.Errorf("no project %s in %s", project, filepath.Dir(dir))
 		}
 		return hub, project, nil
 	}
