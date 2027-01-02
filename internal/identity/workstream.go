@@ -3,9 +3,6 @@ package identity
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
-	"io/fs"
 	"path/filepath"
 
 	"github.com/colinsurprenant/director/internal/event"
@@ -46,12 +43,9 @@ func resolve(dir string, git gitRunner) (Workstream, error) {
 	if err != nil {
 		return Workstream{}, err
 	}
-	id, found, err := readState(c.idPath())
+	id, err := storedID(c.idPath())
 	if err != nil {
-		return Workstream{}, rewritten(err)
-	}
-	if found && id == "" {
-		return Workstream{}, emptyState(c.idPath())
+		return Workstream{}, err
 	}
 	ws := Workstream{ID: id, RepoKey: key, Branch: c.headBranch()}
 	if ws.ID != "" && ws.RepoKey != "" {
@@ -91,26 +85,26 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 		}
 	}
 	if !stored {
-		err := createState(c.keyPath(), ws.RepoKey)
-		if errors.Is(err, fs.ErrExist) {
-			// A session in another worktree was first, and the repository has one key.
-			if ws.RepoKey, err = storedKey(c.keyPath()); err != nil {
-				return Workstream{}, err
-			}
-			if ws.RepoKey == "" {
-				return Workstream{}, fmt.Errorf("%s came and went while it was read; try again", c.keyPath())
-			}
-			if err := old.agrees(ws.RepoKey); err != nil {
-				return Workstream{}, err
-			}
+		key, saved, err := settle(c.keyPath(), ws.RepoKey, storedKey)
+		if err == nil {
+			err = old.agrees(key)
 		}
-		ws.Unsaved = err != nil
+		if err != nil {
+			return Workstream{}, err
+		}
+		ws.RepoKey, ws.Unsaved = key, !saved
 	}
 	if ws.ID == "" {
 		ws.ID = name(ws.RepoKey)
 		// Never an ID without its key: the next lookup would derive a key for it that
 		// the ID was not made from.
-		ws.Unsaved = ws.Unsaved || replaceState(c.idPath(), ws.ID) != nil
+		if !ws.Unsaved {
+			id, saved, err := settle(c.idPath(), ws.ID, storedID)
+			if err != nil {
+				return Workstream{}, err
+			}
+			ws.ID, ws.Unsaved = id, !saved
+		}
 	}
 	return ws, nil
 }

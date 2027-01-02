@@ -376,20 +376,33 @@ func (c *checkout) ask(git gitRunner) error {
 	if c.agreed {
 		return nil
 	}
-	out, err := git(c.top, "rev-parse", "--is-inside-work-tree", "--show-cdup", "--git-dir")
+	gitDir, err := askRoot(c.top, git)
 	if err != nil {
 		return err
+	}
+	if gitDir == "" {
+		return c.disagree()
+	}
+	c.gitNamed = gitDir
+	c.agreed = true
+	return nil
+}
+
+// askRoot returns the git dir of the checkout whose root is top, as git names it, or ""
+// where git does not take top for the root of one.
+func askRoot(top string, git gitRunner) (string, error) {
+	out, err := git(top, "rev-parse", "--is-inside-work-tree", "--show-cdup", "--git-dir")
+	if err != nil {
+		return "", err
 	}
 	if runtime.GOOS == "windows" {
 		out = strings.ReplaceAll(out, "\r\n", "\n")
 	}
 	answer := strings.SplitN(out, "\n", 3)
-	if len(answer) != 3 || answer[0] != "true" || answer[1] != "" || answer[2] == "" || answer[2] == "." {
-		return c.disagree()
+	if len(answer) != 3 || answer[0] != "true" || answer[1] != "" || answer[2] == "." {
+		return "", nil
 	}
-	c.gitNamed = answer[2]
-	c.agreed = true
-	return nil
+	return answer[2], nil
 }
 
 // compare checks that the git dir the files led to is the one git uses. A git on Windows

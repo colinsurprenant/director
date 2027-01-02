@@ -72,6 +72,18 @@ func emptyState(path string) error {
 	return fmt.Errorf("%s is empty; if that is still so when you try again, delete it and it is written again", path)
 }
 
+// storedID returns the workstream id saved at path, or "" when there is none.
+func storedID(path string) (string, error) {
+	id, found, err := readState(path)
+	if err != nil {
+		return "", rewritten(err)
+	}
+	if found && id == "" {
+		return "", emptyState(path)
+	}
+	return id, nil
+}
+
 // readState returns the trimmed content of an identity file, and whether there is one. A
 // link is refused, and so is a file over the limit: what it holds is copied into the hub.
 // Only a file that is not there is none. One that cannot be seen or read is an error, or
@@ -94,8 +106,22 @@ func readState(path string) (val string, found bool, err error) {
 // link is a variable because a test cannot take hard links from a filesystem.
 var link = os.Link
 
-// createState saves val at path, and fails with fs.ErrExist when there is a file already:
-// of two worktrees first seen at the same moment, one gives the repository its key.
+// settle saves val at path and returns it, or what another session has saved there first,
+// as stored reads it. Two that see a checkout for the first time at once can have different
+// answers, when a branch or a remote changes in between, and both have to go by one.
+func settle(path, val string, stored func(string) (string, error)) (settled string, saved bool, err error) {
+	err = createState(path, val)
+	if !errors.Is(err, fs.ErrExist) {
+		return val, err == nil, nil
+	}
+	settled, err = stored(path)
+	if err == nil && settled == "" {
+		err = fmt.Errorf("%s came and went while it was read; try again", path)
+	}
+	return settled, true, err
+}
+
+// createState saves val at path, and fails with fs.ErrExist when there is a file already.
 func createState(path, val string) error {
 	tmp, err := tempState(path, val)
 	if err != nil {
@@ -106,8 +132,8 @@ func createState(path, val string) error {
 		return err
 	}
 	// This filesystem has no hard links. The file is created for this process alone, and
-	// is empty until the next line has run. Who reads it then gets an error and no key, where
-	// a rename could give two worktrees a key each.
+	// is empty until the next line has run. Who reads it then gets an error, where a rename
+	// could give two sessions an answer each.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
@@ -118,16 +144,6 @@ func createState(path, val string) error {
 		return err
 	}
 	return nil
-}
-
-// replaceState saves val at path, over what is there.
-func replaceState(path, val string) error {
-	tmp, err := tempState(path, val)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp) // fails once renamed
-	return os.Rename(tmp, path)
 }
 
 // tempState writes val beside path, so that no reader ever sees half a file.
@@ -172,6 +188,12 @@ func oldFile(path string) (bool, error) {
 	return err == nil && !fi.IsDir(), err
 }
 
+// unusable is the error for something an older version left that is there and cannot be
+// read: nobody knows what it held, so the user decides.
+func unusable(err error) error {
+	return fmt.Errorf("%w: %w; the choices are under \"When Director refuses a checkout\" in its README: ask the user before you change anything", err, ErrUnsettled)
+}
+
 // readOld returns the old files of the checkout at top that are the user's own: both, or
 // the key only, for a checkout whose id is none of the caller's business.
 //
@@ -180,17 +202,26 @@ func oldFile(path string) (bool, error) {
 func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 	dir := filepath.Join(top, oldDir)
 	old := oldState{keyPath: filepath.Join(dir, keyFile)}
-	if fi, err := os.Lstat(dir); err != nil {
-		if absent(err) {
-			return old, nil
-		}
-		return oldState{}, err
-	} else if fi.Mode().IsRegular() {
+	fi, err := os.Lstat(dir)
+	switch {
+	case err != nil && absent(err):
+		return old, nil
+	case err != nil:
+		return oldState{}, unusable(err)
+	case fi.Mode().IsRegular():
 		return old, nil
 	}
 	shippedKey, shippedID, err := shipped(top, git)
 	if err != nil {
 		return oldState{}, err
+	}
+	if shippedKey && shippedID {
+		return old, nil
+	}
+	// It can be a link of the user's to a drive that is away. Taken for empty, it would
+	// cost the checkout its key for good.
+	if _, err := os.Stat(dir); err != nil {
+		return oldState{}, unusable(err)
 	}
 	for _, f := range []struct {
 		path string
@@ -208,7 +239,7 @@ func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 			*f.into, _, err = readState(f.path)
 		}
 		if err != nil {
-			return oldState{}, fmt.Errorf("%w: %w; the choices are under \"When Director refuses a checkout\" in its README: ask the user before you change anything", err, ErrUnsettled)
+			return oldState{}, unusable(err)
 		}
 	}
 	return old, nil
@@ -293,10 +324,15 @@ func leftBySubmodule(dir string) bool {
 // planted one cannot name a project that the checkout has nothing to do with.
 //
 // The main checkout's old key counts for a linked worktree too, or a worktree made after
-// the repository got its remote would take the remote's key for all of them.
+// the repository got its remote would take the remote's key for all of them. git says
+// whether there is one: a bare repository can be named .git too.
 func (c checkout) chooseKey(old oldState, git gitRunner) (string, error) {
 	if c.gitDir != c.common && filepath.Base(c.common) == ".git" {
-		main, err := readOld(filepath.Dir(c.common), git, false)
+		var main oldState
+		gitDir, err := askRoot(filepath.Dir(c.common), git)
+		if err == nil && gitDir != "" {
+			main, err = readOld(filepath.Dir(c.common), git, false)
+		}
 		if err != nil {
 			return "", err
 		}

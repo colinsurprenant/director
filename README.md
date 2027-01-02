@@ -224,7 +224,7 @@ Director keeps the two small files that say which project a checkout belongs to 
 
 From v1.28.1, replacing the binary is the whole upgrade. Each checkout moves over by itself the next time Director runs in it. The log format and the installed files do not change, and running sessions can go on.
 
-1. **Upgrade every `director` binary** a hook or shell can reach. An older one still works beside it, but writes `.director/` again.
+1. **Upgrade every `director` binary** a hook or shell can reach. An older one still works beside it, but writes `.director/` again. In a new worktree it can store a key there that is not the one of the repository, and then this release stops in that worktree until you have chosen (step 2).
 2. **If a session says that Director needs you in a checkout,** run `director render` there. The key stored in it is not one Director can explain: the repository was renamed on its server, its folder was moved or is mounted at another path, as in a container, the key was set by hand or comes from an address an older release read in another way, or two worktrees hold different ones. The notes for v1.28.1 said to leave such keys alone, and the key still counts once you have confirmed it: [When Director refuses a checkout](#when-director-refuses-a-checkout) has the steps.
 3. **If you had committed `.director/`,** Director ignores the committed files. Where the key in them is not the one it finds itself, the project looks empty: its log is still in the hub, and the same section says how to choose the key.
 
@@ -238,7 +238,9 @@ A new worktree now always belongs to the project of its repository. Before, one 
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 if [ -L .director ] || [ -L .director/repo-key ] || [ -L .director/workstream-id ]; then
   echo "nothing copied: .director, or a file in it, is a link"
-elif [ -n "$(git --icase-pathspecs ls-files -- .director)" ]; then
+elif ! shipped="$(git --icase-pathspecs ls-files -- .director)"; then
+  echo "nothing copied: git cannot say whether the repository ships a .director"
+elif [ -n "$shipped" ]; then
   echo "nothing copied: the repository ships a .director, so v1.28.1 does nothing here"
 else
   shared="$(git rev-parse --git-common-dir)" && own="$(git rev-parse --git-dir)" && mkdir -p .director &&
@@ -615,10 +617,11 @@ Director does nothing in a checkout where it cannot tell which project it belong
 
 - **Two worktrees disagree:** run the same in the one whose key you want to keep, and delete `.director/repo-key`, or the link, in the other.
 
-**The message names a file in `.director/` that Director cannot use:** a link, a file over 4 KiB, or one that cannot be read. If it is good and only cannot be read, make it readable. Otherwise:
+**The message names a `.director`, or a file in it, that Director cannot use:** a file that is a link, is over 4 KiB or cannot be read, or a `.director` that is a link to a place that is not there. If it is good and only out of reach, make it readable, or connect the drive it is on. Otherwise:
 
 - **`workstream-id`:** delete that file and keep the `repo-key` beside it. The checkout stays in its project, under a new name. Where `.director` is a link, save the key first: run the commands above that copy `repo-key` into the git dir, and only then delete the link.
 - **`repo-key`:** if you know the key, write it into `director/repo-key` in the shared git dir (`git rev-parse --git-common-dir`), and create the `director` folder there if it is missing. Then delete the old file. Without a key there, Director works one out.
+- **`.director` itself, a link to nowhere:** the same as for `repo-key`, and delete the link.
 
 **The message says that git does not take a folder for the root of a checkout.** `core.worktree` or `core.bare` in its config says otherwise, or its `.git` is damaged. Director works again when git does there.
 

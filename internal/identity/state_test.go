@@ -293,6 +293,33 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 			t.Errorf("with an old key that differs: %+v, %v; want ErrUnsettled", ws, err)
 		}
 	})
+	t.Run("two in one checkout, on two branches", func(t *testing.T) {
+		dir := newRepo(t)
+		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
+			out, err := runGit(from, args...)
+			if args[0] == "branch" { // the other one saves its id after this one saw the branch
+				plantStore(t, dir, "workstream-id", "widget-first-0123abcd\n")
+			}
+			return out, err
+		})
+		if err != nil || ws.ID != "widget-first-0123abcd" || ws.Unsaved {
+			t.Errorf("%+v, %v; want the first one's id", ws, err)
+		}
+		if got := stored(t, filepath.Join(dir, ".git"), "workstream-id"); got != "widget-first-0123abcd" {
+			t.Errorf("stored id %q; the first one's sessions go by theirs", got)
+		}
+	})
+	t.Run("a bare repository named .git", func(t *testing.T) {
+		// The folder around it is no checkout, whatever lies in it.
+		around := t.TempDir()
+		mustGit(t, around, "clone", "-q", "--bare", newRepo(t), ".git")
+		wt := filepath.Join(around, "wt")
+		mustGit(t, filepath.Join(around, ".git"), "worktree", "add", "-q", "-b", "other", wt)
+		plantState(t, around, "repo-key", "github.com-acme-neighbour\n")
+		if ws, err := Resolve(wt); err != nil || ws.RepoKey == "github.com-acme-neighbour" {
+			t.Errorf("%+v, %v", ws, err)
+		}
+	})
 }
 
 // TestFilesBesideShippedOnesStayTheUsers: a pull request that adds any file to .director/
@@ -1265,6 +1292,13 @@ func TestAnOldFileThatCannotBeUsedIsTheUsersToSettle(t *testing.T) {
 		_, err := Resolve(dir)
 		if !errors.Is(err, ErrUnsettled) || strings.Contains(err.Error(), "delete it") || !strings.Contains(err.Error(), filepath.Join(".director", name)) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A link of the user's to a place that is not there, as on a drive that is away.
+	away := newRepo(t)
+	if err := os.Symlink(filepath.Join(t.TempDir(), "away"), filepath.Join(away, ".director")); err == nil {
+		if ws, err := Resolve(away); !errors.Is(err, ErrUnsettled) || exists(filepath.Join(away, ".git", "director")) {
+			t.Errorf("a .director that leads nowhere: %+v, %v; want ErrUnsettled and nothing saved", ws, err)
 		}
 	}
 	// An id that is stored is not asked for again, not of the old file and not of git.

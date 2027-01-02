@@ -49,7 +49,7 @@ Two things get better on the way:
 - **A new worktree always joins its repository's project.** Today each worktree derives its own key, so when the main checkout stored its key before the repository had a remote, a worktree made later gets another one, and the project is split in two.
 - **Nothing is left in the work tree.** `.director/.gitignore` is no longer needed (`ensureStateIgnored`, gitignore.go:41). Tools that refuse to remove a worktree with untracked files no longer trip over Director.
 
-The files keep their format and limits: one line, 4 KiB at most, a regular file and not a link (`readState`, repokey.go:299), and a key that `event.ValidRepoKey` accepts. They are written through a temp file. The id is renamed into place. The key is hard-linked into place, which fails when there is one already (R): then go through §5.4 again, so that two worktrees first seen at the same moment cannot give their repository two keys. Where the filesystem has no hard links, the key file is created exclusively and then written. A reader in between finds it empty, which is an error and no key.
+The files keep their format and limits: one line, 4 KiB at most, a regular file and not a link (`readState`, repokey.go:299), and a key that `event.ValidRepoKey` accepts. They are written through a temp file, which is hard-linked into place. That fails when there is a file already (R), and then that one counts: for a key go through §5.4 again, so that two worktrees first seen at the same moment cannot give their repository two keys, and two sessions in one checkout cannot go by two ids. Where the filesystem has no hard links, the file is created exclusively and then written. A reader in between finds it empty, which is an error and no identity.
 
 ## 4. A lookup
 
@@ -116,7 +116,7 @@ Every git call runs in that root, without the variables that move a repository: 
 
 **Then get the workstream id:** the old one if §5.3 lets it be used, else `handle(...)` of the repository's name, the branch and the key, as today (workstream.go:93). The branch comes from git: with reftable storage `HEAD` says `refs/heads/.invalid` (R), and only git knows how it shortens the commit of a detached head.
 
-**Then save** the key and the id.
+**Then save** the key and the id. Where another session was first with either, its answer counts for both.
 
 The calls made here read no index and run no configured command: with 16 hostile settings planted, `rev-parse`, `remote`, `remote get-url` and `branch --show-current` ran none, and `git status` in the same repository ran one (R).
 
@@ -189,7 +189,7 @@ An older version left `repo-key` and `workstream-id` in `<root>/.director/`. The
 
 git is asked before anything looks into `.director`, which can be a link the repository ships. An old file counts as absent when it is a folder, which Director never made, when git tracks it, when git tracks `.director` itself (a link, or a submodule), or when `.director` is a git checkout of its own. It is then the repository's. Each file is judged alone: when a pull request ships something else in the folder, git leaves the user's own files beside it (R), and they stay the user's. A name git tracks in another spelling counts when it opens the same file. What git tracks is asked with the `ls-files` call of v1.28.1 (repokey.go:96), in the root the folder is in. If git cannot say, that is an error.
 
-In a linked worktree the main checkout's `repo-key` is always looked at as well, by the same rules, and never its id. The main checkout is the folder that holds the shared git dir, when that is named `.git`. In other layouts it is not looked for, and row 1 below catches a difference later.
+In a linked worktree the main checkout's `repo-key` is always looked at as well, by the same rules, and never its id. The main checkout is the folder that holds the shared git dir, when that is named `.git` and git takes the folder for the root of a checkout, which it does not around a bare repository. In other layouts it is not looked for, and row 1 below catches a difference later.
 
 The old id is used when `event.ValidWorkstreamName` accepts it. It cannot be left to derivation: on the maintainer's machine 8 of 37 stored ids differ from what would be derived now, because the branch changed since (R).
 
@@ -206,7 +206,7 @@ The first row that fits decides:
 | 5 | any other old key | stop |
 | 6 | no old key | the key of §5.2 |
 
-An old file that is a link, too large or not readable stops the checkout as well, the id included: nobody knows what it held.
+An old file that is a link, too large or not readable stops the checkout as well, the id included, and so does a `.director` of the user's that leads nowhere: nobody knows what it held.
 
 **A checkout has a right to** the path key of its shared git dir and to the key of any of its remotes, each by §5.2 or by the rule of v1.28.1. That covers a repository that got its remote after its first session, a fork whose `upstream` was added later, and every project whose key would get a hash now. On the maintainer's machine, of 37 checkouts 23 hold the key of their remote and 14 their path key. None holds anything else, and none is tracked (R, read-only scan).
 
