@@ -101,13 +101,14 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 // folder, by its path alone or by what it is too. This is git's own setting, for people whose
 // home folder is a repository, or who have network drives above their projects. It says
 // nothing about the folder a walk starts in. As git reads it, a link counts as the folder it
-// leads to, except after an empty entry: what follows one has to be the real path, and is
-// not looked at unless only the case differs.
+// leads to, except after an empty entry: what follows one has to be the real path as git
+// writes it, with / on Windows too, and is not looked at unless only the case differs.
 func ceilings(at string) func(path string, fi os.FileInfo) bool {
 	type entry struct {
-		path string
+		path string // as git writes it, without a slash at the end
 		fi   os.FileInfo
 	}
+	gits := func(path string) string { return strings.TrimSuffix(filepath.ToSlash(path), "/") }
 	var entries []entry
 	resolve := true
 	// Not filepath.SplitList, which takes quotes off on Windows. git does not.
@@ -119,30 +120,26 @@ func ceilings(at string) func(path string, fi os.FileInfo) bool {
 		if !filepath.IsAbs(dir) && !os.IsPathSeparator(dir[0]) {
 			continue
 		}
-		e := entry{path: within(at, dir)}
+		e := entry{path: strings.TrimSuffix(dir, "/")}
 		if resolve {
-			var err error
-			if e.path, err = realPath(e.path); err != nil {
+			real, err := realPath(within(at, dir))
+			if err != nil {
 				continue
 			}
-			if e.fi, err = os.Stat(e.path); err != nil {
+			if e.fi, err = os.Stat(real); err != nil {
 				continue
 			}
+			e.path = gits(real)
 		}
 		entries = append(entries, e)
 	}
-	plain := func(path string) string {
-		return strings.TrimRight(filepath.FromSlash(path), string(filepath.Separator))
-	}
 	return func(path string, fi os.FileInfo) bool {
 		return slices.ContainsFunc(entries, func(e entry) bool {
-			a, b := plain(e.path), plain(path)
-			// The folder can have been typed in another case than the setting.
-			alike := strings.EqualFold(a, b)
-			if a == b || alike && runtime.GOOS == "windows" {
+			if e.path == gits(path) {
 				return true
 			}
-			if e.fi == nil && fi != nil && alike {
+			// The folder can have been typed in another case than the setting.
+			if e.fi == nil && fi != nil && strings.EqualFold(e.path, gits(path)) {
 				e.fi, _ = os.Stat(e.path)
 			}
 			return e.fi != nil && fi != nil && os.SameFile(e.fi, fi)
@@ -186,11 +183,15 @@ func within(from, path string) string {
 }
 
 // realPath returns an absolute path, which has to lead somewhere, without links. It may
-// hold .. after a link, and then leads where the system would.
+// hold .. after a link, and then leads where the system goes.
 //
 // It is not filepath.EvalSymlinks, which does not take a Windows junction for a link: it
 // fails below one, and returns one at the end of the path as it is.
 func realPath(path string) (string, error) {
+	if runtime.GOOS == "windows" {
+		// Windows takes folder\.. out of a path by its text, before it looks at anything.
+		path = filepath.Clean(path)
+	}
 	real, err := resolveLinks(path)
 	if err != nil {
 		return "", err

@@ -942,8 +942,13 @@ func TestResolveLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"gone/../a", "file/../a", "past-nothing"} {
-		if got, err := realPath(root + sep + filepath.FromSlash(p)); err == nil {
-			t.Errorf("%s, which the system cannot go to, gave %s", p, got)
+		path := root + sep + filepath.FromSlash(p)
+		_, system := os.Stat(path)
+		if got, err := realPath(path); (err == nil) != (system == nil) {
+			t.Errorf("%s gave %s, %v; the system says %v", p, got, err, system)
+		}
+		if system == nil && runtime.GOOS != "windows" {
+			t.Errorf("the system goes to %s, so this tests nothing", p)
 		}
 	}
 	if err := os.Symlink("loop", filepath.Join(root, "loop")); err != nil {
@@ -982,8 +987,13 @@ func TestRelativeGitDirsBehindALink(t *testing.T) {
 	if err := os.Symlink(wtGitDir, filepath.Join(odd, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	if ws, err := Resolve(odd); err != nil || ws.RepoKey != "github.com-acme-widget" {
-		t.Errorf("a .git linked to a worktree's: %+v, %v", ws, err)
+	// git on Windows takes the .. by the text, and finds no repository.
+	_, gitErr := runGit(odd, "rev-parse", "--git-dir")
+	if ws, err := Resolve(odd); (err == nil) != (gitErr == nil) || err == nil && ws.RepoKey != "github.com-acme-widget" {
+		t.Errorf("a .git linked to a worktree's: %+v, %v; git says %v", ws, err, gitErr)
+	}
+	if gitErr != nil && runtime.GOOS != "windows" {
+		t.Errorf("git finds no repository, so this tests nothing: %v", gitErr)
 	}
 	if exists(filepath.Join(elsewhere, "director")) || exists(filepath.Join(elsewhere, "x", "director")) {
 		t.Error("a file was written outside any git dir")
@@ -1148,6 +1158,8 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 		"the second of two":                  {deep, filepath.Join(root, "nowhere") + sep + home},
 		"a real path after an empty entry":   {deep, sep + home},
 		"a slash and an empty entry":         {deep, sep + home + string(filepath.Separator)},
+		"the same, as git writes it":         {deep, sep + filepath.ToSlash(home)},
+		"two slashes and an empty entry":     {deep, sep + filepath.ToSlash(home) + "//"},
 		"a relative one":                     {deep, filepath.Join("..", "..")},
 		"a folder whose name starts as such": {deep, home + "x"},
 		"a .. in it":                         {deep, home + "/scratch/.."},
@@ -1158,7 +1170,8 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 	}
 	if other := filepath.Join(root, "HOME", "scratch"); exists(other) {
 		cases["the repository, typed in another case"] = [2]string{other, home}
-		cases["the same, after an empty entry"] = [2]string{other, sep + home}
+		cases["typed in another case, after an empty entry"] = [2]string{other, sep + home}
+		cases["typed in another case, as git writes it"] = [2]string{other, sep + filepath.ToSlash(home)}
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(home, link); err == nil {
@@ -1185,7 +1198,7 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 }
 
 // TestDotDotAfterALink: the system goes to the parent of the folder the link leads to, and
-// the text of the path says the folder the link is in. A harness can pass either.
+// Windows to the folder the link is in, as the text of the path says. Director goes along.
 func TestDotDotAfterALink(t *testing.T) {
 	dir := newRepo(t)
 	sub := filepath.Join(dir, "sub")
@@ -1198,12 +1211,27 @@ func TestDotDotAfterALink(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	at := filepath.Join(outer, "link") + string(filepath.Separator) + ".."
-	if ws, err := Resolve(at); err != nil || ws.RepoKey != "github.com-acme-widget" {
-		t.Errorf("%+v, %v; want the checkout the link leads into", ws, err)
+	there, err := os.Stat(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	around, err := os.Stat(outer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "github.com-acme-widget"
+	if os.SameFile(there, around) {
+		want = "github.com-acme-outer"
+	}
+	if (want == "github.com-acme-outer") != (runtime.GOOS == "windows") {
+		t.Errorf("the system goes to %s", want)
+	}
+	if ws, err := Resolve(at); err != nil || ws.RepoKey != want {
+		t.Errorf("%+v, %v; want %s, where the system goes", ws, err, want)
 	}
 	t.Chdir(outer)
-	if ws, err := Resolve("link" + string(filepath.Separator) + ".."); err != nil || ws.RepoKey != "github.com-acme-widget" {
-		t.Errorf("a relative path: %+v, %v", ws, err)
+	if ws, err := Resolve("link" + string(filepath.Separator) + ".."); err != nil || ws.RepoKey != want {
+		t.Errorf("a relative path: %+v, %v; want %s", ws, err, want)
 	}
 }
 
