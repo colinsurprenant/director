@@ -1158,6 +1158,7 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 	}
 	if other := filepath.Join(root, "HOME", "scratch"); exists(other) {
 		cases["the repository, typed in another case"] = [2]string{other, home}
+		cases["the same, after an empty entry"] = [2]string{other, sep + home}
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(home, link); err == nil {
