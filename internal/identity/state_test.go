@@ -316,6 +316,26 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 		}
 		wantUnsettled(t, dir, filepath.Join(dir, ".git"), pathKeyOf(t, dir))
 	})
+	t.Run("two at the same moment, and only the other one can save", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permissions do not stop this user")
+		}
+		dir := newRepo(t)
+		folder := filepath.Join(dir, ".git", "director")
+		t.Cleanup(func() { os.Chmod(folder, 0o755) })
+		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
+			if slices.Equal(args, []string{"remote"}) {
+				plantStore(t, dir, "repo-key", "path-of-the-first\n")
+				if err := os.Chmod(folder, 0o555); err != nil {
+					t.Error(err)
+				}
+			}
+			return runGit(from, args...)
+		})
+		if err != nil || ws.RepoKey != "path-of-the-first" || !ws.Unsaved {
+			t.Errorf("%+v, %v; want the first one's key, and an id that is not saved", ws, err)
+		}
+	})
 	t.Run("two in one checkout, on two branches", func(t *testing.T) {
 		dir := newRepo(t)
 		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
@@ -491,6 +511,14 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			t.Errorf("key %q, want %q", got, want)
 		}
 	})
+	t.Run("a URL that ends in a line break", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, dir, nil)
+		mustGit(t, dir, "config", "remote.origin.url", "https://github.com/acme/widget.git\n")
+		if got := mustKey(t, dir); got != "github.com-acme-widget" {
+			t.Errorf("key %q", got)
+		}
+	})
 	t.Run("an empty URL", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "widget")
 		gitInit(t, dir, nil)
@@ -526,7 +554,7 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			}
 		})
 	}
-	for _, failing := range []string{"remote", "remote get-url -- origin", "config --get-all remote.origin.url", "branch --show-current", "rev-parse --git-common-dir"} {
+	for _, failing := range []string{"remote", "remote get-url -- origin", "config -z --get-all remote.origin.url", "branch --show-current", "rev-parse --git-common-dir"} {
 		dir := newRepo(t)
 		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
 			if strings.Join(args, " ") == failing {

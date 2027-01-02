@@ -30,8 +30,8 @@ func resolveContext() (hub string, ws identity.Workstream, err error) {
 	return hub, ws, err
 }
 
-// quietContext is resolveContext for emit, whose first line on stderr says where the event
-// went: it calls noteUnsaved itself, last.
+// quietContext is resolveContext for emit, which calls noteUnsaved itself, last, so that
+// the notice does not come before the line that says where the event went.
 func quietContext() (hub string, ws identity.Workstream, err error) {
 	hub, err = hubRoot()
 	if err != nil {

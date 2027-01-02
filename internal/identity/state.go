@@ -108,17 +108,21 @@ var link = os.Link
 
 // settle saves val at path and returns it, or what another session has saved there first,
 // as stored reads it. Two that see a checkout for the first time at once can have different
-// answers, when a branch or a remote changes in between, and both have to go by one.
+// answers, when a branch or a remote changes in between, and both have to go by one, also
+// where only the other can save.
 func settle(path, val string, stored func(string) (string, error)) (settled string, saved bool, err error) {
-	err = createState(path, val)
-	if !errors.Is(err, fs.ErrExist) {
-		return val, err == nil, nil
+	failed := createState(path, val)
+	if failed == nil {
+		return val, true, nil
 	}
 	settled, err = stored(path)
-	if err == nil && settled == "" {
-		err = fmt.Errorf("%s came and went while it was read; try again", path)
+	if err != nil || settled != "" {
+		return settled, true, err
 	}
-	return settled, true, err
+	if errors.Is(failed, fs.ErrExist) {
+		return "", true, fmt.Errorf("%s came and went while it was read; try again", path)
+	}
+	return val, false, nil
 }
 
 // createState saves val at path, and fails with fs.ErrExist when there is a file already.
