@@ -504,8 +504,9 @@ director brief --all-projects        # a short board of every project, to choose
 `brief` composes the outlook (the CHARTER), what needs you, the resume point(s) per workstream, the other
 carried-forward open items, and the newest decisions: the moving narrative between the stable CHARTER and the
 per-session handoff. It's fully deterministic: you read the same picture a fresh session reads. Each entry's line
-carries its ULID, and `director show <ulid>` prints it whole. Resume points are printed in full, and no open item is
-ever left out. When a resume point has not moved for 30 days or more while the project kept working, a line says so,
+carries its ULID, and `director show --project <repo-key> <ulid>` prints it whole. For one project, resume points are
+printed in full and no open item is left out. The `--all-projects` board shortens resume points and lists only the
+open items that need you. When a resume point has not moved for 30 days or more while the project kept working, a line says so,
 and asks you to close it if it is finished.
 
 ```text
