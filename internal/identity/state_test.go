@@ -519,6 +519,14 @@ func TestRemotesAtFirstSight(t *testing.T) {
 			t.Errorf("key %q", got)
 		}
 	})
+	t.Run("a second URL of spaces only", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "widget")
+		gitInit(t, dir, map[string]string{"origin": "https://github.com/acme/widget.git"})
+		mustGit(t, dir, "config", "--add", "remote.origin.url", " ")
+		if got := mustKey(t, dir); got != "github.com-acme-widget" {
+			t.Errorf("key %q, want that of the first", got)
+		}
+	})
 	t.Run("an empty URL", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "widget")
 		gitInit(t, dir, nil)

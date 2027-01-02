@@ -159,7 +159,7 @@ func remoteURLs(dir string, git gitRunner, max int) ([]string, error) {
 }
 
 // hasURL reports whether the config gives the remote a URL. An empty one clears those
-// before it and is none.
+// before it and is none. One of spaces only clears nothing.
 func hasURL(git gitRunner, dir, name string, scope ...string) (bool, error) {
 	// With -z each value ends in a NUL: one can hold line breaks, also as its last character.
 	args := append(append([]string{"config", "-z"}, scope...), "--get-all", "remote."+name+".url")
@@ -172,7 +172,7 @@ func hasURL(git gitRunner, dir, name string, scope ...string) (bool, error) {
 	}
 	out = strings.TrimSuffix(out, "\x00")
 	last := out[strings.LastIndex(out, "\x00")+1:]
-	return strings.TrimSpace(last) != "", nil
+	return last != "", nil
 }
 
 // What git takes for a URL, as opposed to host:path or a local path: a scheme of these
