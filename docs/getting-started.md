@@ -161,7 +161,8 @@ director brief --all-projects
 > re-run `director install` to refresh the shims. The same applies after **upgrading**: re-run
 > `director install` with every target you wired (the bare curl one-liner does it for Claude Code
 > only). It also refreshes the installed boundary commands and the OpenCode plugin, which a new
-> release may have changed: see [Upgrading to v1.28.1](../README.md#upgrading-to-v1281), a security release. Upgrading across v1.24.0, which
+> release may have changed: see [Upgrading to v1.29.0](../README.md#upgrading-to-v1290), and from a release before v1.28.1
+> also [Upgrading to v1.28.1](../README.md#upgrading-to-v1281), a security release. Upgrading across v1.24.0, which
 > changes how a handoff retires positions, takes more than that: before you upgrade, read
 > [Upgrading to v1.24.0](../README.md#upgrading-to-v1240) (what to do first, and what a rollback costs).
 >
@@ -503,8 +504,9 @@ director brief --all-projects        # a short board of every project, to choose
 `brief` composes the outlook (the CHARTER), what needs you, the resume point(s) per workstream, the other
 carried-forward open items, and the newest decisions: the moving narrative between the stable CHARTER and the
 per-session handoff. It's fully deterministic: you read the same picture a fresh session reads. Each entry's line
-carries its ULID, and `director show <ulid>` prints it whole. Resume points are printed in full, and no open item is
-ever left out. When a resume point has not moved for 30 days or more while the project kept working, a line says so,
+carries its ULID, and `director show --project <repo-key> <ulid>` prints it whole. For one project, resume points are
+printed in full and no open item is left out. The `--all-projects` board shortens resume points and lists only the
+open items that need you. When a resume point has not moved for 30 days or more while the project kept working, a line says so,
 and asks you to close it if it is finished.
 
 ```text

@@ -73,7 +73,7 @@ Wire Codex instead with `… | sh -s -- --codex`, OpenCode with `--opencode`, Gi
 >
 > **New here?** [`docs/getting-started.md`](docs/getting-started.md) is the task-oriented first-run guide (install → adopt → first session → brief), plus how the model uses Director and a troubleshooting section. This README is the reference.
 >
-> **Upgrading from an earlier release?** Read [Upgrading to v1.29.0](#upgrading-to-v1290). From a release before v1.28.1, read [Upgrading to v1.28.1](#upgrading-to-v1281) as well, a security release. From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions.
+> **Upgrading from an earlier release?** Read [Upgrading to v1.29.0](#upgrading-to-v1290). From a release before v1.28.1, read [Upgrading to v1.28.1](#upgrading-to-v1281) as well, a security release. From a release before v1.24.0, read [Upgrading to v1.24.0](#upgrading-to-v1240) first: that one changed how a handoff retires positions. **Going back to one?** Start with the way back in the section of the release you have now, and go down from there.
 
 ## How it works
 
@@ -220,19 +220,34 @@ Install paths and runtime knobs, common to every agent unless a default says oth
 
 ## Upgrading to v1.29.0
 
-Director keeps the two small files that say which project a checkout belongs to in its git dir now, and no longer in `.director/` in the work tree. What a repository ships cannot reach them there. On macOS and Linux a tool call no longer starts git, so the hook that runs on each one takes about a tenth of the time. On Windows, as root, and in another user's repository, git is still asked once per call.
+Director keeps the two small files that say which project a checkout belongs to in its git dir now, and no longer in `.director/` in the work tree. What a repository ships cannot reach them there, as long as git's own protection of `.git` is on. On macOS and Linux a tool call no longer starts git once the identity is saved, so the hook that runs on each one takes about a tenth of the time. On Windows, as root, and in another user's repository, git is still asked once per call.
 
-From v1.28.1, replacing the binary is the whole upgrade. Each checkout moves over by itself the next time Director runs in it. The log format and the installed files do not change, and running sessions can go on.
+`director brief` covers the project you are in now, short enough to read in one sitting. It used to print every live entry of every project, in full.
+
+From v1.28.1 there is nothing to prepare: replace the binary, and each checkout moves over by itself the next time Director runs in it. Steps 2 to 5 are for the cases they name. The log format and the installed files do not change, and running sessions can go on.
+
+Where the git dir cannot be written, as in some sandboxes, a checkout does not move over, and commands that need its identity say so on stderr. Without an old `.director/` in it, they work out each time what is not saved: the project from the remote, the workstream from the branch. Run `director render` there once outside the sandbox: that saves the identity.
 
 1. **Upgrade every `director` binary** a hook or shell can reach. An older one still works beside it, but writes `.director/` again. In a new worktree it can store a key there that is not the one of the repository, and then this release stops in that worktree until you have chosen (step 2).
-2. **If a session says that Director needs you in a checkout,** run `director render` there. The key stored in it is not one Director can explain: the repository was renamed on its server, its folder was moved or is mounted at another path, as in a container, the key was set by hand or comes from an address an older release read in another way, or two worktrees hold different ones. The notes for v1.28.1 said to leave such keys alone, and the key still counts once you have confirmed it: [When Director refuses a checkout](#when-director-refuses-a-checkout) has the steps.
+2. **If a session says that Director needs you in a checkout,** run `director render` there. Usually the key stored in it is not one Director can explain: the repository was renamed on its server, its folder was moved or is mounted at another path, as in a container, the key was set by hand or comes from an address an older release read in another way, or two worktrees hold different ones. The notes for v1.28.1 said to leave such keys alone, and the key still counts once you have confirmed it: [When Director refuses a checkout](#when-director-refuses-a-checkout) has the steps.
 3. **If you had committed `.director/`,** Director ignores the committed files. Where the key in them is not the one it finds itself, the project looks empty: its log is still in the hub, and the same section says how to choose the key.
+4. **If you wired Codex, run `director doctor`.** If you installed with `DIRECTOR_HOOKS_DIR` or `DIRECTOR_CODEX_HOOKS_PATH` set, set the same for every command in this step. If its `codex hooks` line passes, this step is done. Doctor checks all three of Director's entries in `~/.codex/hooks.json` now, where one was enough before, so it can fail on a file that was edited by hand, or wired while `DIRECTOR_HOOKS_DIR` had another value. Where the line fails or is missing:
+   - Open the file, and correct it first if it is not valid JSON.
+   - Under `SessionStart`, `PostToolUse` and `Stop`, delete every command of Director's, or a hook can run twice after the repair. They are marked `"_managedBy": "director"`. Without that mark, they run `director _hook` or a script in Director's hooks folder (`~/.claude/director/hooks/`, or the one you had set). Leave the commands of others.
+   - Run `director install --codex`. Codex asks you to trust the hooks when its next session starts, and skips them until you do. If you miss the question, run `/hooks` there.
+5. **Check your scripts that call `director`:**
+   - **`director brief` without a flag covers one project,** and outside a git repository it exits 1. `director brief --all-projects` is a short board of every project, with its key, and `--project <repo-key>` prints one from anywhere. Nothing prints every project in full at once any more.
+   - **The brief of one project is no longer the full text.** Only its resume points are whole. Open items and decisions are cut to a headline, and only the ten newest decisions are listed, newest first, where the oldest came first. A line starts with `- ` and the ULID, and the date and other tags stand before the text. A line of counts stands under the project's name, and what waits on you has its own section, `needs you`. For the full text read `director render --json --project <repo-key>`, or one entry with `director show --project <repo-key> <ulid>`.
+   - **Exit 1 in place of 0:** `render`, `brief` and `search` on a `--project` key that no project has, where they printed an empty project, and `brief` on a hub that is a link to nothing, where it said that there are no projects.
+   - **The first line of `director show`** says `[status:closed]` for a closed item, where it said `[status:open]`. `show --json` is unchanged.
+   - **`.director/repo-key` and `.director/workstream-id`** are not written any more. With `GIT_DIR` and `GIT_COMMON_DIR` unset, read `$(git rev-parse --git-common-dir)/director/repo-key` and `$(git rev-parse --git-dir)/director/workstream-id`.
+   - **`GIT_DIR` and `GIT_WORK_TREE` no longer choose the checkout.** Director goes by the folder it runs in and does not warn, so an event can land in another project: `cd` into the checkout first. It also ignores `GIT_DISCOVERY_ACROSS_FILESYSTEM`, so on macOS and Linux it does not find the repository from below a mount point inside it.
 
-A new worktree now always belongs to the project of its repository. Before, one made after the repository got its first remote could start a project of its own.
+A new worktree now belongs to the project of its repository. Before, one made after the repository got its first remote could start a project of its own. In a repository made with `--separate-git-dir`, run Director in the main checkout first, or that can still happen.
 
 **Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has saved an identity of its own for every checkout of a repository (a `director/workstream-id` in the git dir of each), they have no use but the way back. Where it says that the identity is not saved, or that it needs you, it still reads the old ones. `~/.director` is not one of them: it is your hub.
 
-**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It copies nothing where a file that is there already differs:
+**To go back to v1.28.1,** reinstall that binary and undo what step 5 had you change in your scripts: it refuses `--all-projects` and prints the old forms. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It copies nothing where a file that is there already differs:
 
 ```bash
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
@@ -242,7 +257,7 @@ if [ -L .director ] || [ -L .director/repo-key ] || [ -L .director/workstream-id
   echo "nothing copied: .director, or a file in it, is a link"
 elif [ -e .director/.git ] || [ -L .director/.git ]; then
   echo "nothing copied: .director is a git checkout of its own, so v1.28.1 does nothing here"
-elif ! shipped="$(git --icase-pathspecs ls-files -- .director)"; then
+elif ! shipped="$(git -c core.fsmonitor= --icase-pathspecs ls-files -- .director)"; then
   echo "nothing copied: git cannot say whether the repository ships a .director"
 elif [ -n "$shipped" ]; then
   echo "nothing copied: the repository ships a .director, so v1.28.1 does nothing here"
@@ -260,11 +275,15 @@ fi
 
 Where it finds a link, look at it first: v1.28.1 uses a `.director` that is a link, and refuses a file in it that is one. Where it says that v1.28.1 would use another key or workstream, that is the one in `.director/`: copy the one in the git dir over it if you want that one, and run this again.
 
+Once v1.28.1 is back, run `director render` in each checkout where this copied the files, before your next `git add` there. That hides the folder from git. If it holds a `.gitignore` of your own, add a line with `*` to that file.
+
+**To go back further,** do the same first, then go on with the way back in [Upgrading to v1.28.1](#upgrading-to-v1281).
+
 **Coming from an older release,** read [Upgrading to v1.28.1](#upgrading-to-v1281) and what it points to as well.
 
 ## Upgrading to v1.28.1
 
-**Going straight to v1.29.0 or later?** Then skip step 2 and what this section says about stored keys and rare addresses: [Upgrading to v1.29.0](#upgrading-to-v1290) replaces them.
+**Going straight to v1.29.0 or later?** Then skip step 2 and what this section says about stored keys and rare addresses: [Upgrading to v1.29.0](#upgrading-to-v1290) replaces them. What it does not notice either is a key that comes from an [address made to pass for another](#when-director-refuses-a-checkout): look at `git remote -v` in a checkout whose address someone gave you.
 
 **This is a security fix. Upgrade soon if you ever run an agent in a repository, or on a pull request, that someone else wrote.** Every earlier release trusts the `.director/` folder it finds in a checkout, and a repository can ship one. With it, a repository could:
 
@@ -279,7 +298,7 @@ In v1.23.0 and older, `director status` and the session start could also have ru
 From v1.28.0:
 
 1. **Upgrade every `director` binary** a hook or shell can reach. The log format and the installed files do not change. Running sessions can go on, except one you started in a checkout you do not trust: end it, since it may have read planted state.
-2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout), in the README of that release, says how to do that without losing sight of the project's log.
+2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git -c core.fsmonitor= --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout), in the README of that release, says how to do that without losing sight of the project's log.
 3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
 
 **To see whether a repository has tried this,** look at `.director/repo-key` in every checkout that held someone else's code, your own clone with a stranger's pull request included, and in the checkouts next to it. Each should name its own project. An older release may have stored a wrong one, and this release does not notice that. An older name of the same repository, the name of its upstream and one you set by hand are fine: leave those. One that starts with `path-` is fine if the rest spells the folder of this repository, now or earlier. If it names another project and the command of step 2 prints something there, follow [When Director refuses a checkout](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout) in the README of v1.28.1. If it prints nothing:
@@ -293,7 +312,7 @@ The command of step 2 shows whether the branch or pull request you are on ships 
 
 A few cases stay open in this release. The same section [lists them](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout).
 
-**To go back to v1.28.0,** reinstall that binary. It trusts the folder again.
+**To go back to v1.28.0,** reinstall that binary. It trusts the folder again. For an older release, go on with the way back in [Upgrading to v1.28.0](#upgrading-to-v1280).
 
 ## Upgrading to v1.28.0
 
@@ -358,7 +377,7 @@ From v1.24.0 there is nothing to prepare. The log format does not change, and th
 2. **Run `director install` again with every target you wired.** The hooks now skip relative and empty `PATH` entries, so a repository cannot supply its own `./director`. That fix lives in the installed shims and in the OpenCode plugin, so it takes effect only then.
 3. **Restart or `/clear` running sessions.** They hold the old protocol text. Restart OpenCode itself, and on OpenCode 2 its background server: it loads the plugin when it starts, so until then it can keep running the old one.
 4. **Update anything of yours that replaces a decision through `--refs`.** `director emit --type decision --supersedes <ulid,...>` is now the way to replace one. A decision's `--refs` are links: one that names a decision, or an id the log does not hold, is refused with exit 2 and nothing is written. Decisions that a link retired in the past stay retired: emit them again if they still hold. The reasons are in [ADR 0006](docs/adr/0006-a-decision-is-superseded-explicitly.md).
-5. **Replace `director status` with `director brief`** (after v1.28: `director brief --all-projects`, a short board of every project) in your own scripts and notes, and drop `director register`, `heartbeat` and `done`, which already did nothing. All four are now unknown commands (exit 2). A close-out command installed before v1.24.0 still calls `director status` and `director done`: step 2 replaces it.
+5. **Replace `director status` with `director brief`** (from v1.29.0 on: `director brief --all-projects`, a short board of every project) in your own scripts and notes, and drop `director register`, `heartbeat` and `done`, which already did nothing. All four are now unknown commands (exit 2). A close-out command installed before v1.24.0 still calls `director status` and `director done`: step 2 replaces it.
 
 **To go back to v1.24.0,** return any checkout a harness loads the skill or the commands from, then reinstall that binary and run its `director install` with the same targets. The texts have to go back too: those of v1.25.0 teach `director search` and `--supersedes`, which v1.24.0 refuses.
 
