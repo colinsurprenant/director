@@ -215,7 +215,7 @@ func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 	if err != nil {
 		return oldState{}, err
 	}
-	if shippedKey && shippedID {
+	if shippedKey && (shippedID || !withID) {
 		return old, nil
 	}
 	// It can be a link of the user's to a drive that is away. Taken for empty, it would
@@ -317,6 +317,20 @@ func leftBySubmodule(dir string) bool {
 	return err == nil
 }
 
+// readMain returns the old key of the main checkout, when top is one: a bare repository can
+// be named .git too. git is asked only where there is something to read, since it can refuse
+// this folder, as one of another owner, and not the worktree the user is in.
+func readMain(top string, git gitRunner) (oldState, error) {
+	if _, err := os.Lstat(filepath.Join(top, oldDir)); err != nil && absent(err) {
+		return oldState{}, nil
+	}
+	gitDir, err := askRoot(top, git)
+	if err != nil || gitDir == "" {
+		return oldState{}, err
+	}
+	return readOld(top, git, false)
+}
+
 // chooseKey picks the key of a repository that has none in its git dir: the old one, when
 // the checkout explains it, else the derived one.
 //
@@ -324,15 +338,10 @@ func leftBySubmodule(dir string) bool {
 // planted one cannot name a project that the checkout has nothing to do with.
 //
 // The main checkout's old key counts for a linked worktree too, or a worktree made after
-// the repository got its remote would take the remote's key for all of them. git says
-// whether there is one: a bare repository can be named .git too.
+// the repository got its remote would take the remote's key for all of them.
 func (c checkout) chooseKey(old oldState, git gitRunner) (string, error) {
 	if c.gitDir != c.common && filepath.Base(c.common) == ".git" {
-		var main oldState
-		gitDir, err := askRoot(filepath.Dir(c.common), git)
-		if err == nil && gitDir != "" {
-			main, err = readOld(filepath.Dir(c.common), git, false)
-		}
+		main, err := readMain(filepath.Dir(c.common), git)
 		if err != nil {
 			return "", err
 		}

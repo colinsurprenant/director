@@ -23,6 +23,15 @@ func stored(t *testing.T, gitDir, name string) string {
 	return strings.TrimSpace(string(b))
 }
 
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
@@ -307,6 +316,18 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 		}
 		if got := stored(t, filepath.Join(dir, ".git"), "workstream-id"); got != "widget-first-0123abcd" {
 			t.Errorf("stored id %q; the first one's sessions go by theirs", got)
+		}
+	})
+	t.Run("a main checkout git refuses, with nothing old in it", func(t *testing.T) {
+		dir, wt, _ := setup(t)
+		ws, err := resolve(wt, func(from string, args ...string) (string, error) {
+			if fi, err := os.Stat(from); err != nil || os.SameFile(fi, mustStat(t, dir)) {
+				return "", errors.New("fatal: detected dubious ownership")
+			}
+			return runGit(from, args...)
+		})
+		if err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("%+v, %v; want the worktree's own answer", ws, err)
 		}
 	})
 	t.Run("a bare repository named .git", func(t *testing.T) {
@@ -960,7 +981,7 @@ func TestResolveLinks(t *testing.T) {
 		}
 	}
 	if volume := filepath.VolumeName(root); len(volume) == 2 { // C:
-		if got, err := realPath(`\\?\` + root + `\a\b\..`); err != nil {
+		if got, err := resolveLinks(`\\?\` + root + `\a\b\..`); err != nil {
 			t.Errorf("a path that Windows takes to the letter: %s, %v", got, err)
 		}
 	}
@@ -1199,6 +1220,8 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 		cases["the repository, typed in another case"] = [2]string{other, home}
 		cases["typed in another case, after an empty entry"] = [2]string{other, sep + home}
 		cases["typed in another case, as git writes it"] = [2]string{other, sep + filepath.ToSlash(home)}
+	} else if err := os.Symlink(home, filepath.Join(root, "HOME")); err == nil {
+		cases["a link that differs in case, after an empty entry"] = [2]string{deep, sep + filepath.Join(root, "HOME")}
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(home, link); err == nil {

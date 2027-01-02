@@ -106,6 +106,7 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 func ceilings(at string) func(path string, fi os.FileInfo) bool {
 	type entry struct {
 		path string // as git writes it, without a slash at the end
+		set  string // as the setting has it
 		fi   os.FileInfo
 	}
 	gits := func(path string) string { return strings.TrimSuffix(filepath.ToSlash(path), "/") }
@@ -120,7 +121,7 @@ func ceilings(at string) func(path string, fi os.FileInfo) bool {
 		if !filepath.IsAbs(dir) && !os.IsPathSeparator(dir[0]) {
 			continue
 		}
-		e := entry{path: strings.TrimSuffix(dir, "/")}
+		e := entry{path: strings.TrimSuffix(dir, "/"), set: dir}
 		if resolve {
 			real, err := realPath(within(at, dir))
 			if err != nil {
@@ -138,9 +139,10 @@ func ceilings(at string) func(path string, fi os.FileInfo) bool {
 			if e.path == gits(path) {
 				return true
 			}
-			// The folder can have been typed in another case than the setting.
+			// The folder can have been typed in another case than the setting. A link whose
+			// name differs in nothing else is not the folder.
 			if e.fi == nil && fi != nil && strings.EqualFold(e.path, gits(path)) {
-				e.fi, _ = os.Stat(e.path)
+				e.fi, _ = os.Lstat(e.set)
 			}
 			return e.fi != nil && fi != nil && os.SameFile(e.fi, fi)
 		})
