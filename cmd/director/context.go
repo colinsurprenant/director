@@ -23,6 +23,16 @@ func hubRoot() (string, error) {
 // resolveContext gathers what every working command needs: the hub root and the
 // stable workstream identity derived from the current directory (§4.2).
 func resolveContext() (hub string, ws identity.Workstream, err error) {
+	hub, ws, err = quietContext()
+	if err == nil {
+		noteUnsaved(ws)
+	}
+	return hub, ws, err
+}
+
+// quietContext is resolveContext for emit, whose first line on stderr says where the event
+// went: it calls noteUnsaved itself, last.
+func quietContext() (hub string, ws identity.Workstream, err error) {
 	hub, err = hubRoot()
 	if err != nil {
 		return "", identity.Workstream{}, err
@@ -35,7 +45,6 @@ func resolveContext() (hub string, ws identity.Workstream, err error) {
 	if err != nil {
 		return "", identity.Workstream{}, err
 	}
-	noteUnsaved(ws)
 	return hub, ws, nil
 }
 

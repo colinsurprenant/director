@@ -140,13 +140,17 @@ func ceilings(at string) func(path string, fi os.FileInfo) bool {
 			if e.path == gits(path) {
 				return true
 			}
-			if e.fi == nil && fi != nil && strings.EqualFold(e.path, gits(path)) {
+			// A folder that is mounted in two places is not one that is typed in two ways.
+			if fi == nil || !strings.EqualFold(e.path, gits(path)) {
+				return false
+			}
+			if e.fi == nil {
 				// Only a real path counts here. One with a link in it is another to git.
 				if real, err := realPath(e.set); err == nil && gits(real) == e.path {
 					e.fi, _ = os.Stat(real)
 				}
 			}
-			return e.fi != nil && fi != nil && os.SameFile(e.fi, fi)
+			return e.fi != nil && os.SameFile(e.fi, fi)
 		})
 	}
 }

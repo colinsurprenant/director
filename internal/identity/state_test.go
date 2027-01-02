@@ -303,7 +303,7 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 		}
 	})
 	t.Run("two at the same moment, and only the main checkout has an old key", func(t *testing.T) {
-		dir, wt, wtGitDir := setup(t)
+		dir, wt, _ := setup(t)
 		plantState(t, dir, "repo-key", pathKeyOf(t, dir)+"\n")
 		ws, err := resolve(wt, func(from string, args ...string) (string, error) {
 			if slices.Equal(args, []string{"remote"}) {
@@ -311,9 +311,10 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 			}
 			return runGit(from, args...)
 		})
-		if !errors.Is(err, ErrUnsettled) || exists(filepath.Join(wtGitDir, "director")) {
-			t.Errorf("%+v, %v; want ErrUnsettled and no id", ws, err)
+		if err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("%+v, %v; want the first one's key, as without a race", ws, err)
 		}
+		wantUnsettled(t, dir, filepath.Join(dir, ".git"), pathKeyOf(t, dir))
 	})
 	t.Run("two in one checkout, on two branches", func(t *testing.T) {
 		dir := newRepo(t)

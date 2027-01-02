@@ -394,6 +394,10 @@ func TestAnUnsavedIdentityIsSaid(t *testing.T) {
 			t.Errorf("%v: exit %d, stderr %q; want it said once", args, code, stderr)
 		}
 	}
+	_, stderr, code := runCLI(t, "emit", "--type", "note", "--area", "t", "x")
+	if code != 0 || !strings.HasPrefix(stderr, "→ ") || strings.Count(stderr, "not saved") != 1 {
+		t.Errorf("emit: exit %d, stderr %q; want the route first and it said once", code, stderr)
+	}
 }
 
 // TestAStoredWorkstreamIDCannotForgeAdoptOutput: adopt names the workstream it read from

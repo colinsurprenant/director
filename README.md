@@ -240,6 +240,8 @@ key="$(git rev-parse --git-common-dir)/director/repo-key"
 id="$(git rev-parse --git-dir)/director/workstream-id"
 if [ -L .director ] || [ -L .director/repo-key ] || [ -L .director/workstream-id ]; then
   echo "nothing copied: .director, or a file in it, is a link"
+elif [ -e .director/.git ] || [ -L .director/.git ]; then
+  echo "nothing copied: .director is a git checkout of its own, so v1.28.1 does nothing here"
 elif ! shipped="$(git --icase-pathspecs ls-files -- .director)"; then
   echo "nothing copied: git cannot say whether the repository ships a .director"
 elif [ -n "$shipped" ]; then
@@ -280,7 +282,7 @@ From v1.28.0:
 2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout), in the README of that release, says how to do that without losing sight of the project's log.
 3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
 
-**To see whether a repository has tried this,** look at `.director/repo-key` in every checkout that held someone else's code, your own clone with a stranger's pull request included, and in the checkouts next to it. Each should name its own project. An older release may have stored a wrong one, and this release does not notice that. An older name of the same repository, the name of its upstream and one you set by hand are fine: leave those. One that starts with `path-` is fine if the rest spells the folder of this repository, now or earlier. If it names another project and the command of step 2 prints something there, follow [When Director refuses a checkout](#when-director-refuses-a-checkout). If it prints nothing:
+**To see whether a repository has tried this,** look at `.director/repo-key` in every checkout that held someone else's code, your own clone with a stranger's pull request included, and in the checkouts next to it. Each should name its own project. An older release may have stored a wrong one, and this release does not notice that. An older name of the same repository, the name of its upstream and one you set by hand are fine: leave those. One that starts with `path-` is fine if the rest spells the folder of this repository, now or earlier. If it names another project and the command of step 2 prints something there, follow [When Director refuses a checkout](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout) in the README of v1.28.1. If it prints nothing:
 
 - **`.director` is a link** (`ls -ld .director`): delete the link and nothing behind it. The file belongs to the other checkout.
 - **It is a folder:** write the key down, then delete the file, and Director derives it again. Look at `git remote -v` first: from an [address made to pass for another](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout) it derives the same wrong one, so do not start an agent there. What sessions in this checkout recorded so far stays in the hub, in `projects/<the key you wrote down>/`, in one log with the other project's.

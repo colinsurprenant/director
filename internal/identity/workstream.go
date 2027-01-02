@@ -70,14 +70,13 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 		return Workstream{}, err
 	}
 	stored := ws.RepoKey != ""
-	claim := old
 	if !stored {
-		if ws.RepoKey, claim, err = c.chooseKey(old, git); err != nil {
+		if ws.RepoKey, err = c.chooseKey(old, git); err != nil {
 			return Workstream{}, err
 		}
 	}
 	// Before git is asked for a name, which can fail: the user has to hear of this first.
-	if err := claim.agrees(ws.RepoKey); err != nil {
+	if err := old.agrees(ws.RepoKey); err != nil {
 		return Workstream{}, err
 	}
 	name := func(string) string { return old.id }
@@ -89,7 +88,7 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 	if !stored {
 		key, saved, err := settle(c.keyPath(), ws.RepoKey, storedKey)
 		if err == nil {
-			err = claim.agrees(key)
+			err = old.agrees(key)
 		}
 		if err != nil {
 			return Workstream{}, err

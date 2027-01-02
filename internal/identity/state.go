@@ -330,31 +330,31 @@ func leftBySubmodule(dir string) bool {
 // planted one cannot name a project that the checkout has nothing to do with.
 //
 // The main checkout's old key counts for a linked worktree too, or a worktree made after
-// the repository got its remote would take the remote's key for all of them. So the old
-// state the key goes by is returned with it: another session can be first to save one.
-func (c checkout) chooseKey(old oldState, git gitRunner) (string, oldState, error) {
+// the repository got its remote would take the remote's key for all of them. Once the
+// repository has a key, the worktree goes by that, and a main checkout that holds another
+// one stops when it is looked up.
+func (c checkout) chooseKey(old oldState, git gitRunner) (string, error) {
 	if c.gitDir != c.common && filepath.Base(c.common) == ".git" {
 		main, err := readOld(filepath.Dir(c.common), git, false)
 		if err != nil {
-			return "", old, err
+			return "", err
 		}
 		if old.key != "" && main.key != "" && old.key != main.key {
-			return "", old, unsettled(old.keyPath)
+			return "", unsettled(old.keyPath)
 		}
 		if old.key == "" {
 			old = main
 		}
 	}
 	if old.key == "" {
-		key, err := deriveRepoKey(c.top, git)
-		return key, old, err
+		return deriveRepoKey(c.top, git)
 	}
 	explained, err := explainedKeys(c.top, git)
 	if err != nil {
-		return "", old, err
+		return "", err
 	}
 	if !slices.Contains(explained, old.key) {
-		return "", old, unsettled(old.keyPath)
+		return "", unsettled(old.keyPath)
 	}
-	return old.key, old, nil
+	return old.key, nil
 }
