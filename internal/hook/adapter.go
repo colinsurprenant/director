@@ -531,8 +531,8 @@ func inClaudePrintEnv() bool {
 //     checks the pair, so it is checked here, and a subagent inside a
 //     `claude -p` run keeps no row.
 //
-// Known and accepted: identity.Resolve writes .director/ into the subagent's
-// checkout, as an attended call does; and a row counts as live for
+// Known and accepted: identity.Resolve saves an identity in the git dir of the
+// subagent's checkout, as an attended call does; and a row counts as live for
 // fleet.IdleAfter (4 hours) after its last heartbeat, so a subagent's last call
 // can keep the parent counted that long unless the parent's next Stop or
 // SessionEnd archives it.

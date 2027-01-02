@@ -181,11 +181,12 @@ func runEmit(args []string) int {
 		return 2
 	}
 
-	hub, ws, err := resolveContext()
+	hub, ws, err := quietContext()
 	if err != nil {
 		failf("emit: %v\n", err)
 		return 1
 	}
+	defer noteUnsaved(ws)
 	store := event.NewStore(hub, ws.RepoKey)
 	d := ws.ID // this checkout's default workstream
 

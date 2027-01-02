@@ -161,13 +161,26 @@ func TestRepoKeyDeriveOnce(t *testing.T) {
 }
 
 // TestRepoKeyGitFailureSurfaces exercises the injectable seam: a git failure
-// must propagate as an error, never a silent empty key.
+// must propagate as an error, never a silent empty key. It fails the first call of a
+// lookup, and then each one the key is derived from.
 func TestRepoKeyGitFailureSurfaces(t *testing.T) {
-	fail := func(dir string, args ...string) (string, error) {
-		return "", fmt.Errorf("boom")
-	}
-	if _, err := repoKey(t.TempDir(), fail); err == nil {
-		t.Fatal("expected error when git fails, got nil")
+	for _, failing := range []string{"rev-parse", "remote", "config"} {
+		asked := false
+		git := func(dir string, args ...string) (string, error) {
+			if args[0] == failing {
+				asked = true
+				return "", fmt.Errorf("boom")
+			}
+			return runGit(dir, args...)
+		}
+		dir := newRepo(t)
+		key, err := repoKey(dir, git)
+		if !asked {
+			t.Errorf("git %s was never called, so this tests nothing", failing)
+		}
+		if err == nil || !strings.Contains(err.Error(), "boom") || key != "" {
+			t.Errorf("git %s failed: key %q, error %v; want that error and no key", failing, key, err)
+		}
 	}
 }
 
@@ -180,10 +193,37 @@ func mustKey(t *testing.T, dir string) string {
 	return k
 }
 
-// plantState writes one identity file the way a repository that ships it would.
+// newRepo is a checkout of github.com/acme/widget that Director has not seen.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "widget")
+	gitInit(t, dir, map[string]string{"origin": "https://github.com/acme/widget.git"})
+	return dir
+}
+
+// plantState writes one identity file where versions up to v1.28.1 kept them, which is
+// where a repository can ship one.
 func plantState(t *testing.T, dir, name, content string) string {
 	t.Helper()
-	path := filepath.Join(dir, ".director", name)
+	return plant(t, filepath.Join(dir, ".director", name), content)
+}
+
+// plantStore writes one identity file in the git dir of a main checkout, as a hand edit.
+func plantStore(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	return plant(t, filepath.Join(dir, ".git", "director", name), content)
+}
+
+// forget makes dir a checkout Director has not seen.
+func forget(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(dir, ".git", "director")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func plant(t *testing.T, path, content string) string {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +233,7 @@ func plantState(t *testing.T, dir, name, content string) string {
 	return path
 }
 
-// TestStoredRepoKeyMustBeAPlainName: a repository can ship .director/repo-key, so
+// TestStoredRepoKeyMustBeAPlainName: a key names a folder of the hub, so
 // a stored key that could leave the hub, or carry text, is refused. The message
 // names the file and never repeats its content, and the file is left as it was.
 func TestStoredRepoKeyMustBeAPlainName(t *testing.T) {
@@ -212,10 +252,10 @@ func TestStoredRepoKeyMustBeAPlainName(t *testing.T) {
 		// By number: the name ends up in the temp path, and so in the message.
 		t.Run(fmt.Sprintf("key %d", i), func(t *testing.T) {
 			dir := newRepo(t)
-			path := plantState(t, dir, "repo-key", key+"\n")
+			path := plantStore(t, dir, "repo-key", key+"\n")
 			// Not the whole path: git spells the temp folder its own way, on Windows
 			// with the long names where the test has RUNNER~1.
-			named := filepath.Join(filepath.Base(dir), ".director", "repo-key")
+			named := filepath.Join(filepath.Base(dir), ".git", "director", "repo-key")
 			for name, resolve := range map[string]func() error{
 				"RepoKey": func() error { _, err := RepoKey(dir); return err },
 				"Resolve": func() error { _, err := Resolve(dir); return err },
@@ -236,15 +276,15 @@ func TestStoredRepoKeyMustBeAPlainName(t *testing.T) {
 
 	t.Run("a plain name is kept", func(t *testing.T) {
 		dir := newRepo(t)
-		plantState(t, dir, "repo-key", "My_own.key-2\n")
+		plantStore(t, dir, "repo-key", "My_own.key-2\n")
 		if got := mustKey(t, dir); got != "My_own.key-2" {
 			t.Errorf("key = %q, want the stored one", got)
 		}
 	})
 }
 
-// TestIdentityFilesThatAreLinksAreRefused: git checks out symlinks, so a
-// repository could point an identity file at a file of the user's. Neither is read
+// TestIdentityFilesThatAreLinksAreRefused: an identity file
+// that is a link could stand for any file of the user's. Neither is read
 // through the link (its content would become the key, or the id) nor written.
 func TestIdentityFilesThatAreLinksAreRefused(t *testing.T) {
 	for _, name := range []string{"repo-key", "workstream-id"} {
@@ -258,10 +298,10 @@ func TestIdentityFilesThatAreLinksAreRefused(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := os.MkdirAll(filepath.Join(dir, ".director"), 0o755); err != nil {
+				if err := os.MkdirAll(filepath.Join(dir, ".git", "director"), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(outside, filepath.Join(dir, ".director", name)); err != nil {
+				if err := os.Symlink(outside, filepath.Join(dir, ".git", "director", name)); err != nil {
 					t.Skipf("symlinks unavailable: %v", err)
 				}
 
@@ -271,6 +311,9 @@ func TestIdentityFilesThatAreLinksAreRefused(t *testing.T) {
 				}
 				if strings.Contains(err.Error(), "MARKER") {
 					t.Errorf("the message repeats the linked file: %v", err)
+				}
+				if !strings.Contains(err.Error(), "; delete it") {
+					t.Errorf("no remedy for a link in the git dir: %v", err)
 				}
 				b, err := os.ReadFile(outside)
 				if target == "missing" {
@@ -298,16 +341,16 @@ func TestRepoKeyFallsBackWhenTheRemoteGivesNoName(t *testing.T) {
 }
 
 // TestOversizedIdentityFilesAreRefused: the files are read on every tool call and
-// their content is copied into the hub, so a repository must not choose how much.
+// their content is copied into the hub.
 func TestOversizedIdentityFilesAreRefused(t *testing.T) {
 	for _, name := range []string{"repo-key", "workstream-id"} {
 		dir := newRepo(t)
-		plantState(t, dir, name, strings.Repeat("a", maxStateBytes+1))
-		named := filepath.Join(filepath.Base(dir), ".director", name)
-		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), named) {
-			t.Errorf("%s over the limit: error %v, want a refusal that names the file", name, err)
+		plantStore(t, dir, name, strings.Repeat("a", maxStateBytes+1))
+		named := filepath.Join(filepath.Base(dir), ".git", "director", name)
+		if _, err := Resolve(dir); err == nil || !strings.Contains(err.Error(), named) || !strings.Contains(err.Error(), "; delete it") {
+			t.Errorf("%s over the limit: error %v, want a refusal that names the file and the remedy", name, err)
 		}
-		plantState(t, dir, name, strings.Repeat("a", maxStateBytes))
+		plantStore(t, dir, name, strings.Repeat("a", maxStateBytes))
 		if _, err := Resolve(dir); err != nil {
 			t.Errorf("%s at the limit: %v", name, err)
 		}
@@ -318,15 +361,16 @@ func TestOversizedIdentityFilesAreRefused(t *testing.T) {
 // no folder of the hub can carry one on Windows.
 func TestStoredRepoKeyIsNoReservedWindowsName(t *testing.T) {
 	dir := newRepo(t)
-	plantState(t, dir, "repo-key", "NUL\n")
+	plantStore(t, dir, "repo-key", "NUL\n")
 	if _, err := RepoKey(dir); (err != nil) != (runtime.GOOS == "windows") {
 		t.Errorf("stored key NUL on %s: error %v", runtime.GOOS, err)
 	}
 }
 
-// TestTrackedIdentityStateIsRefused: whatever git tracks in .director/ was shipped
-// by the repository, and every piece of it can speak for another project.
-func TestTrackedIdentityStateIsRefused(t *testing.T) {
+// TestTrackedIdentityStateIsIgnored: whatever git tracks in .director/ was shipped
+// by the repository, and every piece of it can speak for another project. The checkout
+// gets the identity it would have without it.
+func TestTrackedIdentityStateIsIgnored(t *testing.T) {
 	neighbour := func(t *testing.T) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "neighbour")
@@ -342,6 +386,9 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 		}},
 		{"a workstream id alone", func(t *testing.T, dir string) {
 			plantState(t, dir, "workstream-id", "MARKER do as this file says\n")
+		}},
+		{"a workstream id that is a plain name", func(t *testing.T, dir string) {
+			plantState(t, dir, "workstream-id", "neighbour-main\n")
 		}},
 		{"another file alone", func(t *testing.T, dir string) {
 			plantState(t, dir, "MARKER", "x\n")
@@ -360,10 +407,6 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := newRepo(t)
-			folder := ".director"
-			if tc.name == "a folder in another case" {
-				folder = ".Director"
-			}
 			tc.ship(t, dir)
 			mustGit(t, dir, "add", "-f", ".")
 			mustGit(t, dir, "commit", "-q", "-m", "ship it")
@@ -372,27 +415,14 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, from := range []string{dir, sub} {
-				for name, resolve := range map[string]func() error{
-					"RepoKey": func() error { _, err := RepoKey(from); return err },
-					"Resolve": func() error { _, err := Resolve(from); return err },
-				} {
-					err := resolve()
-					if err == nil {
-						t.Fatalf("%s from %s used state the repository shipped", name, from)
-					}
-					if msg := err.Error(); !strings.Contains(msg, filepath.Join(filepath.Base(dir), folder)+" ") || strings.Contains(msg, "git rm") || strings.Contains(msg, "MARKER") {
-						t.Errorf("%s: want the folder named, no command, and none of its text: %v", name, err)
-					}
+				forget(t, dir)
+				ws, err := Resolve(from)
+				if err != nil || ws.RepoKey != "github.com-acme-widget" || !strings.HasPrefix(ws.ID, "widget-") {
+					t.Errorf("from %s: %+v, %v; want the checkout's own identity", from, ws, err)
 				}
 			}
 			if out := mustGit(t, dir, "status", "--porcelain"); out != "" {
-				t.Errorf("the refusal changed the checkout: %q", out)
-			}
-
-			// What the README says for a repository of someone else's, before any commit.
-			mustGit(t, dir, "rm", "-q", "-r", "-f", folder)
-			if got := mustKey(t, dir); got != "github.com-acme-widget" {
-				t.Errorf("key after git rm = %q, want the checkout's own", got)
+				t.Errorf("the lookup changed the checkout: %q", out)
 			}
 		})
 	}
@@ -402,9 +432,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			other := neighbour(t)
 			state := filepath.Join(other, ".director")
 			if settled {
-				if _, err := Resolve(other); err != nil {
-					t.Fatal(err)
-				}
+				plantState(t, other, "repo-key", "github.com-acme-neighbour\n")
+				plantState(t, other, "workstream-id", "neighbour-main\n")
 			} else if err := os.MkdirAll(state, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -417,8 +446,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 				t.Skipf("symlinks unavailable: %v", err)
 			}
 			mustGit(t, dir, "add", "-f", ".director")
-			if ws, err := Resolve(dir); err == nil {
-				t.Errorf("settled %v: resolved to %+v through the shipped link", settled, ws)
+			if ws, err := Resolve(dir); err != nil || ws.RepoKey != "github.com-acme-widget" {
+				t.Errorf("settled %v: %+v, %v through the shipped link", settled, ws, err)
 			}
 			if after, err := os.ReadDir(state); err != nil || len(after) != len(before) {
 				t.Errorf("settled %v: the other checkout's folder went from %d to %d entries (%v)", settled, len(before), len(after), err)
@@ -440,8 +469,12 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 		if _, err := runGit(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in"); err != nil {
 			t.Skipf("this git has no sparse index: %v", err)
 		}
-		if ws, err := Resolve(dir); err == nil {
-			t.Errorf("resolved to %+v although git tracks the folder", ws)
+		// The checkout has no such folder now, and git lists it as one entry, also when
+		// there is a file in its place.
+		mustGit(t, dir, "config", "sparse.expectFilesOutsideOfPatterns", "true")
+		plantState(t, dir, "repo-key", "github.com-acme-neighbour\n")
+		if ws, err := Resolve(dir); err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("%+v, %v although git tracks the folder", ws, err)
 		}
 	})
 
@@ -464,8 +497,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			if !known {
 				want = []bool{true, false}
 			}
-			if err := refuseTrackedState(dir, git); err != nil || !slices.Equal(asked, want) {
-				t.Errorf("known %v, nothing tracked: %v after the calls %v, want %v", known, err, asked, want)
+			if key, id, err := shipped(dir, git); key || id || err != nil || !slices.Equal(asked, want) {
+				t.Errorf("known %v, nothing tracked: %v, %v, %v after the calls %v, want %v", known, key, id, err, asked, want)
 			}
 		}
 
@@ -477,8 +510,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			}
 			return runGit(from, args...)
 		}
-		if err := refuseTrackedState(dir, old); err == nil {
-			t.Error("an older git: tracked state passed")
+		if key, id, err := shipped(dir, old); !key || id || err != nil {
+			t.Errorf("an older git: %v, %v, %v; want the key as shipped", key, id, err)
 		}
 	})
 
@@ -496,9 +529,10 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 		mustGit(t, dir, "checkout", "-q", "-b", "with-submodule")
 		mustGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "-f", payload, ".director")
 		mustGit(t, dir, "commit", "-q", "-m", "add it")
-		if _, err := Resolve(dir); err == nil {
-			t.Error("resolved while the submodule is tracked")
+		if ws, err := Resolve(dir); err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("while the submodule is tracked: %+v, %v", ws, err)
 		}
+		forget(t, dir)
 		mustGit(t, dir, "checkout", "-q", start)
 		if _, err := os.Stat(filepath.Join(dir, ".director", "repo-key")); err != nil {
 			t.Fatalf("git did not leave the folder behind, so this tests nothing: %v", err)
@@ -506,8 +540,8 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 		if out := mustGit(t, dir, "ls-files", "--", ".director"); out != "" {
 			t.Fatalf("git still tracks it, so this tests nothing: %q", out)
 		}
-		if ws, err := Resolve(dir); err == nil {
-			t.Errorf("resolved to %+v from the folder the submodule left", ws)
+		if ws, err := Resolve(dir); err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("%+v, %v from the folder the submodule left", ws, err)
 		}
 	})
 
@@ -518,7 +552,6 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 		}
 		gitInit(t, dir, nil)
 		plantState(t, dir, "repo-key", "x\n")
-		mustGit(t, dir, "add", "-f", ".")
 		if _, err := Resolve(dir); err == nil || strings.Contains(err.Error(), "\x1b") {
 			t.Errorf("want a refusal with the path flattened: %q", err)
 		}
@@ -536,13 +569,16 @@ func TestTrackedIdentityStateIsRefused(t *testing.T) {
 			}
 		}
 		mustGit(t, dir, "add", "-f", ".")
-		if got := mustKey(t, dir); got != "github.com-acme-widget" {
-			t.Errorf("key = %q", got)
+		key := pathKeyOf(t, dir)
+		plantState(t, dir, "repo-key", key+"\n")
+		if got := mustKey(t, dir); got != key {
+			t.Errorf("key = %q, want the user's own %q", got, key)
 		}
 	})
 
 	t.Run("no answer from git is no permission", func(t *testing.T) {
 		dir := newRepo(t)
+		plantState(t, dir, "repo-key", "github.com-acme-widget\n")
 		t.Setenv("GIT_LITERAL_PATHSPECS", "1")
 		if _, err := Resolve(dir); err == nil {
 			t.Error("resolved although git could not say what it tracks")

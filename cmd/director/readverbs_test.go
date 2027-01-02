@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -227,10 +228,10 @@ func TestC19CloseoutDefaultAndCheckouts(t *testing.T) {
 
 // TestC18RemovedVerbs: register, heartbeat, done and status, stubs and an alias in
 // v1.24.0, are unknown commands: exit 2, nothing on stdout, and nothing written to
-// the hub or the checkout's .director/. The usage text names none of them.
+// the hub or the checkout's stored identity. The usage text names none of them.
 func TestC18RemovedVerbs(t *testing.T) {
 	r := newRORepo(t)
-	stateBefore := dirNames(t, filepath.Join(r.repo, ".director")) // what identity resolution left at setup
+	stateBefore := dirNames(t, filepath.Join(r.repo, ".git", "director")) // what identity resolution left at setup
 	for _, args := range [][]string{
 		{"register"},
 		{"heartbeat"},
@@ -251,8 +252,8 @@ func TestC18RemovedVerbs(t *testing.T) {
 	if got := dirNames(t, r.hub); len(got) != 0 { // dirNames fails the test on a ReadDir error
 		t.Errorf("a removed verb wrote into the hub: %v", got)
 	}
-	if got := dirNames(t, filepath.Join(r.repo, ".director")); !reflect.DeepEqual(got, stateBefore) {
-		t.Errorf("a removed verb changed the checkout's .director/: %v, was %v", got, stateBefore)
+	if got := dirNames(t, filepath.Join(r.repo, ".git", "director")); !reflect.DeepEqual(got, stateBefore) {
+		t.Errorf("a removed verb changed the checkout's stored identity: %v, was %v", got, stateBefore)
 	}
 }
 
@@ -330,11 +331,11 @@ func dirNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// TestAShippedRepoKeyCannotOverwriteAFile: a repository that commits
-// .director/repo-key picked where `director render` wrote its manifest, so a clone
-// and one render could replace any .json file of the user's. Every command that
-// works on the checkout's own project refuses such a key and changes nothing.
-func TestAShippedRepoKeyCannotOverwriteAFile(t *testing.T) {
+// TestARepoKeyCannotOverwriteAFile: a stored key once picked where `director render`
+// wrote its manifest, so one with a path in it could replace any .json file of the
+// user's. Every command that works on the checkout's own project refuses such a key and
+// changes nothing.
+func TestARepoKeyCannotOverwriteAFile(t *testing.T) {
 	r := newRORepo(t)
 	settings := filepath.Join(filepath.Dir(r.hub), "victim", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
@@ -344,7 +345,7 @@ func TestAShippedRepoKeyCannotOverwriteAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "x/../../../victim/settings"
-	if err := os.WriteFile(filepath.Join(r.repo, ".director", "repo-key"), []byte(key+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(r.repo, ".git", "director", "repo-key"), []byte(key+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
@@ -356,7 +357,7 @@ func TestAShippedRepoKeyCannotOverwriteAFile(t *testing.T) {
 		{"emit", "--type", "note", "--area", "x", "a body"},
 	} {
 		stdout, stderr, code := runCLI(t, args...)
-		if code != 1 || stdout != "" || !strings.Contains(stderr, filepath.Join(".director", "repo-key")) {
+		if code != 1 || stdout != "" || !strings.Contains(stderr, filepath.Join("director", "repo-key")) {
 			t.Errorf("%v: code %d, stdout %q, stderr %q; want 1, nothing, and the file named", args, code, stdout, stderr)
 		}
 	}
@@ -368,9 +369,40 @@ func TestAShippedRepoKeyCannotOverwriteAFile(t *testing.T) {
 	}
 }
 
-// TestAShippedWorkstreamIDCannotForgeAdoptOutput: adopt names the workstream it
-// read from .director/workstream-id, which a repository can ship.
-func TestAShippedWorkstreamIDCannotForgeAdoptOutput(t *testing.T) {
+// TestAnUnsavedIdentityIsSaid: where the git dir cannot be written the commands work, and
+// say on stderr that the identity is not saved.
+func TestAnUnsavedIdentityIsSaid(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	r := newRORepo(t)
+	gitDir := filepath.Join(r.repo, ".git")
+	for _, args := range [][]string{{"render"}, {"adopt"}} {
+		if _, stderr, code := runCLI(t, args...); code != 0 || strings.Contains(stderr, "not saved") {
+			t.Errorf("%v with a saved identity: exit %d, stderr %q", args, code, stderr)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(gitDir, "director")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(gitDir, 0o755) })
+	for _, args := range [][]string{{"render"}, {"adopt"}} {
+		if _, stderr, code := runCLI(t, args...); code != 0 || strings.Count(stderr, "not saved") != 1 {
+			t.Errorf("%v: exit %d, stderr %q; want it said once", args, code, stderr)
+		}
+	}
+	_, stderr, code := runCLI(t, "emit", "--type", "note", "--area", "t", "x")
+	if code != 0 || !strings.HasPrefix(stderr, "→ ") || strings.Count(stderr, "not saved") != 1 {
+		t.Errorf("emit: exit %d, stderr %q; want the route first and it said once", code, stderr)
+	}
+}
+
+// TestAStoredWorkstreamIDCannotForgeAdoptOutput: adopt names the workstream it read from
+// a file that can be edited by hand.
+func TestAStoredWorkstreamIDCannotForgeAdoptOutput(t *testing.T) {
 	r := newRORepo(t)
 	setDefaultWorkstream(t, r.repo, "ws\x1b[31m\nforged line")
 	stdout, _, code := runCLI(t, "adopt")

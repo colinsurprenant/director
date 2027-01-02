@@ -233,7 +233,7 @@ func TestOpenItemListingsRenderAStoredForgedIDOnOneLine(t *testing.T) {
 
 // TestCloseoutRendersATargetAndACheckoutDefaultOnOneLine: the target of the
 // close-out view and the checkout default come from the command line and from the
-// hand-editable .director/workstream-id, so a name holding a line break, a heading
+// hand-editable director/workstream-id in the git dir, so a name holding a line break, a heading
 // and an instruction line must print on one line wherever the view names it.
 func TestCloseoutRendersATargetAndACheckoutDefaultOnOneLine(t *testing.T) {
 	item := idDay(t, 1)

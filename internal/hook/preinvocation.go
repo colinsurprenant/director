@@ -69,6 +69,9 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 			if in.firstCall() {
 				logFailure(hub, EventPreInvocation, in.SessionID, fmt.Sprintf("resolve workstream from %q: %v", in.CWD, err))
 			}
+			if errors.Is(err, identity.ErrUnsettled) {
+				return tellUnsettled(in, out, hub)
+			}
 			return nil
 		}
 		if in.firstCall() && !isThrowawaySession(in) {
@@ -92,10 +95,13 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 	}
 
 	if !opening {
-		// Resolved only now: identity shells out to git, and this branch is one call in
-		// a compaction, not every call of a long turn.
+		// Resolved only now: this branch is one call in a compaction, not every call of a
+		// long turn.
 		var err error
 		if ws, err = identity.Resolve(in.CWD); err != nil {
+			if errors.Is(err, identity.ErrUnsettled) {
+				return writeUnsettled(out, hub)
+			}
 			return nil
 		}
 	} else if readErr != nil {
@@ -106,6 +112,19 @@ func handlePreInvocation(in Input, out io.Writer, hub string) error {
 		note = fmt.Sprintf("invocation=%d", *in.Invocation)
 	}
 	return injectGroundTruth(in, out, hub, EventPreInvocation, ws, note)
+}
+
+// tellUnsettled delivers unsettledText as the block is delivered, once and again after a
+// compaction, under the marker of a checkout without names.
+func tellUnsettled(in Input, out io.Writer, hub string) error {
+	if last, _ := lastDelivery(in.TranscriptPath, groundTruthMarker(hub, identity.Workstream{}), true); last.due(true) == "" {
+		return nil
+	}
+	return writeUnsettled(out, hub)
+}
+
+func writeUnsettled(out io.Writer, hub string) error {
+	return writeSessionStartContext(out, groundTruthMarker(hub, identity.Workstream{})+"\n"+unsettledText, flavorAntigravity)
 }
 
 // markerLead starts every marker, whatever the names after it.

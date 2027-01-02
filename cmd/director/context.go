@@ -23,6 +23,16 @@ func hubRoot() (string, error) {
 // resolveContext gathers what every working command needs: the hub root and the
 // stable workstream identity derived from the current directory (§4.2).
 func resolveContext() (hub string, ws identity.Workstream, err error) {
+	hub, ws, err = quietContext()
+	if err == nil {
+		noteUnsaved(ws)
+	}
+	return hub, ws, err
+}
+
+// quietContext is resolveContext for emit, which calls noteUnsaved itself, last, so that
+// the notice does not come before the line that says where the event went.
+func quietContext() (hub string, ws identity.Workstream, err error) {
 	hub, err = hubRoot()
 	if err != nil {
 		return "", identity.Workstream{}, err
@@ -36,4 +46,14 @@ func resolveContext() (hub string, ws identity.Workstream, err error) {
 		return "", identity.Workstream{}, err
 	}
 	return hub, ws, nil
+}
+
+// noteUnsaved says on stderr that a checkout's identity could not be saved, as in a
+// sandbox that makes .git read-only. Unless an older version left one, its key then follows
+// the remote and its workstream the branch, which would otherwise look like state that went
+// missing.
+func noteUnsaved(ws identity.Workstream) {
+	if ws.Unsaved {
+		fmt.Fprintln(os.Stderr, "director: this checkout's identity is not saved, because its git dir cannot be written; the next command derives it again")
+	}
 }

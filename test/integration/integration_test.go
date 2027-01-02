@@ -227,21 +227,21 @@ func TestT1ConcurrencyZeroLoss(t *testing.T) {
 }
 
 // TestT3ResumeAcrossCompaction (§13 t3): a run under a fresh session uuid finds
-// the SAME workstream id in .director/workstream-id (the CLI does not read the
+// the SAME workstream id in the git dir (the CLI does not read the
 // uuid), entries from before and after the compaction boundary all survive on
 // that workstream, and the brief shows it with one position.
 func TestT3ResumeAcrossCompaction(t *testing.T) {
 	h := setup(t)
 	h.runUUID(t, "sess-A", "emit", "--type", "decision", "--area", "x", "--risk", "low", "before compaction")
 
-	idPath := filepath.Join(h.repo, ".director", "workstream-id")
+	idPath := filepath.Join(h.repo, ".git", "director", "workstream-id")
 	id1, err := os.ReadFile(idPath)
 	if err != nil {
 		t.Fatalf("read workstream id: %v", err)
 	}
 
 	// Resume: a brand-new session uuid must read back the identical workstream id
-	// from .director/workstream-id, where the first session persisted it.
+	// from the git dir, where the first session persisted it.
 	h.runUUID(t, "sess-B", "emit", "--type", "handoff", "--area", "x", "after compaction")
 	id2, err := os.ReadFile(idPath)
 	if err != nil {

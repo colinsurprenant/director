@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -95,6 +96,26 @@ func TestRunAdoptRegistersOnly(t *testing.T) {
 	// A second positional is rejected loudly, not silently dropped.
 	if code := runAdopt([]string{repo, "extra"}); code != 2 {
 		t.Fatalf("adopt <dir> extra exit = %d, want 2", code)
+	}
+
+	// .. after a link leads out of the folder the link leads to, not out of the link's. Windows
+	// goes by the text, and so to the other repository.
+	outer := filepath.Join(t.TempDir(), "outer")
+	gitInitRepo(t, outer)
+	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "sub"), filepath.Join(outer, "link")); err == nil {
+		if code := runAdopt([]string{outer + "/link/.."}); code != 0 {
+			t.Fatalf("adopt link/.. exit = %d, want 0", code)
+		}
+		want := 1
+		if runtime.GOOS == "windows" {
+			want = 2
+		}
+		if projects, err := os.ReadDir(filepath.Join(hub, "projects")); err != nil || len(projects) != want {
+			t.Fatalf("after adopt link/.. the hub holds %v, %v; want %d", projects, err, want)
+		}
 	}
 
 	// Non-git dir: the remedy branch exits 1 (and registers nothing new).

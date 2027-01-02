@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -109,9 +110,9 @@ const emitProtocol = "## Director protocol\n" +
 // `bash -lc` script that no `director` prefix rule can match, and the hub sits
 // outside workspace-write's writable roots: every emit escalates to an approval
 // prompt. The one write an emit needs outside the checkout is to the project's
-// log dir (inside it, a checkout with no persisted identity also gets a
-// .director/, writable under workspace-write anyway), so that is the directory to
-// grant (`codex --add-dir`). When an emit has something to report it may also
+// log dir, so that is the directory to grant (`codex --add-dir`). The identity in .git
+// is read-only there, but the session's first hook, which runs outside the sandbox, has
+// saved it, and an identity that cannot be saved still gives an answer. When an emit has something to report it may also
 // append a line to <hub>/health/hook.log (hook.LogHealthQuietly), which that grant
 // does not cover. The line is optional and emit ignores a failure to write it; how
 // Codex's sandbox treats that write has not been observed. An execpolicy allow
@@ -138,11 +139,17 @@ func protocolFor(hub, repoKey, flavor string) string {
 	return p + fmt.Sprintf(codexAddDirNote, shellquote.Single(dir))
 }
 
+// unsettledText is all a session gets in a checkout whose stored repo key Director cannot
+// explain. Without it the session would only start without a block, and nobody reads the
+// health log for that. It names no key and no command that settles the matter, because
+// the agent would act on it, and the choice is the user's.
+const unsettledText = "Director does nothing in this checkout until the user has made a choice: it cannot tell which project the checkout belongs to. Say so in your next reply, and change nothing yourself. `director render` names the file concerned, and \"When Director refuses a checkout\" in Director's README gives the choices."
+
 // handleSessionStart derives identity, refreshes the fleet row, and writes the
 // Ground-Truth injection. It degrades gracefully at every step: a fleet write
 // failure still injects context; an identity failure means there is nothing to
-// ground, so it logs and injects nothing (the session still starts — never
-// blocked). A muted session (a subagent, a Claude Code print-mode run) never
+// ground, so it logs and injects nothing, or unsettledText where the user has to
+// choose (the session still starts — never blocked). A muted session (a subagent, a Claude Code print-mode run) never
 // reaches it: Dispatch decides that first (muteReason). A session with no id is
 // filtered here so it doesn't pollute fleet/.
 func handleSessionStart(in Input, out io.Writer, hub string) error {
@@ -153,9 +160,12 @@ func handleSessionStart(in Input, out io.Writer, hub string) error {
 	ws, err := identity.Resolve(in.CWD)
 	if err != nil {
 		// No identity means no project to ground against (cwd isn't a git repo,
-		// or git is unavailable). Log and inject nothing: the session starts
-		// without Director state rather than failing (§5.4 graceful degrade).
+		// or git is unavailable). Log it: the session starts without Director state
+		// rather than failing (§5.4 graceful degrade).
 		logFailure(hub, EventSessionStart, in.SessionID, fmt.Sprintf("resolve workstream from %q: %v", in.CWD, err))
+		if errors.Is(err, identity.ErrUnsettled) {
+			return writeSessionStartContext(out, unsettledText, agentFlavor(in))
+		}
 		return nil
 	}
 

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -28,13 +29,18 @@ func linkedWorktree(t *testing.T, repo, branch string) string {
 }
 
 // setDefaultWorkstream persists name as the checkout default of dir, the way a
-// hand-edit of .director/workstream-id would.
+// hand-edit of the file in its git dir would.
 func setDefaultWorkstream(t *testing.T, dir, name string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, ".director"), 0o755); err != nil {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--absolute-git-dir").Output()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".director", "workstream-id"), []byte(name+"\n"), 0o644); err != nil {
+	gitDir := strings.TrimSpace(string(out))
+	if err := os.MkdirAll(filepath.Join(gitDir, "director"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "director", "workstream-id"), []byte(name+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -741,7 +747,7 @@ func TestResolvePromoteRefuseANewerLog(t *testing.T) {
 }
 
 // TestRouteRefusalsPrintACheckoutDefaultOnOneLine: the checkout default comes from
-// .director/workstream-id, a hand-editable file that is only trimmed, and the guard
+// director/workstream-id in the git dir, a hand-editable file that is only trimmed, and the guard
 // refusals name it. One holding line breaks, a heading and an instruction line must
 // not forge a line of emit's stderr, which a session reads as its own instructions.
 func TestRouteRefusalsPrintACheckoutDefaultOnOneLine(t *testing.T) {
@@ -784,7 +790,7 @@ func TestRouteRefusalsPrintACheckoutDefaultOnOneLine(t *testing.T) {
 	})
 }
 
-// TestInvalidDefaultWorkstream covers C24: a hand-edited .director/workstream-id
+// TestInvalidDefaultWorkstream covers C24: a hand-edited workstream-id
 // that is not a valid name stops emit, resolve and promote with the remedy, but
 // only when the write would carry it: an emit that names a workstream appends.
 func TestInvalidDefaultWorkstream(t *testing.T) {
@@ -796,7 +802,7 @@ func TestInvalidDefaultWorkstream(t *testing.T) {
 				t.Fatalf("setup: default = %q, want %q", got, bad)
 			}
 			rule := `(only [A-Za-z0-9._-], and not "." or "..")`
-			base := "this checkout's default workstream id " + quote(bad) + " (from .director/workstream-id) is not a valid workstream name " + rule + "; "
+			base := "this checkout's default workstream id " + quote(bad) + " (from director/workstream-id in its git dir) is not a valid workstream name " + rule + "; "
 
 			// Seed through --workstream, which never reads the default.
 			item, _ := emitCapture(t, "--type", "open-item", "--area", "x", "--risk", "low", "--workstream", "good", "a loose end")

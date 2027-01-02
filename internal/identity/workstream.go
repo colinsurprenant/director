@@ -4,92 +4,143 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
-)
 
-const workstreamFile = ".director/workstream-id"
+	"github.com/colinsurprenant/director/internal/event"
+)
 
 // Workstream is the stable identity of one unit of work — a repo plus a worktree
 // branch. ID survives session resume and compaction because it is derived
-// deterministically and read back from .director/workstream-id once persisted
-// (§4.2, §15.6). In v1 ID is also the human handle used in filenames, render,
-// and addressing; the spec keeps the two named separately to allow divergence
-// later, but they coincide here.
+// deterministically and read back from the git dir once saved (§4.2, §15.6). In v1 ID
+// is also the human handle used in filenames, render, and addressing; the spec keeps
+// the two named separately to allow divergence later, but they coincide here.
 type Workstream struct {
 	ID      string
 	RepoKey string
-	Branch  string
+	Branch  string // as HEAD names it now, for people to read; empty where it does not say
+	// Unsaved is set when the git dir could not be written. Every lookup then derives again
+	// what is missing there: a key follows the remote, and an ID the branch, unless an older
+	// version left one.
+	Unsaved bool
 }
 
-// Resolve derives — or, once persisted, reads back — the workstream identity for
-// the repo at dir. A resumed session re-derives the same ID; after a branch
-// rename the persisted ID stays put while Branch reflects the new name (§13 t3).
+// Resolve returns the workstream identity of the checkout dir is in: read back when
+// Director has seen the checkout before, else made and saved. A resumed session gets the
+// same ID; after a branch rename the saved ID stays put while Branch reflects the new
+// name (§13 t3).
+//
+// It runs on every tool call, and starts no git process for a checkout seen before,
+// except where git has to say whose files these are (see vouch).
 func Resolve(dir string) (Workstream, error) {
-	return resolve(dir, runGit)
+	ws, err := resolve(dir, runGit)
+	return ws, printable(err)
 }
 
 func resolve(dir string, git gitRunner) (Workstream, error) {
-	// Derive the repo toplevel once and reuse it for both the repo-key lookup and
-	// the workstream-id persistence path below — resolve() previously forked
-	// `git rev-parse --show-toplevel` twice (here and inside repoKey).
-	top, err := toplevel(dir, git)
+	c, err := locate(dir, git)
 	if err != nil {
 		return Workstream{}, err
 	}
-	key, err := repoKeyAt(top, git)
+	key, err := storedKey(c.keyPath())
 	if err != nil {
 		return Workstream{}, err
 	}
-	// repoKeyAt has read or persisted .director/repo-key, so .director/ exists
-	// now; ignore it before anything else can fail and leave it exposed.
-	ensureStateIgnored(top)
-	branch, err := currentBranch(top, git)
+	id, err := storedID(c.idPath())
 	if err != nil {
 		return Workstream{}, err
 	}
-
-	ws := Workstream{RepoKey: key, Branch: branch}
-
-	idPath := filepath.Join(top, workstreamFile)
-	id, err := readState(idPath)
-	if err != nil {
-		return Workstream{}, err
-	}
-	if id != "" {
-		ws.ID = id
+	ws := Workstream{ID: id, RepoKey: key, Branch: c.headBranch()}
+	if ws.ID != "" && ws.RepoKey != "" {
 		return ws, nil
 	}
+	return c.firstSight(ws, git)
+}
 
-	ws.ID = handle(repoBasename(top, git), branch, key)
-	if err := persist(idPath, ws.ID); err != nil {
+// firstSight makes what ws lacks, and saves it. This is the one moment git is asked
+// about a checkout, and the one moment the files of older versions are looked at. Nothing is
+// saved before everything that can fail has been asked.
+func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
+	if err := c.ask(git); err != nil {
 		return Workstream{}, err
 	}
+	if err := c.compare(); err != nil {
+		return Workstream{}, err
+	}
+	old, err := readOld(c.top, git, ws.ID == "")
+	if err != nil {
+		return Workstream{}, err
+	}
+	stored := ws.RepoKey != ""
+	if !stored {
+		if ws.RepoKey, err = c.chooseKey(old, git); err != nil {
+			return Workstream{}, err
+		}
+	}
+	// Before git is asked for a name, which can fail: the user has to hear of this first.
+	if err := old.agrees(ws.RepoKey); err != nil {
+		return Workstream{}, err
+	}
+	name := func(string) string { return old.id }
+	if ws.ID == "" && !event.ValidWorkstreamName(old.id) {
+		if name, err = c.namer(git); err != nil {
+			return Workstream{}, err
+		}
+	}
+	if !stored {
+		key, saved, err := settle(c.keyPath(), ws.RepoKey, storedKey)
+		if err == nil {
+			err = old.agrees(key)
+		}
+		if err != nil {
+			return Workstream{}, err
+		}
+		ws.RepoKey, ws.Unsaved = key, !saved
+	}
+	if ws.ID == "" {
+		ws.ID = name(ws.RepoKey)
+		// Never an ID without its key: the next lookup would derive a key for it that
+		// the ID was not made from.
+		if !ws.Unsaved {
+			id, saved, err := settle(c.idPath(), ws.ID, storedID)
+			if err != nil {
+				return Workstream{}, err
+			}
+			ws.ID, ws.Unsaved = id, !saved
+		}
+	}
 	return ws, nil
+}
+
+// namer returns the function that builds the workstream handle for a key, from the repo's
+// name and the branch. git gives both: with reftable storage HEAD does not name the branch,
+// and only git knows how it shortens the commit of a detached head.
+func (c checkout) namer(git gitRunner) (func(key string) string, error) {
+	branch, err := currentBranch(c.top, git)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := repoBasename(c.top, git)
+	if err != nil {
+		return nil, err
+	}
+	return func(key string) string { return handle(repo, branch, key) }, nil
+}
+
+// repoBasename is the readable repo prefix for the handle: the basename of the dir
+// holding the shared .git (git-common-dir's parent), so every worktree of a repo
+// yields the SAME name. filepath.Base(toplevel) would instead use a linked
+// worktree's OWN dir (often "<repo>-<branch>"), which doubled the branch in the
+// handle.
+func repoBasename(dir string, git gitRunner) (string, error) {
+	commonDir, err := gitCommonDir(dir, git)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Base(filepath.Dir(commonDir)), nil
 }
 
 // handle builds the stable, collision-free workstream handle
 // <repo>-<branch>-<shortid>. shortid is derived from the full repo-key + branch,
 // so two repos that share a basename and branch still get distinct handles.
-// repoBasename is the readable repo prefix for the handle: the basename of the dir
-// holding the shared .git (git-common-dir's parent), so every worktree of a repo
-// yields the SAME name. filepath.Base(toplevel) would instead use a linked
-// worktree's OWN dir (often "<repo>-<branch>"), which doubled the branch in the
-// handle. Degrades to the basename of dir if git can't report the common dir.
-func repoBasename(dir string, git gitRunner) string {
-	commonDir, err := git(dir, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return filepath.Base(dir)
-	}
-	if !filepath.IsAbs(commonDir) {
-		if abs, err := filepath.Abs(dir); err == nil {
-			commonDir = filepath.Join(abs, commonDir)
-		}
-	}
-	if resolved, err := filepath.EvalSymlinks(commonDir); err == nil {
-		commonDir = resolved
-	}
-	return filepath.Base(filepath.Dir(commonDir))
-}
-
 func handle(repoName, branch, key string) string {
 	sum := sha256.Sum256([]byte(key + "\x00" + branch))
 	short := hex.EncodeToString(sum[:])[:8]
