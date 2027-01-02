@@ -102,7 +102,8 @@ func findRoot(dir string) (top string, entry os.FileInfo, err error) {
 // home folder is a repository, or who have network drives above their projects. It says
 // nothing about the folder a walk starts in. As git reads it, a link counts as the folder it
 // leads to, except after an empty entry: what follows one has to be the real path as git
-// writes it, with / on Windows too, and is not looked at unless only the case differs.
+// writes it, with / on Windows too, and is not looked at unless only the case differs from
+// the folder's as it was typed.
 func ceilings(at string) func(path string, fi os.FileInfo) bool {
 	type entry struct {
 		path string // as git writes it, without a slash at the end
@@ -139,10 +140,11 @@ func ceilings(at string) func(path string, fi os.FileInfo) bool {
 			if e.path == gits(path) {
 				return true
 			}
-			// The folder can have been typed in another case than the setting. A link whose
-			// name differs in nothing else is not the folder.
 			if e.fi == nil && fi != nil && strings.EqualFold(e.path, gits(path)) {
-				e.fi, _ = os.Lstat(e.set)
+				// Only a real path counts here. One with a link in it is another to git.
+				if real, err := realPath(e.set); err == nil && gits(real) == e.path {
+					e.fi, _ = os.Stat(real)
+				}
 			}
 			return e.fi != nil && fi != nil && os.SameFile(e.fi, fi)
 		})

@@ -302,6 +302,19 @@ func TestWorktreesAgreeOnOneKey(t *testing.T) {
 			t.Errorf("with an old key that differs: %+v, %v; want ErrUnsettled", ws, err)
 		}
 	})
+	t.Run("two at the same moment, and only the main checkout has an old key", func(t *testing.T) {
+		dir, wt, wtGitDir := setup(t)
+		plantState(t, dir, "repo-key", pathKeyOf(t, dir)+"\n")
+		ws, err := resolve(wt, func(from string, args ...string) (string, error) {
+			if slices.Equal(args, []string{"remote"}) {
+				plantStore(t, dir, "repo-key", "github.com-acme-widget\n")
+			}
+			return runGit(from, args...)
+		})
+		if !errors.Is(err, ErrUnsettled) || exists(filepath.Join(wtGitDir, "director")) {
+			t.Errorf("%+v, %v; want ErrUnsettled and no id", ws, err)
+		}
+	})
 	t.Run("two in one checkout, on two branches", func(t *testing.T) {
 		dir := newRepo(t)
 		ws, err := resolve(dir, func(from string, args ...string) (string, error) {
@@ -981,7 +994,7 @@ func TestResolveLinks(t *testing.T) {
 		}
 	}
 	if volume := filepath.VolumeName(root); len(volume) == 2 { // C:
-		if got, err := resolveLinks(`\\?\` + root + `\a\b\..`); err != nil {
+		if got, err := resolveLinks(`\\?\` + root + `\a\b\..`); err != nil || got != `\\?\`+root+`\a` {
 			t.Errorf("a path that Windows takes to the letter: %s, %v", got, err)
 		}
 	}
@@ -1191,7 +1204,7 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 	home := filepath.Join(root, "home")
 	gitInit(t, home, map[string]string{"origin": "https://github.com/acme/dotfiles.git"})
 	deep := filepath.Join(home, "scratch", "x")
-	if err := os.MkdirAll(deep, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(deep, "y"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	sep := string(filepath.ListSeparator)
@@ -1221,7 +1234,10 @@ func TestCeilingsAsGitReadsThem(t *testing.T) {
 		cases["typed in another case, after an empty entry"] = [2]string{other, sep + home}
 		cases["typed in another case, as git writes it"] = [2]string{other, sep + filepath.ToSlash(home)}
 	} else if err := os.Symlink(home, filepath.Join(root, "HOME")); err == nil {
-		cases["a link that differs in case, after an empty entry"] = [2]string{deep, sep + filepath.Join(root, "HOME")}
+		other := sep + filepath.ToSlash(filepath.Join(root, "HOME"))
+		cases["a link that differs in case, after an empty entry"] = [2]string{deep, other}
+		cases["the same, with a slash"] = [2]string{deep, other + "/"}
+		cases["a folder below such a link"] = [2]string{filepath.Join(deep, "y"), other + "/scratch"}
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(home, link); err == nil {
@@ -1322,6 +1338,19 @@ func TestAnOldFileThatCannotBeUsedIsTheUsersToSettle(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "away"), filepath.Join(away, ".director")); err == nil {
 		if ws, err := Resolve(away); !errors.Is(err, ErrUnsettled) || exists(filepath.Join(away, ".git", "director")) {
 			t.Errorf("a .director that leads nowhere: %+v, %v; want ErrUnsettled and nothing saved", ws, err)
+		}
+	}
+	// It says nothing where the key is the repository's and the id is stored.
+	nothing := newRepo(t)
+	plantState(t, nothing, "repo-key", "github.com-acme-neighbour\n")
+	mustGit(t, nothing, "add", "-f", ".director")
+	plantStore(t, nothing, "workstream-id", "widget-old-0123abcd\n")
+	if err := os.RemoveAll(filepath.Join(nothing, ".director")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "away"), filepath.Join(nothing, ".director")); err == nil {
+		if ws, err := Resolve(nothing); err != nil || ws.RepoKey != "github.com-acme-widget" {
+			t.Errorf("a .director that leads nowhere, and nothing to read in it: %+v, %v", ws, err)
 		}
 	}
 	// An id that is stored is not asked for again, not of the old file and not of git.

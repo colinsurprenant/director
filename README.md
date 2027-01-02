@@ -232,26 +232,31 @@ A new worktree now always belongs to the project of its repository. Before, one 
 
 **Leave the old `.director/` folders where they are.** Director reads each one once, the next time it runs in that checkout, and v1.28.1 needs them if you go back. A folder you delete before that takes the checkout's stored key and workstream with it, and the project can look empty. Once Director has saved an identity of its own for every checkout of a repository (a `director/workstream-id` in the git dir of each), they have no use but the way back. Where it says that the identity is not saved, or that it needs you, it still reads the old ones. `~/.director` is not one of them: it is your hub.
 
-**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It leaves a file alone that is there already:
+**To go back to v1.28.1,** reinstall that binary. It reads the old folders. In a checkout first used since the upgrade, or one you moved to another project, the folder has no key, and v1.28.1 works the identity out again, which can give another name where the branch changed or a remote was added. To keep the identity, run this first, at the top of each such checkout. It copies nothing where a file that is there already differs:
 
 ```bash
-unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+key="$(git rev-parse --git-common-dir)/director/repo-key"
+id="$(git rev-parse --git-dir)/director/workstream-id"
 if [ -L .director ] || [ -L .director/repo-key ] || [ -L .director/workstream-id ]; then
   echo "nothing copied: .director, or a file in it, is a link"
 elif ! shipped="$(git --icase-pathspecs ls-files -- .director)"; then
   echo "nothing copied: git cannot say whether the repository ships a .director"
 elif [ -n "$shipped" ]; then
   echo "nothing copied: the repository ships a .director, so v1.28.1 does nothing here"
+elif ! [ -s "$key" ] || ! [ -s "$id" ]; then
+  echo "nothing copied: no identity is saved in the git dir of this checkout"
+elif [ -s .director/repo-key ] && ! cmp "$key" .director/repo-key; then
+  echo "nothing copied: v1.28.1 would use another key"
+elif [ -s .director/workstream-id ] && ! cmp "$id" .director/workstream-id; then
+  echo "nothing copied: v1.28.1 would use another workstream"
 else
-  shared="$(git rev-parse --git-common-dir)" && own="$(git rev-parse --git-dir)" && mkdir -p .director &&
-    { [ -s .director/repo-key ] || cp "$shared/director/repo-key" .director/; } &&
-    { [ -s .director/workstream-id ] || cp "$own/director/workstream-id" .director/; } &&
-    cmp "$shared/director/repo-key" .director/repo-key && cmp "$own/director/workstream-id" .director/workstream-id &&
-    echo "ready for v1.28.1" || echo "not ready: this checkout could get another identity in v1.28.1"
+  mkdir -p .director && cp "$key" .director/repo-key && cp "$id" .director/workstream-id &&
+    echo "ready for v1.28.1" || echo "not ready: a file could not be copied"
 fi
 ```
 
-Where it finds a link, look at it first: v1.28.1 uses a `.director` that is a link, and refuses a file in it that is one. Where it says that two files differ, v1.28.1 would use the one in `.director/`: copy the other one over it if that is the one you want.
+Where it finds a link, look at it first: v1.28.1 uses a `.director` that is a link, and refuses a file in it that is one. Where it says that v1.28.1 would use another key or workstream, that is the one in `.director/`: copy the one in the git dir over it if you want that one, and run this again.
 
 **Coming from an older release,** read [Upgrading to v1.28.1](#upgrading-to-v1281) and what it points to as well.
 
@@ -272,19 +277,19 @@ In v1.23.0 and older, `director status` and the session start could also have ru
 From v1.28.0:
 
 1. **Upgrade every `director` binary** a hook or shell can reach. The log format and the installed files do not change. Running sessions can go on, except one you started in a checkout you do not trust: end it, since it may have read planted state.
-2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](#when-director-refuses-a-checkout) says how to do that without losing sight of the project's log.
+2. **Look for repositories where you committed `.director/`:** at the top of a repository, `git --icase-pathspecs ls-files -- .director` prints something. Director now does nothing in such a checkout until the folder is no longer tracked. [When Director refuses a checkout](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout), in the README of that release, says how to do that without losing sight of the project's log.
 3. **If Director does nothing in some checkout after the upgrade,** run `director render` there. It says why.
 
 **To see whether a repository has tried this,** look at `.director/repo-key` in every checkout that held someone else's code, your own clone with a stranger's pull request included, and in the checkouts next to it. Each should name its own project. An older release may have stored a wrong one, and this release does not notice that. An older name of the same repository, the name of its upstream and one you set by hand are fine: leave those. One that starts with `path-` is fine if the rest spells the folder of this repository, now or earlier. If it names another project and the command of step 2 prints something there, follow [When Director refuses a checkout](#when-director-refuses-a-checkout). If it prints nothing:
 
 - **`.director` is a link** (`ls -ld .director`): delete the link and nothing behind it. The file belongs to the other checkout.
-- **It is a folder:** write the key down, then delete the file, and Director derives it again. Look at `git remote -v` first: from an [address made to pass for another](#when-director-refuses-a-checkout) it derives the same wrong one, so do not start an agent there. What sessions in this checkout recorded so far stays in the hub, in `projects/<the key you wrote down>/`, in one log with the other project's.
+- **It is a folder:** write the key down, then delete the file, and Director derives it again. Look at `git remote -v` first: from an [address made to pass for another](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout) it derives the same wrong one, so do not start an agent there. What sessions in this checkout recorded so far stays in the hub, in `projects/<the key you wrote down>/`, in one log with the other project's.
 
 The command of step 2 shows whether the branch or pull request you are on ships the folder. If `~/.claude/settings.json` holds a `repo_key` and event counts instead of your settings, restore it from a backup.
 
 **Some rare remote addresses now give another key:** those with an `@` in the path, the user name or the password, with a port and then a `?` or `#`, or with a second address inside. A checkout you already have keeps the key it stored. If a new clone or worktree of a repository you trust starts out empty, and the key in the old checkout names that project, copy `.director/repo-key` from there.
 
-A few cases stay open in this release. The same section [lists them](#when-director-refuses-a-checkout).
+A few cases stay open in this release. The same section [lists them](https://github.com/colinsurprenant/director/blob/v1.28.1/README.md#when-director-refuses-a-checkout).
 
 **To go back to v1.28.0,** reinstall that binary. It trusts the folder again.
 

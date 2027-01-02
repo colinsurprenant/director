@@ -18,7 +18,8 @@ type Workstream struct {
 	RepoKey string
 	Branch  string // as HEAD names it now, for people to read; empty where it does not say
 	// Unsaved is set when the git dir could not be written. Every lookup then derives again
-	// what is missing there: a key follows the remote, and an ID the branch.
+	// what is missing there: a key follows the remote, and an ID the branch, unless an older
+	// version left one.
 	Unsaved bool
 }
 
@@ -69,13 +70,14 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 		return Workstream{}, err
 	}
 	stored := ws.RepoKey != ""
+	claim := old
 	if !stored {
-		if ws.RepoKey, err = c.chooseKey(old, git); err != nil {
+		if ws.RepoKey, claim, err = c.chooseKey(old, git); err != nil {
 			return Workstream{}, err
 		}
 	}
 	// Before git is asked for a name, which can fail: the user has to hear of this first.
-	if err := old.agrees(ws.RepoKey); err != nil {
+	if err := claim.agrees(ws.RepoKey); err != nil {
 		return Workstream{}, err
 	}
 	name := func(string) string { return old.id }
@@ -87,7 +89,7 @@ func (c checkout) firstSight(ws Workstream, git gitRunner) (Workstream, error) {
 	if !stored {
 		key, saved, err := settle(c.keyPath(), ws.RepoKey, storedKey)
 		if err == nil {
-			err = old.agrees(key)
+			err = claim.agrees(key)
 		}
 		if err != nil {
 			return Workstream{}, err

@@ -211,6 +211,12 @@ func readOld(top string, git gitRunner, withID bool) (oldState, error) {
 	case fi.Mode().IsRegular():
 		return old, nil
 	}
+	// The folder around a shared git dir is no checkout when that is a bare repository
+	// named .git. Asked only here, where there is something to read: git can refuse the
+	// main checkout, as one of another owner, and not the worktree the user is in.
+	if gitDir, err := askRoot(top, git); err != nil || gitDir == "" {
+		return oldState{}, err
+	}
 	shippedKey, shippedID, err := shipped(top, git)
 	if err != nil {
 		return oldState{}, err
@@ -317,20 +323,6 @@ func leftBySubmodule(dir string) bool {
 	return err == nil
 }
 
-// readMain returns the old key of the main checkout, when top is one: a bare repository can
-// be named .git too. git is asked only where there is something to read, since it can refuse
-// this folder, as one of another owner, and not the worktree the user is in.
-func readMain(top string, git gitRunner) (oldState, error) {
-	if _, err := os.Lstat(filepath.Join(top, oldDir)); err != nil && absent(err) {
-		return oldState{}, nil
-	}
-	gitDir, err := askRoot(top, git)
-	if err != nil || gitDir == "" {
-		return oldState{}, err
-	}
-	return readOld(top, git, false)
-}
-
 // chooseKey picks the key of a repository that has none in its git dir: the old one, when
 // the checkout explains it, else the derived one.
 //
@@ -338,29 +330,31 @@ func readMain(top string, git gitRunner) (oldState, error) {
 // planted one cannot name a project that the checkout has nothing to do with.
 //
 // The main checkout's old key counts for a linked worktree too, or a worktree made after
-// the repository got its remote would take the remote's key for all of them.
-func (c checkout) chooseKey(old oldState, git gitRunner) (string, error) {
+// the repository got its remote would take the remote's key for all of them. So the old
+// state the key goes by is returned with it: another session can be first to save one.
+func (c checkout) chooseKey(old oldState, git gitRunner) (string, oldState, error) {
 	if c.gitDir != c.common && filepath.Base(c.common) == ".git" {
-		main, err := readMain(filepath.Dir(c.common), git)
+		main, err := readOld(filepath.Dir(c.common), git, false)
 		if err != nil {
-			return "", err
+			return "", old, err
 		}
 		if old.key != "" && main.key != "" && old.key != main.key {
-			return "", unsettled(old.keyPath)
+			return "", old, unsettled(old.keyPath)
 		}
 		if old.key == "" {
 			old = main
 		}
 	}
 	if old.key == "" {
-		return deriveRepoKey(c.top, git)
+		key, err := deriveRepoKey(c.top, git)
+		return key, old, err
 	}
 	explained, err := explainedKeys(c.top, git)
 	if err != nil {
-		return "", err
+		return "", old, err
 	}
 	if !slices.Contains(explained, old.key) {
-		return "", unsettled(old.keyPath)
+		return "", old, unsettled(old.keyPath)
 	}
-	return old.key, nil
+	return old.key, old, nil
 }

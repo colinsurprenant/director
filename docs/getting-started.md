@@ -385,7 +385,7 @@ the same files and have not been run. Antigravity-specific notes:
   `agy` in. When a part of the repository is outside that folder, `git` fails there, and so does every `director`
   command that finds the project from the checkout. `director doctor` does not check for this.
   - In a linked git worktree the error says that the git directory is not where the checkout's files say. Add `"read_file(/Users/you/repo/.git)"` to the
-    same list, for the main repository's `.git`. That is enough for `director`, but not for an agent to commit from
+    same list, for the main repository's `.git`. That is enough for `director` once a session has started in the worktree, but not for an agent to commit from
     the sandbox.
   - In a subfolder of a repository the error names a folder that cannot be looked at, or says that the folder is not inside a git work tree. Open `agy` at the root of
     the repository instead.
