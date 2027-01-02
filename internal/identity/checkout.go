@@ -270,6 +270,9 @@ func linkTarget(path string) (string, bool) {
 		return "", false
 	}
 	target, err := os.Readlink(path)
+	if runtime.GOOS == "windows" {
+		target = filepath.Clean(target) // by its text, as in realPath
+	}
 	return target, err == nil
 }
 
